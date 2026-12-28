@@ -2,6 +2,6 @@
 /// written as a step function.
 Package {
     name: "cardio"
-    src: "."
+    src: "src"
     caps: [.Clock, .Net]
 }

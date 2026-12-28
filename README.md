@@ -65,6 +65,6 @@ pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.s
 
 ## Tests
 
-`blood test` runs under a virtual clock, so sleeping tasks take no real time. Your own tests can do the same with `std.sim.NetEnv`; `cardio_tests.blood` shows how.
+`blood test` runs under a virtual clock, so sleeping tasks take no real time. Your own tests can do the same with `std.sim.NetEnv`; `src/cardio_tests.blood` shows how.
 
     blood run --release timers.main -- 100000
