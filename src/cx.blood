@@ -3,11 +3,12 @@ namespace cardio
 
 priv const NOBODY: u32 = 0xffff_ffff
 
-/// Names a task, also after it ended: the ID of an ended task never names a newer one.
+/// Names a task, also after it ended: the ID of an ended task never names a newer one, not even in a
+/// later [[run]].
 @derive(Copy, Eq, Show)
-pub struct TaskId { priv slot: u32, priv gen: u32 }
+pub struct TaskId { priv run: u32, priv slot: u32, priv gen: u32 }
 
-/// A joined task was cancelled, so there is no result.
+/// A joined task was cancelled, or belonged to another [[run]], so there is no result.
 @derive(Copy, Eq, Show)
 pub struct Cancelled {}
 
@@ -24,6 +25,8 @@ priv enum Cell<S, R> { Empty, Live { s: S }, Finished { r: R }, Stopped }
 
 /// The event loop, as a step sees it. `S` is the program's task type, `R` what its tasks result in.
 pub linear struct Cx<S, R> {
+    /// Differs between the runs of a program.
+    priv run: u32,
     priv current: u32,
     priv live: u64,
     priv cells: Vec<Cell<S, R>>,
@@ -37,7 +40,7 @@ pub linear struct Cx<S, R> {
 /// The running task. In a cancel function, the task being cancelled.
 @inline
 pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId {
-    TaskId { slot: cx.current, gen: cx.slots[cx.current.to_u64()].gen }
+    TaskId { run: cx.run, slot: cx.current, gen: cx.slots[cx.current.to_u64()].gen }
 }
 
 /// How many tasks have neither finished nor been cancelled.
@@ -47,7 +50,7 @@ pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64 { cx.live }
 @inline
 pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool {
     let i = id.slot.to_u64()
-    cx.slots[i].gen == id.gen && cx.slots[i].live
+    id.run == cx.run && cx.slots[i].gen == id.gen && cx.slots[i].live
 }
 
 /// Makes a task run again soon. Waking it twice before it runs counts once, and waking a task that
@@ -90,7 +93,7 @@ priv fn start<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, mov
         (cx.slots.len() - 1).to_u32()
     }
     wake_slot(mut cx, slot)
-    TaskId { slot, gen: cx.slots[slot.to_u64()].gen }
+    TaskId { run: cx.run, slot, gen: cx.slots[slot.to_u64()].gen }
 }
 
 /// Puts `cell` where nothing is.
@@ -113,6 +116,7 @@ pub fn Handle.id(h: Handle) -> TaskId { h.task }
 /// Lets the task run on by itself and drops its result.
 pub fn Handle.detach<S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>) -> TaskId {
     let Handle { task } = move h
+    if task.run != cx.run { return task }
     let i = task.slot.to_u64()
     if cx.slots[i].live { cx.slots[i].held = false; cx.slots[i].joiner = NOBODY } else { fill(mut cx, i, .Empty); release(mut cx, task.slot) }
     task
@@ -134,10 +138,12 @@ pub fn join(move h: Handle) -> Join { Join { h: move h } }
 /// The task's result, or `Cancelled`.
 @inline
 pub fn join_step<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mut cx: Cx<S, R>) -> Step<Join, R> fails { Cancelled } {
-    let i = j.h.task.slot.to_u64()
-    if cx.slots[i].live { cx.slots[i].joiner = cx.current; return .Wait(move j) }
+    let task = j.h.task
+    let i = task.slot.to_u64()
+    if task.run == cx.run && cx.slots[i].live { cx.slots[i].joiner = cx.current; return .Wait(move j) }
     let Join { h } = move j
-    let Handle { task } = move h
+    let Handle { .. } = move h
+    if task.run != cx.run { fail Cancelled {} }
     let left: Cell<S, R> = std.mem.replace(mut cx.cells[i], .Empty)
     release(mut cx, task.slot)
     match move left {

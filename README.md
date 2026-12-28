@@ -43,7 +43,7 @@ fn cancel(move job: Job, mut cx: cardio.Cx<Job, str>) {
     }
 }
 
-pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled } {
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
     let text = cardio.run(
         Job.Main { wait: .None },
         { move j, mut cx => step(move j, mut cx) },
@@ -61,6 +61,8 @@ pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.s
 - **Cancelling goes downwards.** Cancelling a task that waits in a `join` cancels the joined task as well. When the first task ends, `run` cancels all that are left.
 - **Every task ends exactly once:** either a step answers `.Done`, or `cancel` gets the task.
 - **A step can be called early.** Look again at what you wait for; don't assume that it has happened.
+- **Arrange a wake before you wait.** A timer, a join or `cx.wake` must bring the task back. When nothing can wake any task, `run` fails with `Stuck`.
+- **Don't start tasks in a cancel function.** They would be cancelled in turn.
 - **Don't block in a step.** All tasks share the thread.
 
 ## Tests

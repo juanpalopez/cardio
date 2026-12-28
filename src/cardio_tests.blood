@@ -71,7 +71,7 @@ fn go(move job: Job, log: Shared<Mutex<Vec<str>>>, mut cx: cardio.Cx<Job, u64>) 
 
 /// Runs a program whose main task calls `script(turn, ..)` with 0, 1, 2 and so on. Answers the main
 /// task's result, or `.None` when it was cancelled, and the log.
-fn play(script: (u64, mut Vec<cardio.Handle>, mut cardio.Cx<Job, u64>) -> Next) -> (Option<u64>, Vec<str>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+fn play(script: (u64, mut Vec<cardio.Handle>, mut cardio.Cx<Job, u64>) -> Next) -> (Option<u64>, Vec<str>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.Stuck } {
     let log = Shared.new_mutex<Vec<str>>([])
     defer Shared.release_mutex(move log)
     let first = Job.Main { turn: 0, nap: .None, kids: Vec.new_linear<cardio.Handle>() }
@@ -296,6 +296,146 @@ test "a task that is always ready doesn't hold up timers or other tasks" {
         assert log.len() == 1
         // Due after 1,000 steps of the busy task; the loop looks at the timers every 61.
         assert late >= 1000 && late <= 1062
+    }
+}
+
+test "an ID or handle from an earlier run touches nothing in a later one" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let old: Option<cardio.TaskId> = .None
+        let kept = Vec.new_linear<cardio.Handle>()
+        defer { for h in move kept { never_kept(move h) } }
+        let (r, _) = play({ turn, mut _kids, mut cx =>
+            // The last of ten has a number that the second run doesn't have at all.
+            for i in 0..10 { let h = cx.spawn(nap(i, 50)); if i == 0 || i == 9 { old = .Some(h.id()); kept.push_linear(move h) } else { let _ = h.detach(mut cx) } }
+            Next.End(turn)
+        })?
+        assert r == .Some(0)
+        let (r, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(cx.live()) }
+            let _ = cx.spawn_detached(nap(1, 50))
+            if old is .Some(id) { cx.wake(id); cx.cancel(id) }
+            let joined: u64 = 0
+            while (try kept.pop_linear()) is .Ok(h) {
+                cx.cancel(h.id())
+                if kept.is_empty_linear() {
+                    match try cardio.join_step(cardio.join(move h), mut cx) {
+                        .Ok(.Done(_)) => ()
+                        .Ok(.Wait(w)) => cardio.join_cancel(move w, mut cx)
+                        .Err(_) => { joined += 1 }
+                    }
+                } else { h.cancel(mut cx) }
+            }
+            if joined == 1 { Next.After(100) } else { Next.End(99) }
+        })?
+        assert r == .Some(1)
+        assert log == ["50 1 done"]
+    }
+}
+
+/// Takes the handles left in a list that must be empty.
+fn never_kept(move h: cardio.Handle) { assert false; never_kept(move h) }
+
+test "a sleep that began in an earlier run still ends on time" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let kept = Vec.new_linear<cardio.Sleep>()
+        defer { for s in move kept { never_slept(move s) } }
+        let _ = play({ _, mut _kids, mut cx =>
+            if cardio.sleep_step(cardio.sleep(std.time.millis(30)), mut cx) is .Wait(s) { kept.push_linear(move s) }
+            Next.End(0)
+        })?
+        let (_, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(0) }
+            // Its timer has the number that the old one had.
+            let _ = cx.spawn_detached(nap(1, 10))
+            if (try kept.pop_linear()) is .Ok(s) { let _ = cx.spawn_detached(.Nap { id: 2, nap: move s }) }
+            Next.After(100)
+        })?
+        assert log == ["10 1 done", "30 2 done"]
+    }
+}
+fn never_slept(move s: cardio.Sleep) { assert false; never_slept(move s) }
+
+/// How a program ended, and how its tasks did.
+fn outcome(log: Shared<Mutex<Vec<str>>>, step: (move Job, mut cardio.Cx<Job, u64>) -> cardio.Step<Job, u64>) -> str needs { std.sys.Poll, std.sys.Clock } {
+    try {
+        let v = cardio.run(Job.Spin, step, { move j, mut cx => stop(move j, log, mut cx) })?
+        "ended with $v"
+    } catch { cardio.Stuck { .. } => "stuck", cardio.Cancelled { .. } => "cancelled", std.sys.IoError { .. } => "failed" }
+}
+
+test "a program that nothing can wake fails instead of hanging, and cancels its tasks" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let log = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex(move log)
+        let started = false
+        let how = outcome(log, { move j, mut cx =>
+            match move j {
+                // The first task starts a nap, forgets to join it, and waits.
+                .Spin => {
+                    if !started {
+                        started = true
+                        let _ = cx.spawn_detached(nap(1, 20))
+                        // Cancelled waits don't count as something to wait for. The nap reuses one of these timers.
+                        let naps = Vec.new_linear<cardio.Sleep>()
+                        for _ in 0..2 { if cardio.sleep_step(cardio.sleep(std.time.millis(500)), mut cx) is .Wait(s) { naps.push_linear(move s) } }
+                        for s in move naps { cardio.sleep_cancel(move s, mut cx) }
+                    }
+                    cardio.Step.Wait(Job.Spin)
+                }
+                other => go(move other, log, mut cx)
+            }
+        })
+        assert how == "stuck"
+        assert Shared.with_mutex(log) { mut l => l.clone() } == ["20 1 done", "20 spin cancelled"]
+    }
+}
+
+/// A poller that breaks when it is asked to wait.
+priv layer BrokenPoll: std.sys.Poll needs { std.sys.Poll } {
+    fn wait(mut _p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, _timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        fail std.sys.io(std.sys.IoKind.Invalid, "broken")
+    }
+    ..
+}
+/// A poller that can't be opened.
+priv layer NoPoll: std.sys.Poll needs { std.sys.Poll } {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { fail std.sys.io(std.sys.IoKind.Invalid, "none") }
+    ..
+}
+
+test "every task is cancelled when the poller fails" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let log = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex(move log)
+        provide { BrokenPoll } {
+            let started = false
+            assert outcome(log, { move j, mut cx =>
+                match move j {
+                    .Spin => { if !started { started = true; let _ = cx.spawn_detached(.Parent { id: 1, wait: .None }) }; cardio.Step.Wait(Job.Spin) }
+                    other => go(move other, log, mut cx)
+                }
+            }) == "failed"
+        }
+        provide { NoPoll } { assert outcome(log, { move j, mut cx => go(move j, log, mut cx) }) == "failed" }
+        let lines = Shared.with_mutex(log) { mut l => l.clone() }
+        lines.sort()
+        assert lines == ["0 1 cancelled", "0 2 cancelled", "0 spin cancelled", "0 spin cancelled"]
+    }
+}
+
+test "a task that a cancel function starts is cancelled too" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let started: u64 = 0
+        let ended: u64 = 0
+        cardio.run(2u64, { move _n, mut cx =>
+            let _ = cx.spawn_detached(2)
+            cardio.Step.Done(())
+        }, { move n, mut cx =>
+            ended += 1
+            if n > 0 { started += 1; let _ = cx.spawn_detached(n - 1) }
+        })?
+        assert started == 2 && ended == 3
     }
 }
 
