@@ -1,0 +1,24 @@
+/// The order in which ready tasks run. The loop knows only `push` and `pop`, so another order is a
+/// change to this file alone.
+namespace cardio
+
+/// First in, first out: every ready task runs once before one that was woken meanwhile runs again.
+priv struct ReadyQueue { now: Vec<u32>, at: u64, next: Vec<u32> }
+
+priv fn new_queue() -> ReadyQueue { ReadyQueue { now: [], at: 0, next: [] } }
+
+@inline
+priv fn push_ready(mut q: ReadyQueue, slot: u32) { q.next.push(slot) }
+
+@inline
+priv fn pop_ready(mut q: ReadyQueue) -> Option<u32> {
+    if q.at == q.now.len() {
+        if q.next.is_empty() { return .None }
+        q.now.clear()
+        std.mem.swap(mut q.now, mut q.next)
+        q.at = 0
+    }
+    let slot = q.now[q.at]
+    q.at += 1
+    .Some(slot)
+}

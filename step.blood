@@ -1,0 +1,35 @@
+/// The shape every waiting operation has.
+///
+/// An operation `x` is three functions. `x(..)` creates its state and does nothing else.
+/// `x_step(move state, mut cx)` runs until it must wait or is done. `x_cancel(move state, mut cx)`
+/// gives back what the state holds when nobody will step it again. States are `linear`, so the
+/// compiler refuses code that loses one.
+namespace cardio
+
+/// What one step answers: `.Wait` hands the suspended state back, `.Done` the result.
+///
+/// Before it answers `.Wait`, a step must have arranged for its task to be woken: by a timer, by a
+/// task it joins, or by whoever calls [[Cx.wake]]. A task may also be stepped when nothing it waits
+/// for has happened, so a step always looks again.
+pub enum Step<S, T> { Wait { s: S }, Done { v: T } }
+
+// What code written by the optional `await` translator calls. Hand-written steps don't need these.
+
+/// Keeps a waiting operation apart from its outcome, so that the caller can match `.Ok` and `.Err`.
+pub fn settle<S: ?Discard, T: ?Discard, E>(move r: Result<Step<S, T>, E>) -> Step<S, Result<T, E>> {
+    match move r { .Ok(.Wait(s)) => .Wait(move s), .Ok(.Done(v)) => .Done(.Ok(move v)), .Err(e) => .Done(.Err(move e)) }
+}
+
+/// Hands a saved result on, whether the callee keeps it or only reads it.
+pub fn own<T: ?Discard>(move v: T) -> T { move v }
+
+/// A saved outcome as an `Option`, for `??`.
+pub fn ok<T: ?Discard, E>(move r: Result<T, E>) -> Option<T> {
+    match move r { .Ok(v) => .Some(move v), .Err(_) => .None }
+}
+
+/// Stands where a value is needed in a branch that can't be reached. Traps.
+pub fn lost<T: ?Discard>() -> T { assert false; lost<T>() }
+
+/// Takes a value in a branch that can't be reached. Traps.
+priv fn never<T: ?Discard>(move v: T) { assert false; never(move v) }

@@ -1,0 +1,103 @@
+/// The loop itself.
+namespace cardio
+
+/// Tasks run between two looks at the kernel and the timers while others are ready, as in Tokio.
+priv const TASKS_PER_LOOK: u64 = 61
+
+/// Runs `first` and every task it starts on this thread, until `first` ends, and returns its result.
+///
+/// `step` advances a task and `cancel` gives back what a cancelled one holds. Every task ends in
+/// exactly one of two ways: a step answers `.Done`, or `cancel` gets it. Tasks that are left when
+/// `first` ends are cancelled before this returns, also when it fails. It fails `Cancelled` when
+/// `first` itself was cancelled. The two closures can't both change the same local; share it in a
+/// `Shared` mutex if they must.
+pub fn run<S: std.Storable + ?Discard, R: std.Storable>(
+    move first: S,
+    step: (move S, mut Cx<S, R>) -> Step<S, R>,
+    cancel: (move S, mut Cx<S, R>) -> (),
+) -> R needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Cancelled } {
+    let cx = Cx<S, R> {
+        current: 0, live: 0, cells: Vec.new_linear<Cell<S, R>>(), slots: [], free: [],
+        ready: new_queue(), cancels: [], timers: new_timers(),
+    }
+    let main = cx.spawn(move first)
+    let ran = try drive(mut cx, main.id(), step, cancel)
+    while cx.live > 0 { cancel_all(mut cx, cancel) }
+    let out: Result<R, Cancelled> = match try join_step(join(move main), mut cx) {
+        .Ok(.Done(r)) => .Ok(move r)
+        .Ok(.Wait(j)) => { never(move j); .Err(Cancelled {}) }
+        .Err(e) => .Err(e)
+    }
+    let Cx { cells, .. } = move cx
+    for c in move cells { match move c { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () } }
+    ran?
+    out?
+}
+
+/// Steps ready tasks until `main` ends.
+priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
+    mut cx: Cx<S, R>, main: TaskId,
+    step: (move S, mut Cx<S, R>) -> Step<S, R>,
+    cancel: (move S, mut Cx<S, R>) -> (),
+) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    defer { let _ = try std.sys.Poll.close(mut poller) }
+    let events: Vec<std.sys.PollEvent> = Vec.with_capacity(256)
+    let since_look: u64 = 0
+    while true {
+        while pop_ready(mut cx.ready) is .Some(slot) {
+            let i = slot.to_u64()
+            cx.slots[i].queued = false
+            if !cx.slots[i].live { continue }
+            cx.current = slot
+            let task: Cell<S, R> = std.mem.replace(mut cx.cells[i], .Empty)
+            match move task {
+                .Live(s) => match step(move s, mut cx) {
+                    .Wait(next) => fill(mut cx, i, .Live(move next))
+                    .Done(r) => end(mut cx, slot, .Finished(move r))
+                }
+                .Empty | .Finished(_) | .Stopped => { assert false }
+            }
+            // Cancelling a task can cancel others.
+            while (try cx.cancels.pop()) is .Ok(id) { if cx.is_live(id) { cancel_task(mut cx, id.slot, cancel) } }
+            if !cx.is_live(main) { return }
+            since_look += 1
+            if since_look == TASKS_PER_LOOK { since_look = 0; look(mut cx, mut poller, mut events, .Some(0))? }
+        }
+        since_look = 0
+        look(mut cx, mut poller, mut events, .None)?
+    }
+}
+
+/// Wakes the tasks whose timers are due. Waits for the next one unless `wait` says how long at most.
+priv fn look<S: ?Discard, R>(mut cx: Cx<S, R>, mut poller: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, wait: Option<u64>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = std.sys.Poll.wait_timers(mut poller, mut cx.timers.heap, mut events, wait)?
+    for e in events {
+        if e.token.timer_slot() is .Some(t) {
+            if cx.timers.heap.take_fired(t) {
+                cx.timers.all[t].fired = true
+                wake_slot(mut cx, cx.timers.all[t].owner)
+            }
+        }
+    }
+}
+
+priv fn cancel_task<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot: u32, cancel: (move S, mut Cx<S, R>) -> ()) {
+    cx.current = slot
+    let task: Cell<S, R> = std.mem.replace(mut cx.cells[slot.to_u64()], .Empty)
+    match move task {
+        .Live(s) => cancel(move s, mut cx)
+        .Empty | .Finished(_) | .Stopped => { assert false }
+    }
+    end(mut cx, slot, .Stopped)
+}
+
+/// Cancels every task there is, newest slot first so that most children go before their parents.
+priv fn cancel_all<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, cancel: (move S, mut Cx<S, R>) -> ()) {
+    let i = cx.slots.len()
+    while i > 0 {
+        i -= 1
+        if cx.slots[i].live { cancel_task(mut cx, i.to_u32(), cancel) }
+    }
+    cx.cancels.clear()
+}
