@@ -6,9 +6,11 @@ namespace timers
 pub enum Job {
     /// Starts the sleepers, then joins them one by one.
     Start { n: u64 }
-    Collect { waits: Vec<cardio.Join>, sum: u64 }
+    Collect { c: Collected }
     Sleeper { i: u64, turns: u64, nap: cardio.Sleep }
 }
+
+linear struct Collected { waits: Vec<cardio.Join>, sum: u64 }
 
 fn sleeper(i: u64, turns: u64) -> Job { .Sleeper { i, turns, nap: cardio.sleep(std.time.millis(100 + (i % 400).to_i64())) } }
 
@@ -19,7 +21,7 @@ fn step(move job: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> nee
             for i in 0..n { waits.push_linear(cardio.join(cx.spawn(sleeper(i, 2)))) }
             collect(move waits, 0, mut cx)
         }
-        .Collect { waits, sum } => collect(move waits, sum, mut cx)
+        .Collect { c } => { let Collected { waits, sum } = move c; collect(move waits, sum, mut cx) }
         .Sleeper { i, turns, nap } => match cardio.sleep_step(move nap, mut cx) {
             .Wait(nap) => .Wait(.Sleeper { i, turns, nap: move nap })
             .Done(_) if turns > 1 => step(sleeper(i, turns - 1), mut cx)
@@ -34,7 +36,7 @@ fn collect(move waits: Vec<cardio.Join>, sum: u64, mut cx: cardio.Cx<Job, u64>) 
     while (try waits.pop_linear()) is .Ok(w) {
         match try cardio.join_step(move w, mut cx) {
             .Ok(.Done(i)) => { total += i }
-            .Ok(.Wait(w)) => { waits.push_linear(move w); return .Wait(.Collect { waits: move waits, sum: total }) }
+            .Ok(.Wait(w)) => { waits.push_linear(move w); return .Wait(.Collect { c: Collected { waits: move waits, sum: total } }) }
             .Err(_) => ()
         }
     }
@@ -48,7 +50,7 @@ fn drop_all(move waits: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) { for w i
 fn cancel(move job: Job, mut cx: cardio.Cx<Job, u64>) {
     match move job {
         .Start { .. } => ()
-        .Collect { waits, .. } => drop_all(move waits, mut cx)
+        .Collect { c } => { let Collected { waits, .. } = move c; drop_all(move waits, mut cx) }
         .Sleeper { nap, .. } => cardio.sleep_cancel(move nap, mut cx)
     }
 }
