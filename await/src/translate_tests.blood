@@ -5,7 +5,7 @@ const HEAD: str = "namespace app\ntasks Job -> str\nasync fn other(n: u64) -> u6
 
 /// Translates one file. `known`: functions of other files.
 fn translate(source: str, known: Vec<Sig>) -> str fails { Bad } {
-    let units: Vec<Unit> = [read(source, known)?]
+    let units: Vec<Unit> = [read(source, known, .None)?]
     settle_stops(mut units)
     write(mut units[0])?
 }
@@ -92,7 +92,7 @@ test "a file says what its tasks are" {
 test "cancelling needs what the waits in other files need, and no more" {
     let one = "namespace app\ntasks Job -> str\nasync fn a() -> () needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {\n    await lib.b()?\n}\n"
     let two = "namespace lib\ntasks app.Job -> str\npub async fn b() -> () needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {\n    await cardio.sleep(1)\n    let c: cardio.Conn = await cardio.connect(x)?\n    c.close(mut cx)\n}\n"
-    let units: Vec<Unit> = [read(one, known_from(one, [two.clone()]))?, read(two, known_from(two, [one]))?]
+    let units: Vec<Unit> = [read(one, known_from(one, [two.clone()]), .None)?, read(two, known_from(two, [one]), .None)?]
     settle_stops(mut units)
     let text = write(mut units[0])?
     assert text.contains("fn a_cancel(move state_: A, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {")
@@ -102,18 +102,12 @@ test "cancelling needs what the waits in other files need, and no more" {
 
 test "the translated files are up to date" {
     provide { std.sys.SystemFs } {
-        for (from, beside) in [
-            ("await/tests/cases/cases", "await/tests/cases/tasks.blood"),
-            ("await/tests/waits/waits", "await/tests/waits/hand.blood"),
-            ("examples/await/handlers", "examples/await/main.blood"),
-        ] {
-            let source = std.sys.Fs.read_text("$from.ablood")?
-            let known = known_from(source, [std.sys.Fs.read_text(beside)?])
-            match try translate(source, known) {
-                .Ok(text) => if text != std.sys.Fs.read_text("$from.blood")? { std.test.fail_msg("$from.blood is old: see \"Working on Cardio\" in README.md") }
-                .Err(b) => std.test.fail_msg("$from.ablood:${b.line}: ${b.why}")
-            }
-        }
+        let all: Vec<(str, File)> = []
+        walk(".", ".", mut all)?
+        let (done, refused) = translate_project(all)
+        for r in refused { std.test.fail_msg("${r.path}:${r.line}: ${r.why}") }
+        assert done.len() >= 6
+        for f in done { if f.text != std.sys.Fs.read_text(target(f.path))? { std.test.fail_msg("${target(f.path)} is old: see \"Working on Cardio\" in README.md") } }
     }
 }
 
@@ -141,4 +135,45 @@ test "the translator knows every function of Cardio" {
 }
 fn show(s: Sig) -> str {
     "${s.name} ${std.text.join(s.generics, ",")} ${std.text.join(s.params, ",")} ${s.ret} ${std.text.join(s.needs, ",")} ${std.text.join(s.fails, ",")}"
+}
+
+/// Expects a program to be refused at a line of its file for a reason with `why` in it.
+fn program_refused(source: str, line: u64, why: str) needs { std.test.Asserts } {
+    let (_, bad) = translate_all([File { path: "app.ablood", text: "namespace app\n$source" }])
+    if bad.is_empty() { std.test.fail_msg("not refused:\n$source"); return }
+    if bad[0].line != line || !bad[0].why.contains(why) { std.test.fail_msg("line ${bad[0].line}: ${bad[0].why}\nfor:\n$source") }
+}
+
+test "a program without a `tasks` line is refused where it can't work" {
+    program_refused("async fn a() {\n    cx.spawn(cardio.timeout(d, a()))\n}\n", 3, "start a call of an `async fn`")
+    program_refused("async fn a() {\n    cx.spawn(made)\n}\n", 3, "start a call of an `async fn`")
+    program_refused("async fn a(tx: cardio.Sender<str>) {\n    cx.spawn(cardio.send(tx, \"x\"))\n}\n", 3, "many types")
+    program_refused("async fn a(h: str) {\n    await h\n}\n", 3, "can't be awaited here")
+    program_refused("async fn a() {\n    let h = made()\n    await h\n}\n", 4, "write the type of `h`")
+    program_refused("async fn main() {\n}\nasync fn main() {\n}\n", 4, "`async fn main` already")
+    program_refused("async fn main() -> u64 {\n    1\n}\n", 0, "gives nothing back")
+    program_refused("async fn a() fails { X, Y } {\n}\nasync fn b() {\n    cx.spawn(a())\n}\n", 0, "name the files that declare them")
+    program_refused("async fn a() -> u64 {\n    1\n}\nasync fn b() -> str {\n    \"\"\n}\nasync enum Page { a, b }\n", 8, "the same type")
+    program_refused("async fn a() {\n}\nasync enum Page { a, c }\n", 4, "`c` isn't an `async fn`")
+    program_refused("async enum Page\n", 2, "with the names of `async fn`s")
+}
+
+test "a function that starts no task works in every program" {
+    let (done, bad) = translate_all([
+        File { path: "app.ablood", text: "namespace app\nasync fn main() {\n    cx.spawn(b())\n    c()\n}\nasync fn b() { await lib.a() }\nasync fn d() { await e(1) }\nasync fn e(n: u64) { cx.spawn(b()) }\n" }
+        File { path: "lib.ablood", text: "namespace lib\npub async fn a() { await cardio.sleep(d) }\n" }
+    ])
+    assert bad.is_empty()
+    assert done[1].text.contains("pub fn a_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: A, mut cx: cardio.Cx<S_, R_>)")
+    for f in ["fn b_step<S_", "fn d_step(move", "fn e_step(move", "fn async_main_step(move", "fn start_b_aside(", "pub fn main() needs { std.sys.Clock, std.sys.Poll }"] {
+        if !done[0].text.contains(f) { std.test.fail_msg("no $f in:\n${done[0].text}") }
+    }
+    assert !done[0].text.contains("fn b_task_step")
+}
+
+test "tests alone get everything they need" {
+    let (done, bad) = translate_all([File { path: "app_tests.ablood", text: "namespace app\nasync fn a() {\n}\ntest \"x\" {\n    cardio.run(a())?\n}\n" }])
+    assert bad.is_empty()
+    assert done[0].text.contains("pub fn run_a(")
+    program_refused("async fn a(h: cardio.Task<B>) {\n    await h?\n}\nasync fn b() {\n    cx.spawn(a(cx.spawn(b())))\n}\n", 0, "belongs to the one that started it")
 }

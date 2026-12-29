@@ -1,0 +1,25 @@
+/// Stands for a library: these functions work in every program, and start no tasks.
+namespace program.lib
+
+pub enum Lost {
+    Gone { at: u64, why: str }
+    Never
+}
+
+/// Fails for 13 and 14.
+pub async fn slow(n: u64) -> u64 needs { std.sys.Clock } fails { Lost } {
+    await cardio.timeout(std.time.millis(5), pick(n)) ?? 0
+    if n == 13 { fail .Gone { at: n, why: "unlucky" } }
+    if n == 14 { fail .Never }
+    n + 1
+}
+async fn pick(n: u64) -> u64 needs { std.sys.Clock } { await cardio.sleep(std.time.millis(1)); n }
+pub async fn fast(n: u64) -> u64 { n * 10 }
+
+/// What a library takes from its users: one type for several waits.
+pub async enum Work {
+    slow // may fail
+    fast
+}
+/// Awaits a wait it was given, which `cancel` gives back when it never got to that.
+pub async fn within(ms: i64, w: Work) -> u64 needs { std.sys.Clock } { await cardio.timeout(std.time.millis(ms), w) ?? 0 }

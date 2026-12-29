@@ -1,0 +1,67 @@
+/// What a program looks like.
+namespace program
+
+pub enum Bad { Odd, Big { by: u64, what: str } }
+
+/// Prints what three tasks give.
+async fn main() needs { std.sys.Stdio } fails { Bad, std.sys.IoError, cardio.Cancelled } {
+    let a = cx.spawn(half(8))
+    let b = cx.spawn(program.lib.slow(3))
+    cx.spawn(tick())
+    std.sys.Stdio.write_out("${await a?} and ${await b ?? 0}\n")?
+}
+
+async fn half(n: u64) -> u64 needs { std.sys.Clock } fails { Bad } {
+    await cardio.sleep(std.time.millis(n.to_i64()))
+    if n % 2 == 1 { fail .Odd }
+    if n > 100 { fail .Big { by: n - 100, what: "half" } }
+    n / 2
+}
+async fn tick() needs { std.sys.Clock } { await cardio.sleep(std.time.millis(1)) }
+async fn forever() needs { std.sys.Clock } { loop { await cardio.sleep(std.time.seconds(1)) } }
+
+/// Fails in several ways, each with what belongs to it.
+async fn either(n: u64) -> str fails { Bad, program.lib.Lost, std.sys.IoError, cardio.Cancelled } {
+    if n == 1000 { fail std.sys.IoError { path: "here", kind: .NotFound } }
+    let h = cx.spawn(half(n))
+    let l = cx.spawn(program.lib.slow(n))
+    "${await h?} ${await l?}"
+}
+/// Starts `n` tasks on all workers, then awaits them.
+async fn sum(n: u64) -> u64 fails { program.lib.Lost, cardio.Cancelled } {
+    let hs: Vec<cardio.Task<program.lib.Slow>> = []
+    for i in 0..n { hs.push(cx.spawn_on(cx.next_worker(), program.lib.slow(i))) }
+    let all: u64 = 0
+    for h in hs { all += await h? }
+    move all
+}
+/// Waits on tasks as `all`, `any_of` and `timeout` do.
+async fn mixed(ms: i64) -> str needs { std.sys.Clock } fails { Bad, cardio.Cancelled } {
+    let (a, b) = await cardio.all(cx.spawn(half(4)), cx.spawn(program.lib.fast(4)))?
+    let (first, v) = await cardio.any_of([cx.spawn(half(60)), cx.spawn(half(6))])?
+    let late = cx.spawn(half(20))
+    let c = await cardio.timeout(std.time.millis(ms), late) ?? 0
+    let work: program.lib.Work = program.lib.fast_work(program.lib.fast(5))
+    "$a $b $first $v $c ${await program.lib.within(3, work)}"
+}
+/// How many tasks are left when the one that started them is cancelled (`stop`) or ends.
+async fn left(stop: bool) -> u64 needs { std.sys.Clock } {
+    let p = cx.spawn(parent(stop))
+    await cardio.sleep(std.time.millis(10))
+    if stop { p.cancel(mut cx) }
+    await cardio.sleep(std.time.millis(10))
+    cx.live()
+}
+async fn parent(waits: bool) {
+    let a = cx.spawn(forever())
+    let b = cx.spawn(forever())
+    if waits { await a ?? () }
+    let _ = b.id()
+}
+/// Cancelled before its first step, it still gives back the wait it was given.
+async fn unused() -> bool {
+    let h = cx.spawn(program.lib.within(3, program.lib.slow_work(program.lib.slow(1))))
+    h.cancel(mut cx)
+    let r: Result<u64, cardio.Cancelled> = await h
+    r is .Err(_)
+}

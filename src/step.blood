@@ -38,3 +38,31 @@ pub fn lost<T: ?Discard>() -> T { assert false; lost<T>() }
 
 /// Takes a value in a branch that can't be reached. Traps.
 priv fn never<T: ?Discard>(move v: T) { assert false; never(move v) }
+
+/// Gives `h` to the running task. Translated code calls this.
+pub fn task<W: ?Discard, S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>) -> Task<W> {
+    let Handle { task: id } = move h
+    let me = cx.current
+    cx.slots[me.to_u64()].parent = true
+    let mine = cx.kids.remove(me) ?? Kids { ids: [], full: 8 }
+    if mine.ids.len() == mine.full {
+        mine.ids = mine.ids.filter({ k => is_kept(cx, k) })
+        mine.full = std.num.max(8, mine.ids.len() * 2)
+    }
+    mine.ids.push(id)
+    cx.kids.insert(me, move mine)
+    Task<W> { id }
+}
+
+/// Waits for a task as [[join_step]] does.
+pub fn task_step<W: ?Discard, S: std.Storable + ?Discard, R: std.Storable>(move t: Task<W>, mut cx: Cx<S, R>) -> Step<Task<W>, R> fails { Cancelled } {
+    // Of two copies of a `Task`, the first to be awaited gets the result.
+    if t.id.run == cx.run && !is_kept(cx, t.id) { fail Cancelled {} }
+    match move join_step(join(Handle { task: t.id }), mut cx)? {
+        .Wait(j) => { let Join { h } = move j; let Handle { task: id } = move h; .Wait(Task<W> { id }) }
+        .Done(r) => .Done(move r)
+    }
+}
+pub fn task_cancel<W: ?Discard, S: std.Storable + ?Discard, R: std.Storable>(move t: Task<W>, mut cx: Cx<S, R>) {
+    if t.id.run != cx.run || is_kept(cx, t.id) { Handle { task: t.id }.cancel(mut cx) }
+}

@@ -1,0 +1,678 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// What a program looks like.
+namespace program
+pub enum Bad { Odd, Big { by: u64, what: str } }
+// From line 7.
+pub linear enum AsyncMain {
+    B0
+    W0 { kept_: AsyncMainW0 }
+    W1 { kept_: AsyncMainW1 }
+}
+pub linear struct AsyncMainW0 { b: cardio.Task<program.lib.Slow>, call_: cardio.Task<Half> }
+pub linear struct AsyncMainW1 { got_1: u64, call_: cardio.Task<program.lib.Slow> }
+/// Prints what three tasks give.
+fn async_main() -> AsyncMain { .B0 }
+
+fn async_main_step(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncMain, ()> needs { std.sys.Stdio } fails { Bad, std.sys.IoError, cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                let a = start_half(mut cx, half(8))
+                let b = start_program_lib_slow(mut cx, program.lib.slow(3))
+                start_tick_aside(mut cx, tick())
+                let call_ = cardio.own(move a)
+                st_ = .W0 { kept_: AsyncMainW0 { b: move b, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let AsyncMainW0 { b, call_ } = move kept_
+                match half_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: AsyncMainW0 { b: move b, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let call_ = cardio.own(move b)
+                        st_ = .W1 { kept_: AsyncMainW1 { got_1, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let AsyncMainW1 { got_1, call_ } = move kept_
+                let tried_: Option<cardio.Step<cardio.Task<program.lib.Slow>, u64>> = try program_lib_slow_task_step(move call_, mut cx)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: AsyncMainW1 { got_1, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        std.sys.Stdio.write_out("${got_1} and ${move got_2 ?? 0}\n")?
+                        let out_: () = ()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn async_main_cancel(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 => {}
+        .W0 { kept_ } => { let AsyncMainW0 { call_, .. } = move kept_; half_task_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let AsyncMainW1 { call_, .. } = move kept_; program_lib_slow_task_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 14.
+pub linear enum Half {
+    B0 { n: u64 }
+    W0 { kept_: HalfW0 }
+}
+pub linear struct HalfW0 { n: u64, call_: cardio.Sleep }
+fn half(n: u64) -> Half { .B0 { n } }
+
+fn half_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Half, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Half, u64> needs { std.sys.Clock } fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = cardio.sleep(std.time.millis(n.to_i64()))
+                st_ = .W0 { kept_: HalfW0 { n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let HalfW0 { n, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: HalfW0 { n, call_: move call_ } }) }
+                    .Done(_) => {
+                        if n % 2 == 1 { fail .Odd }
+                        if n > 100 { fail .Big { by: n - 100, what: "half" } }
+                        let out_: u64 = n / 2
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn half_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Half, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let HalfW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 20.
+pub linear enum Tick {
+    B0
+    W0 { call_: cardio.Sleep }
+}
+fn tick() -> Tick { .B0 }
+
+fn tick_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Tick, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Tick, ()> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                let call_ = cardio.sleep(std.time.millis(1))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(_) => {
+                        let out_: () = ()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn tick_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Tick, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 => {}
+        .W0 { call_ } => { cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 21.
+pub linear enum Forever {
+    B0
+    B1
+    W2 { call_: cardio.Sleep }
+}
+fn forever() -> Forever { .B0 }
+
+fn forever_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Forever, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Forever, ()> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                st_ = .B1
+            }
+            .B1 => {
+                let call_ = cardio.sleep(std.time.seconds(1))
+                st_ = .W2 { call_: move call_ }
+            }
+            .W2 { call_ } => {
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { call_: move call_ }) }
+                    .Done(_) => {
+                        st_ = .B1
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn forever_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Forever, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 => {}
+        .B1 => {}
+        .W2 { call_ } => { cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 24.
+pub linear enum Either {
+    B0 { n: u64 }
+    W0 { kept_: EitherW0 }
+    W1 { kept_: EitherW1 }
+}
+pub linear struct EitherW0 { l: cardio.Task<program.lib.Slow>, call_: cardio.Task<Half> }
+pub linear struct EitherW1 { got_1: u64, call_: cardio.Task<program.lib.Slow> }
+/// Fails in several ways, each with what belongs to it.
+fn either(n: u64) -> Either { .B0 { n } }
+
+fn either_step(move state_: Either, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<Either, str> fails { Bad, program.lib.Lost, std.sys.IoError, cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                if n == 1000 { fail std.sys.IoError { path: "here", kind: .NotFound } }
+                let h = start_half(mut cx, half(n))
+                let l = start_program_lib_slow(mut cx, program.lib.slow(n))
+                let call_ = cardio.own(move h)
+                st_ = .W0 { kept_: EitherW0 { l: move l, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let EitherW0 { l, call_ } = move kept_
+                match half_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: EitherW0 { l: move l, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let call_ = cardio.own(move l)
+                        st_ = .W1 { kept_: EitherW1 { got_1, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let EitherW1 { got_1, call_ } = move kept_
+                match program_lib_slow_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: EitherW1 { got_1, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let out_: str = "${got_1} ${got_2}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn either_cancel(move state_: Either, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let EitherW0 { call_, .. } = move kept_; half_task_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let EitherW1 { call_, .. } = move kept_; program_lib_slow_task_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 31.
+pub linear enum Sum {
+    B0 { n: u64 }
+    B1 { kept_: SumB1 }
+    W2 { kept_: SumW2 }
+}
+pub linear struct SumB1 { all: u64, at_1: u64, hs: Vec<cardio.Task<program.lib.Slow>> }
+pub linear struct SumW2 { all: u64, at_1: u64, hs: Vec<cardio.Task<program.lib.Slow>>, call_: cardio.Task<program.lib.Slow> }
+/// Starts `n` tasks on all workers, then awaits them.
+fn sum(n: u64) -> Sum { .B0 { n } }
+
+fn sum_step(move state_: Sum, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<Sum, u64> fails { program.lib.Lost, cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let hs: Vec<cardio.Task<program.lib.Slow>> = []
+                for i in 0..n { hs.push(start_program_lib_slow_on(mut cx, cx.next_worker(), program.lib.slow(i))) }
+                let all: u64 = 0
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: SumB1 { all, at_1, hs: move hs } }
+            }
+            .B1 { kept_ } => {
+                let SumB1 { all, at_1, hs } = move kept_
+                if at_1 < hs.len() {
+                    let h: cardio.Task<program.lib.Slow> = hs[at_1].clone()
+                    at_1 += 1
+                    let call_ = cardio.own(move h)
+                    st_ = .W2 { kept_: SumW2 { all, at_1, hs: move hs, call_: move call_ } }
+                } else {
+                    let out_: u64 = move all
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let SumW2 { all, at_1, hs, call_ } = move kept_
+                match program_lib_slow_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: SumW2 { all, at_1, hs: move hs, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        all += got_2
+                        st_ = .B1 { kept_: SumB1 { all, at_1, hs: move hs } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sum_cancel(move state_: Sum, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let SumB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let SumW2 { call_, .. } = move kept_; program_lib_slow_task_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 39.
+pub linear enum Mixed {
+    B0 { ms: i64 }
+    W0 { kept_: MixedW0 }
+    W1 { kept_: MixedW1 }
+    W2 { kept_: MixedW2 }
+    W3 { kept_: MixedW3 }
+}
+pub linear struct MixedW0 { ms: i64, call_: cardio.All<cardio.Task<Half>, u64, cardio.Task<program.lib.Fast>, u64> }
+pub linear struct MixedW1 { a: u64, b: u64, ms: i64, call_: cardio.AnyOf<cardio.Task<Half>> }
+pub linear struct MixedW2 { a: u64, b: u64, first: u64, v: u64, call_: cardio.Timeout<cardio.Task<Half>> }
+pub linear struct MixedW3 { a: u64, b: u64, c: u64, first: u64, v: u64, call_: program.lib.Within }
+/// Waits on tasks as `all`, `any_of` and `timeout` do.
+fn mixed(ms: i64) -> Mixed { .B0 { ms } }
+
+fn mixed_step(move state_: Mixed, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<Mixed, str> needs { std.sys.Clock } fails { Bad, cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { ms } => {
+                let call_ = cardio.all(start_half(mut cx, half(4)), start_program_lib_fast(mut cx, program.lib.fast(4)))
+                st_ = .W0 { kept_: MixedW0 { ms, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let MixedW0 { ms, call_ } = move kept_
+                match cardio.all_step(move call_, mut cx, half_task_step, half_task_cancel, program_lib_fast_task_step, program_lib_fast_task_cancel)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: MixedW0 { ms, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let (a, b) = move got_1
+                        let call_ = cardio.any_of({ let list_: Vec<cardio.Task<Half>> = [start_half(mut cx, half(60)), start_half(mut cx, half(6))]; move list_ })
+                        st_ = .W1 { kept_: MixedW1 { a, b, ms, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let MixedW1 { a, b, ms, call_ } = move kept_
+                match cardio.any_of_step(move call_, mut cx, half_task_step, half_task_cancel)? {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: MixedW1 { a, b, ms, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let (first, v) = move got_2
+                        let late = start_half(mut cx, half(20))
+                        let call_ = cardio.timeout(std.time.millis(ms), late)
+                        st_ = .W2 { kept_: MixedW2 { a, b, first, v, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let MixedW2 { a, b, first, v, call_ } = move kept_
+                let tried_: Option<cardio.Step<cardio.Timeout<cardio.Task<Half>>, u64>> = try cardio.timeout_step(move call_, mut cx, half_task_step, half_task_cancel)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: MixedW2 { a, b, first, v, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let c = move got_3 ?? 0
+                        let work: program.lib.Work = program.lib.fast_work(program.lib.fast(5))
+                        let call_ = program.lib.within(3, work)
+                        st_ = .W3 { kept_: MixedW3 { a, b, c, first, v, call_: move call_ } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let MixedW3 { a, b, c, first, v, call_ } = move kept_
+                match program.lib.within_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: MixedW3 { a, b, c, first, v, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let out_: str = "$a $b $first $v $c ${got_4}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn mixed_cancel(move state_: Mixed, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let MixedW0 { call_, .. } = move kept_; cardio.all_cancel(move call_, mut cx, half_task_cancel, program_lib_fast_task_cancel) }
+        .W1 { kept_ } => { let MixedW1 { call_, .. } = move kept_; cardio.any_of_cancel(move call_, mut cx, half_task_cancel) }
+        .W2 { kept_ } => { let MixedW2 { call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, half_task_cancel) }
+        .W3 { kept_ } => { let MixedW3 { call_, .. } = move kept_; program.lib.within_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 48.
+pub linear enum Left {
+    B0 { stop: bool }
+    W0 { kept_: LeftW0 }
+    W1 { call_: cardio.Sleep }
+}
+pub linear struct LeftW0 { p: cardio.Task<Parent>, stop: bool, call_: cardio.Sleep }
+/// How many tasks are left when the one that started them is cancelled (`stop`) or ends.
+fn left(stop: bool) -> Left { .B0 { stop } }
+
+fn left_step(move state_: Left, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<Left, u64> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { stop } => {
+                let p = start_parent(mut cx, parent(stop))
+                let call_ = cardio.sleep(std.time.millis(10))
+                st_ = .W0 { kept_: LeftW0 { p: move p, stop, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let LeftW0 { p, stop, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: LeftW0 { p: move p, stop, call_: move call_ } }) }
+                    .Done(_) => {
+                        if stop { p.cancel(mut cx) }
+                        let call_ = cardio.sleep(std.time.millis(10))
+                        st_ = .W1 { call_: move call_ }
+                    }
+                }
+            }
+            .W1 { call_ } => {
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { call_: move call_ }) }
+                    .Done(_) => {
+                        let out_: u64 = cx.live()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn left_cancel(move state_: Left, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let LeftW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+        .W1 { call_ } => { cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 55.
+pub linear enum Parent {
+    B0 { waits: bool }
+    W1 { kept_: ParentW1 }
+    B3 { b: cardio.Task<Forever> }
+}
+pub linear struct ParentW1 { b: cardio.Task<Forever>, call_: cardio.Task<Forever> }
+fn parent(waits: bool) -> Parent { .B0 { waits } }
+
+fn parent_step(move state_: Parent, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<Parent, ()> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { waits } => {
+                let a = start_forever(mut cx, forever())
+                let b = start_forever(mut cx, forever())
+                if waits {
+                    let call_ = cardio.own(move a)
+                    st_ = .W1 { kept_: ParentW1 { b: move b, call_: move call_ } }
+                } else {
+                    st_ = .B3 { b: move b }
+                }
+            }
+            .W1 { kept_ } => {
+                let ParentW1 { b, call_ } = move kept_
+                match cardio.settle(try forever_task_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: ParentW1 { b: move b, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        cardio.ok(move got_1) ?? ()
+                        st_ = .B3 { b: move b }
+                    }
+                }
+            }
+            .B3 { b } => {
+                let _ = b.id()
+                let out_: () = ()
+                return .Done(move out_)
+            }
+        }
+    }
+}
+
+fn parent_cancel(move state_: Parent, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W1 { kept_ } => { let ParentW1 { call_, .. } = move kept_; forever_task_cancel(move call_, mut cx) }
+        .B3 { .. } => {}
+    }
+}
+
+// From line 62.
+pub linear enum Unused {
+    B0
+    W0 { call_: cardio.Task<program.lib.Within> }
+}
+/// Cancelled before its first step, it still gives back the wait it was given.
+fn unused() -> Unused { .B0 }
+
+fn unused_step(move state_: Unused, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<Unused, bool> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                let h = start_program_lib_within(mut cx, program.lib.within(3, program.lib.slow_work(program.lib.slow(1))))
+                h.cancel(mut cx)
+                let call_ = cardio.own(move h)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try program_lib_within_task_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(r) => {
+                        let out_: bool = r is .Err(_)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn unused_cancel(move state_: Unused, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 => {}
+        .W0 { call_ } => { program_lib_within_task_cancel(move call_, mut cx) }
+    }
+}
+
+
+// ---- the program's tasks ----
+
+/// Every kind of task in this program.
+pub linear enum AsyncTask {
+    Half { w: Half }
+    ProgramLibSlow { w: program.lib.Slow }
+    Tick { w: Tick }
+    ProgramLibFast { w: program.lib.Fast }
+    Parent { w: Parent }
+    Forever { w: Forever }
+    ProgramLibWithin { w: program.lib.Within }
+    Either { w: Either }
+    Sum { w: Sum }
+    Mixed { w: Mixed }
+    Left { w: Left }
+    Unused { w: Unused }
+    AsyncMain { w: AsyncMain }
+}
+/// What they result in.
+pub enum AsyncResult {
+    Half { v: Result<u64, Bad> }
+    ProgramLibSlow { v: Result<u64, program.lib.Lost> }
+    Tick { v: () }
+    ProgramLibFast { v: u64 }
+    Parent { v: () }
+    Forever { v: () }
+    ProgramLibWithin { v: u64 }
+    Either { v: str }
+    EitherFail1 { e: Bad }
+    EitherFail2 { e: program.lib.Lost }
+    EitherFail3 { e: std.sys.IoError }
+    EitherFail4 { e: cardio.Cancelled }
+    Sum { v: u64 }
+    SumFail1 { e: program.lib.Lost }
+    SumFail2 { e: cardio.Cancelled }
+    Mixed { v: str }
+    MixedFail1 { e: Bad }
+    MixedFail2 { e: cardio.Cancelled }
+    Left { v: u64 }
+    Unused { v: bool }
+    AsyncMain { v: () }
+    AsyncMainFail1 { e: Bad }
+    AsyncMainFail2 { e: std.sys.IoError }
+    AsyncMainFail3 { e: cardio.Cancelled }
+}
+
+pub fn async_step(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncTask, AsyncResult> needs { std.sys.Clock, std.sys.Stdio } {
+    match move t {
+        .Half { w } => match move cardio.settle(try half_step(move w, mut cx)) { .Wait(w) => .Wait(.Half { w: move w }), .Done(v) => .Done(.Half { v: move v }) }
+        .ProgramLibSlow { w } => match move cardio.settle(try program.lib.slow_step(move w, mut cx)) { .Wait(w) => .Wait(.ProgramLibSlow { w: move w }), .Done(v) => .Done(.ProgramLibSlow { v: move v }) }
+        .Tick { w } => match move tick_step(move w, mut cx) { .Wait(w) => .Wait(.Tick { w: move w }), .Done(v) => .Done(.Tick { v: move v }) }
+        .ProgramLibFast { w } => match move program.lib.fast_step(move w, mut cx) { .Wait(w) => .Wait(.ProgramLibFast { w: move w }), .Done(v) => .Done(.ProgramLibFast { v: move v }) }
+        .Parent { w } => match move parent_step(move w, mut cx) { .Wait(w) => .Wait(.Parent { w: move w }), .Done(v) => .Done(.Parent { v: move v }) }
+        .Forever { w } => match move forever_step(move w, mut cx) { .Wait(w) => .Wait(.Forever { w: move w }), .Done(v) => .Done(.Forever { v: move v }) }
+        .ProgramLibWithin { w } => match move program.lib.within_step(move w, mut cx) { .Wait(w) => .Wait(.ProgramLibWithin { w: move w }), .Done(v) => .Done(.ProgramLibWithin { v: move v }) }
+        .Either { w } => try {
+            match move either_step(move w, mut cx)? { .Wait(w) => .Wait(.Either { w: move w }), .Done(v) => .Done(.Either { v: move v }) }
+        } catch {
+            Bad.Odd => .Done(.EitherFail1 { e: .Odd })
+            Bad.Big { by, what } => .Done(.EitherFail1 { e: .Big { by: move by, what: move what } })
+            program.lib.Lost.Gone { at, why } => .Done(.EitherFail2 { e: .Gone { at: move at, why: move why } })
+            program.lib.Lost.Never => .Done(.EitherFail2 { e: .Never })
+            std.sys.IoError { path, kind } => .Done(.EitherFail3 { e: std.sys.IoError { path: move path, kind: move kind } })
+            e => .Done(.EitherFail4 { e: move e })
+        }
+        .Sum { w } => try {
+            match move sum_step(move w, mut cx)? { .Wait(w) => .Wait(.Sum { w: move w }), .Done(v) => .Done(.Sum { v: move v }) }
+        } catch {
+            program.lib.Lost.Gone { at, why } => .Done(.SumFail1 { e: .Gone { at: move at, why: move why } })
+            program.lib.Lost.Never => .Done(.SumFail1 { e: .Never })
+            e => .Done(.SumFail2 { e: move e })
+        }
+        .Mixed { w } => try {
+            match move mixed_step(move w, mut cx)? { .Wait(w) => .Wait(.Mixed { w: move w }), .Done(v) => .Done(.Mixed { v: move v }) }
+        } catch {
+            Bad.Odd => .Done(.MixedFail1 { e: .Odd })
+            Bad.Big { by, what } => .Done(.MixedFail1 { e: .Big { by: move by, what: move what } })
+            e => .Done(.MixedFail2 { e: move e })
+        }
+        .Left { w } => match move left_step(move w, mut cx) { .Wait(w) => .Wait(.Left { w: move w }), .Done(v) => .Done(.Left { v: move v }) }
+        .Unused { w } => match move unused_step(move w, mut cx) { .Wait(w) => .Wait(.Unused { w: move w }), .Done(v) => .Done(.Unused { v: move v }) }
+        .AsyncMain { w } => try {
+            match move async_main_step(move w, mut cx)? { .Wait(w) => .Wait(.AsyncMain { w: move w }), .Done(v) => .Done(.AsyncMain { v: move v }) }
+        } catch {
+            Bad.Odd => .Done(.AsyncMainFail1 { e: .Odd })
+            Bad.Big { by, what } => .Done(.AsyncMainFail1 { e: .Big { by: move by, what: move what } })
+            std.sys.IoError { path, kind } => .Done(.AsyncMainFail2 { e: std.sys.IoError { path: move path, kind: move kind } })
+            e => .Done(.AsyncMainFail3 { e: move e })
+        }
+    }
+}
+pub fn async_cancel(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move t {
+        .Half { w } => half_cancel(move w, mut cx)
+        .ProgramLibSlow { w } => program.lib.slow_cancel(move w, mut cx)
+        .Tick { w } => tick_cancel(move w, mut cx)
+        .ProgramLibFast { w } => program.lib.fast_cancel(move w, mut cx)
+        .Parent { w } => parent_cancel(move w, mut cx)
+        .Forever { w } => forever_cancel(move w, mut cx)
+        .ProgramLibWithin { w } => program.lib.within_cancel(move w, mut cx)
+        .Either { w } => either_cancel(move w, mut cx)
+        .Sum { w } => sum_cancel(move w, mut cx)
+        .Mixed { w } => mixed_cancel(move w, mut cx)
+        .Left { w } => left_cancel(move w, mut cx)
+        .Unused { w } => unused_cancel(move w, mut cx)
+        .AsyncMain { w } => async_main_cancel(move w, mut cx)
+    }
+}
+
+pub fn start_half(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: Half) -> cardio.Task<Half> { let h = cx.spawn(AsyncTask.Half { w: move w }); cardio.task<Half, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn half_task_step(move t: cardio.Task<Half>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<Half>, u64> fails { Bad, cardio.Cancelled } {
+    match move cardio.task_step<Half, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .Half { v } => move v?, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn half_task_cancel(move t: cardio.Task<Half>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<Half, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn start_program_lib_slow(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: program.lib.Slow) -> cardio.Task<program.lib.Slow> { let h = cx.spawn(AsyncTask.ProgramLibSlow { w: move w }); cardio.task<program.lib.Slow, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn start_program_lib_slow_on(mut cx: cardio.Cx<AsyncTask, AsyncResult>, worker: u64, move w: program.lib.Slow) -> cardio.Task<program.lib.Slow> requires worker < cx.workers() { let h = cx.spawn_on(worker, AsyncTask.ProgramLibSlow { w: move w }); cardio.task<program.lib.Slow, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn program_lib_slow_task_step(move t: cardio.Task<program.lib.Slow>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<program.lib.Slow>, u64> fails { cardio.Cancelled, program.lib.Lost } {
+    match move cardio.task_step<program.lib.Slow, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .ProgramLibSlow { v } => move v?, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn program_lib_slow_task_cancel(move t: cardio.Task<program.lib.Slow>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<program.lib.Slow, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn start_tick_aside(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: Tick) { let _ = cx.spawn_detached(AsyncTask.Tick { w: move w }) }
+
+pub fn start_program_lib_fast(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: program.lib.Fast) -> cardio.Task<program.lib.Fast> { let h = cx.spawn(AsyncTask.ProgramLibFast { w: move w }); cardio.task<program.lib.Fast, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn program_lib_fast_task_step(move t: cardio.Task<program.lib.Fast>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<program.lib.Fast>, u64> fails { cardio.Cancelled } {
+    match move cardio.task_step<program.lib.Fast, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .ProgramLibFast { v } => move v, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn program_lib_fast_task_cancel(move t: cardio.Task<program.lib.Fast>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<program.lib.Fast, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn start_parent(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: Parent) -> cardio.Task<Parent> { let h = cx.spawn(AsyncTask.Parent { w: move w }); cardio.task<Parent, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn parent_task_step(move t: cardio.Task<Parent>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<Parent>, ()> fails { cardio.Cancelled } {
+    match move cardio.task_step<Parent, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .Parent { v } => move v, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn parent_task_cancel(move t: cardio.Task<Parent>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<Parent, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn start_forever(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: Forever) -> cardio.Task<Forever> { let h = cx.spawn(AsyncTask.Forever { w: move w }); cardio.task<Forever, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn forever_task_step(move t: cardio.Task<Forever>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<Forever>, ()> fails { cardio.Cancelled } {
+    match move cardio.task_step<Forever, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .Forever { v } => move v, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn forever_task_cancel(move t: cardio.Task<Forever>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<Forever, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn start_program_lib_within(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: program.lib.Within) -> cardio.Task<program.lib.Within> { let h = cx.spawn(AsyncTask.ProgramLibWithin { w: move w }); cardio.task<program.lib.Within, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn program_lib_within_task_step(move t: cardio.Task<program.lib.Within>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<program.lib.Within>, u64> fails { cardio.Cancelled } {
+    match move cardio.task_step<program.lib.Within, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .ProgramLibWithin { v } => move v, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn program_lib_within_task_cancel(move t: cardio.Task<program.lib.Within>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<program.lib.Within, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn run_async_main(move first: AsyncMain) needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { Bad, cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.AsyncMain { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .AsyncMain { v } => move v, .AsyncMainFail1 { e } => fail move e, .AsyncMainFail2 { e } => fail move e, .AsyncMainFail3 { e } => fail move e, _ => fail cardio.Cancelled {} }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { Bad, cardio.Cancelled, cardio.Stuck, std.sys.IoError } { run_async_main(async_main())? }

@@ -1,0 +1,14 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Runs a task of `main.ablood` on a simulated clock.
+namespace greet
+test "it greets" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Stdio.Null } {
+        assert run_hello(hello("you"))? == "hello, you"
+    }
+}
+
+
+pub fn run_hello(move first: Hello) -> str needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.Hello { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .Hello { v } => move v, _ => fail cardio.Cancelled {} }
+}

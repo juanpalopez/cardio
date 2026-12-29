@@ -1,0 +1,7 @@
+/// The first program of README.md and docs/await.md. `main.blood` is what the translator makes of `main.ablood`.
+Package {
+    name: "greet"
+    entry: "greet.main"
+    caps: [.Clock, .Net, .Scheduler, .Stdio]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
+}

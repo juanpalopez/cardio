@@ -602,6 +602,7 @@ fn resolve(mut p: Plan) fails { Bad } {
             for c in ["timeout", "any", "all", "any_of", "all_of"] {
                 if w.callee == "cardio.$c" { fail Bad { line, why: "can't tell what `$c` waits for here: give its waits as calls or as names with a written type, and name the files that declare them after this one" } }
             }
+            if w.callee == "cardio.own" { fail Bad { line, why: "write the type of `${tail(w.args, 5)}` where it is made, so that it can be awaited" } }
             ty = type_name(w.callee)
         }
         let a = answer(p, ty)
@@ -614,6 +615,23 @@ fn resolve(mut p: Plan) fails { Bad } {
         w.steps = handlers(mut p, ty, true, line)?
         w.stops = handlers(mut p, ty, false, line)?
         w.gives = a.ret.clone()
+        // Blood takes a list in place for an array here, so it gets its type first.
+        if (w.callee == "cardio.any_of" || w.callee == "cardio.all_of") && w.args.starts_with("[") {
+            let (_, one) = parts(ty)
+            if !one[0].starts_with("cardio.Task<") { fail Bad { line, why: "a list of waits is `linear`: make it with `Vec.new_linear` and `push_linear` above. A list of started tasks can stand here" } }
+            w.args = "{ let list_: Vec<${one[0]}> = ${w.args}; move list_ }"
+        }
+        w.by = w.callee.clone()
+        if w.callee == "cardio.own" {
+            // A wait or a task that was made before.
+            let (of, _) = parts(ty)
+            w.by = if !inside(ty).is_empty() { "cardio.${match of { "cardio.Timeout" => "timeout", "cardio.Any" => "any", "cardio.All" => "all", "cardio.AnyOf" => "any_of", _ => "all_of" }}" } else {
+                match move handler(p, ty, "_step") {
+                    .Some(h) => h.0.name[0..h.0.name.len() - 5].clone()
+                    .None => fail Bad { line, why: "`${tail(w.args, 5)}` is a `$ty`, which can't be awaited here. A started task is awaited in the program that starts it" }
+                }
+            }
+        }
         w.state = move ty
         p.states[i].next = Next.Wait { wait: move w, to }
     }

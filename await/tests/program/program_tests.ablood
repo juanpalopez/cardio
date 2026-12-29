@@ -1,0 +1,48 @@
+/// Runs `main.ablood` on a simulated clock.
+namespace program
+
+test "started tasks give their results" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Stdio.Null } {
+        assert cardio.run(half(8))? == 4
+        assert cardio.run(either(4))? == "2 5"
+        assert cardio.run(sum(13))? == 91
+        assert cardio.run(mixed(50))? == "2 40 1 3 10 50"
+        assert cardio.run(mixed(5))? == "2 40 1 3 0 50"
+    }
+}
+
+test "a failure reaches the one that awaits, as it was" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Stdio.Null } {
+        assert why(3) == "odd"
+        assert why(104) == "4 half"
+        assert why(14) == "never"
+        assert why(1000) == "here"
+        let lost: Option<u64> = try cardio.run(sum(14))
+        assert lost is .None
+    }
+}
+fn why(n: u64) -> str needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } {
+    try { cardio.run(either(n))? } catch {
+        Bad.Odd => "odd"
+        Bad.Big { by, what } => "$by $what"
+        program.lib.Lost.Gone { at, why } => "$at $why"
+        program.lib.Lost.Never => "never"
+        std.sys.IoError { path, .. } => move path
+        cardio.Cancelled => "cancelled"
+        cardio.Stuck => "stuck"
+    }
+}
+
+test "tasks nobody awaits outlive the one that started them, unless it is cancelled" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Stdio.Null } {
+        assert cardio.run(left(false))? == 3
+        assert cardio.run(left(true))? == 1
+        assert cardio.run(unused())?
+    }
+}
+
+test "tasks on several workers" {
+    provide { std.tasks.PoolTasks, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Null } {
+        assert cardio.run_on(4, sum(13))? == 91
+    }
+}
