@@ -1,3 +1,9 @@
+---
+title: Blocking work
+description: "Run slow work, such as reading a file, on another thread while other tasks go on."
+order: 60
+---
+
 # Blocking work
 
 All tasks share one thread, so a call that blocks holds up all of them. That includes reading files, `std.sys.Dns`, waiting for another program and long calculations. `cardio.blocking` does such work on a thread of its own and lets a task wait for the result.

@@ -1,3 +1,9 @@
+---
+title: Channels
+description: "Queues that pass values between tasks, and to and from other threads."
+order: 50
+---
+
 # Channels
 
 A channel is a queue between tasks. Senders put items in, receivers take them out, and each item goes to one receiver. It holds a fixed number of items: when it is full, senders wait, so a fast task can't flood a slow one.
