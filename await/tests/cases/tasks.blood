@@ -1,0 +1,221 @@
+/// Makes a task of every case in `cases.ablood`.
+namespace cases
+
+// ---- a wait that is done the second time ----
+
+pub linear struct Tick { n: u64, ready: bool }
+fn tick(n: u64) -> Tick { Tick { n, ready: false } }
+fn tick_step(move s: Tick, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Tick, u64> {
+    let Tick { n, ready } = move s
+    if ready { return .Done(n) }
+    cx.wake(cx.me())
+    .Wait(Tick { n, ready: true })
+}
+fn tick_cancel(move s: Tick, mut cx: cardio.Cx<Job, str>) { let Tick { .. } = move s }
+
+// ---- every case as a task ----
+
+pub linear enum Job {
+    /// Lets another task run `turns` times, then cancels it.
+    Stop { h: cardio.Handle, turns: u64 }
+    /// Starts that other task.
+    Begin { c: Case, turns: u64 }
+    Run { c: Case }
+}
+pub linear enum Case {
+    Renewed { w: Renewed }
+    Counted { w: Counted }
+    Checked { w: Checked }
+    Maybe { w: Maybe }
+    Listing { w: Listing }
+    Ranges { w: Ranges }
+    List { w: List }
+    ListUntyped { w: ListUntyped }
+    ListMoved { w: ListMoved }
+    ListAwaited { w: ListAwaited }
+    ListCalled { w: ListCalled }
+    Shapes { w: Shapes }
+    ShapesMoved { w: ShapesMoved }
+    Label { w: Label }
+    Results { w: Results }
+    Options { w: Options }
+    IfIs { w: IfIs }
+    WhileIs { w: WhileIs }
+    Mixed { w: Mixed }
+    ValueIf { w: ValueIf }
+    Forever { w: Forever }
+    Plain { w: Plain }
+    Files { w: Files }
+    Handed { w: Handed }
+    Recursive { w: Recursive }
+    Assigned { w: Assigned }
+    Failing { w: Failing }
+    Text { w: Text }
+    Sums { w: Sums }
+    Order { w: Order }
+    Strings { w: Strings }
+    Built { w: Built }
+    Skips { w: Skips }
+    Defaults { w: Defaults }
+    Bound { w: Bound }
+    Leaving { w: Leaving }
+    Guards { w: Guards }
+    GuardsMoved { w: GuardsMoved }
+    GuardsWaited { w: GuardsWaited }
+    GuardsOpen { w: GuardsOpen }
+    GuardsResult { w: GuardsResult }
+    Edits { w: Edits }
+    Spans { w: Spans }
+    ManyFiles { w: ManyFiles }
+    Notes { w: Notes }
+    CloseBy { w: CloseBy }
+    OverLines { w: OverLines }
+    Changes { w: Changes }
+    Quoted { w: Quoted }
+    ToTheTop { w: ToTheTop }
+    Made { w: Made }
+    Lent { w: Lent }
+    MovedLater { w: MovedLater }
+    Verdicts { w: Verdicts }
+}
+fn case_step(move c: Case, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Case, str> fails { Bad } {
+    match move c {
+        .Renewed { w } => match move renewed_step(move w, mut cx) { .Wait(w) => .Wait(.Renewed { w: move w }), .Done(v) => .Done(move v) }
+        .Counted { w } => match move counted_step(move w, mut cx) { .Wait(w) => .Wait(.Counted { w: move w }), .Done(v) => .Done("$v") }
+        .Checked { w } => match move checked_step(move w, mut cx)? { .Wait(w) => .Wait(.Checked { w: move w }), .Done(v) => .Done("$v") }
+        .Maybe { w } => match move maybe_step(move w, mut cx) { .Wait(w) => .Wait(.Maybe { w: move w }), .Done(v) => .Done(v ?? "none") }
+        .Listing { w } => match move listing_step(move w, mut cx) { .Wait(w) => .Wait(.Listing { w: move w }), .Done(v) => .Done(std.text.join(v, " ")) }
+        .Ranges { w } => match move ranges_step(move w, mut cx) { .Wait(w) => .Wait(.Ranges { w: move w }), .Done(v) => .Done("$v") }
+        .List { w } => match move list_step(move w, mut cx) { .Wait(w) => .Wait(.List { w: move w }), .Done(v) => .Done(move v) }
+        .ListUntyped { w } => match move list_untyped_step(move w, mut cx) { .Wait(w) => .Wait(.ListUntyped { w: move w }), .Done(v) => .Done("$v") }
+        .ListMoved { w } => match move list_moved_step(move w, mut cx) { .Wait(w) => .Wait(.ListMoved { w: move w }), .Done(v) => .Done(move v) }
+        .ListAwaited { w } => match move list_awaited_step(move w, mut cx) { .Wait(w) => .Wait(.ListAwaited { w: move w }), .Done(v) => .Done(move v) }
+        .ListCalled { w } => match move list_called_step(move w, mut cx) { .Wait(w) => .Wait(.ListCalled { w: move w }), .Done(v) => .Done(move v) }
+        .Shapes { w } => match move shapes_step(move w, mut cx) { .Wait(w) => .Wait(.Shapes { w: move w }), .Done(v) => .Done(move v) }
+        .ShapesMoved { w } => match move shapes_moved_step(move w, mut cx) { .Wait(w) => .Wait(.ShapesMoved { w: move w }), .Done(v) => .Done(move v) }
+        .Label { w } => match move label_step(move w, mut cx) { .Wait(w) => .Wait(.Label { w: move w }), .Done(v) => .Done(move v) }
+        .Results { w } => match move results_step(move w, mut cx) { .Wait(w) => .Wait(.Results { w: move w }), .Done(v) => .Done(move v) }
+        .Options { w } => match move options_step(move w, mut cx) { .Wait(w) => .Wait(.Options { w: move w }), .Done(v) => .Done(move v) }
+        .IfIs { w } => match move if_is_step(move w, mut cx) { .Wait(w) => .Wait(.IfIs { w: move w }), .Done(v) => .Done(move v) }
+        .WhileIs { w } => match move while_is_step(move w, mut cx) { .Wait(w) => .Wait(.WhileIs { w: move w }), .Done(v) => .Done("$v") }
+        .Mixed { w } => match move mixed_step(move w, mut cx)? { .Wait(w) => .Wait(.Mixed { w: move w }), .Done(v) => .Done("$v") }
+        .ValueIf { w } => match move value_if_step(move w, mut cx) { .Wait(w) => .Wait(.ValueIf { w: move w }), .Done(v) => .Done("$v") }
+        .Forever { w } => match move forever_step(move w, mut cx) { .Wait(w) => .Wait(.Forever { w: move w }), .Done(v) => .Done("$v") }
+        .Plain { w } => match move plain_step(move w, mut cx) { .Wait(w) => .Wait(.Plain { w: move w }), .Done(v) => .Done("$v") }
+        .Files { w } => match move files_step(move w, mut cx)? { .Wait(w) => .Wait(.Files { w: move w }), .Done(v) => .Done("$v") }
+        .Handed { w } => match move handed_step(move w, mut cx) { .Wait(w) => .Wait(.Handed { w: move w }), .Done(v) => .Done("$v") }
+        .Recursive { w } => match move recursive_step(move w, mut cx) { .Wait(w) => .Wait(.Recursive { w: move w }), .Done(v) => .Done("$v") }
+        .Assigned { w } => match move assigned_step(move w, mut cx) { .Wait(w) => .Wait(.Assigned { w: move w }), .Done(v) => .Done("$v") }
+        .Failing { w } => match move failing_step(move w, mut cx)? { .Wait(w) => .Wait(.Failing { w: move w }), .Done(v) => .Done(move v) }
+        .Text { w } => match move text_step(move w, mut cx) { .Wait(w) => .Wait(.Text { w: move w }), .Done(v) => .Done(move v) }
+        .Sums { w } => match move sums_step(move w, mut cx) { .Wait(w) => .Wait(.Sums { w: move w }), .Done(v) => .Done("$v") }
+        .Order { w } => match move order_step(move w, mut cx) { .Wait(w) => .Wait(.Order { w: move w }), .Done(v) => .Done(move v) }
+        .Strings { w } => match move strings_step(move w, mut cx) { .Wait(w) => .Wait(.Strings { w: move w }), .Done(v) => .Done(move v) }
+        .Built { w } => match move built_step(move w, mut cx) { .Wait(w) => .Wait(.Built { w: move w }), .Done(v) => .Done(move v) }
+        .Skips { w } => match move skips_step(move w, mut cx) { .Wait(w) => .Wait(.Skips { w: move w }), .Done(v) => .Done(move v) }
+        .Defaults { w } => match move defaults_step(move w, mut cx) { .Wait(w) => .Wait(.Defaults { w: move w }), .Done(v) => .Done(move v) }
+        .Bound { w } => match move bound_step(move w, mut cx) { .Wait(w) => .Wait(.Bound { w: move w }), .Done(v) => .Done(move v) }
+        .Leaving { w } => match move leaving_step(move w, mut cx) { .Wait(w) => .Wait(.Leaving { w: move w }), .Done(v) => .Done("$v") }
+        .Guards { w } => match move guards_step(move w, mut cx) { .Wait(w) => .Wait(.Guards { w: move w }), .Done(v) => .Done(move v) }
+        .GuardsMoved { w } => match move guards_moved_step(move w, mut cx) { .Wait(w) => .Wait(.GuardsMoved { w: move w }), .Done(v) => .Done(move v) }
+        .GuardsWaited { w } => match move guards_waited_step(move w, mut cx)? { .Wait(w) => .Wait(.GuardsWaited { w: move w }), .Done(v) => .Done("$v") }
+        .GuardsOpen { w } => match move guards_open_step(move w, mut cx) { .Wait(w) => .Wait(.GuardsOpen { w: move w }), .Done(v) => .Done(move v) }
+        .GuardsResult { w } => match move guards_result_step(move w, mut cx) { .Wait(w) => .Wait(.GuardsResult { w: move w }), .Done(v) => .Done("$v") }
+        .Edits { w } => match move edits_step(move w, mut cx) { .Wait(w) => .Wait(.Edits { w: move w }), .Done(v) => .Done(move v) }
+        .Spans { w } => match move spans_step(move w, mut cx) { .Wait(w) => .Wait(.Spans { w: move w }), .Done(v) => .Done("$v") }
+        .ManyFiles { w } => match move many_files_step(move w, mut cx)? { .Wait(w) => .Wait(.ManyFiles { w: move w }), .Done(v) => .Done("$v") }
+        .Notes { w } => match move notes_step(move w, mut cx) { .Wait(w) => .Wait(.Notes { w: move w }), .Done(v) => .Done("$v") }
+        .CloseBy { w } => match move close_by_step(move w, mut cx) { .Wait(w) => .Wait(.CloseBy { w: move w }), .Done(v) => .Done("$v") }
+        .OverLines { w } => match move over_lines_step(move w, mut cx) { .Wait(w) => .Wait(.OverLines { w: move w }), .Done(v) => .Done(move v) }
+        .Changes { w } => match move changes_step(move w, mut cx) { .Wait(w) => .Wait(.Changes { w: move w }), .Done(v) => .Done("$v") }
+        .Quoted { w } => match move quoted_step(move w, mut cx) { .Wait(w) => .Wait(.Quoted { w: move w }), .Done(v) => .Done(move v) }
+        .ToTheTop { w } => match move to_the_top_step(move w, mut cx) { .Wait(w) => .Wait(.ToTheTop { w: move w }), .Done(v) => .Done("$v") }
+        .Made { w } => match move made_step(move w, mut cx) { .Wait(w) => .Wait(.Made { w: move w }), .Done(v) => .Done(move v) }
+        .Lent { w } => match move lent_step(move w, mut cx) { .Wait(w) => .Wait(.Lent { w: move w }), .Done(v) => .Done("$v") }
+        .MovedLater { w } => match move moved_later_step(move w, mut cx) { .Wait(w) => .Wait(.MovedLater { w: move w }), .Done(v) => .Done("$v") }
+        .Verdicts { w } => match move verdicts_step(move w, mut cx) { .Wait(w) => .Wait(.Verdicts { w: move w }), .Done(v) => .Done(move v) }
+    }
+}
+fn case_cancel(move c: Case, mut cx: cardio.Cx<Job, str>) {
+    match move c {
+        .Renewed { w } => renewed_cancel(move w, mut cx)
+        .Counted { w } => counted_cancel(move w, mut cx)
+        .Checked { w } => checked_cancel(move w, mut cx)
+        .Maybe { w } => maybe_cancel(move w, mut cx)
+        .Listing { w } => listing_cancel(move w, mut cx)
+        .Ranges { w } => ranges_cancel(move w, mut cx)
+        .List { w } => list_cancel(move w, mut cx)
+        .ListUntyped { w } => list_untyped_cancel(move w, mut cx)
+        .ListMoved { w } => list_moved_cancel(move w, mut cx)
+        .ListAwaited { w } => list_awaited_cancel(move w, mut cx)
+        .ListCalled { w } => list_called_cancel(move w, mut cx)
+        .Shapes { w } => shapes_cancel(move w, mut cx)
+        .ShapesMoved { w } => shapes_moved_cancel(move w, mut cx)
+        .Label { w } => label_cancel(move w, mut cx)
+        .Results { w } => results_cancel(move w, mut cx)
+        .Options { w } => options_cancel(move w, mut cx)
+        .IfIs { w } => if_is_cancel(move w, mut cx)
+        .WhileIs { w } => while_is_cancel(move w, mut cx)
+        .Mixed { w } => mixed_cancel(move w, mut cx)
+        .ValueIf { w } => value_if_cancel(move w, mut cx)
+        .Forever { w } => forever_cancel(move w, mut cx)
+        .Plain { w } => plain_cancel(move w, mut cx)
+        .Files { w } => files_cancel(move w, mut cx)
+        .Handed { w } => handed_cancel(move w, mut cx)
+        .Recursive { w } => recursive_cancel(move w, mut cx)
+        .Assigned { w } => assigned_cancel(move w, mut cx)
+        .Failing { w } => failing_cancel(move w, mut cx)
+        .Text { w } => text_cancel(move w, mut cx)
+        .Sums { w } => sums_cancel(move w, mut cx)
+        .Order { w } => order_cancel(move w, mut cx)
+        .Strings { w } => strings_cancel(move w, mut cx)
+        .Built { w } => built_cancel(move w, mut cx)
+        .Skips { w } => skips_cancel(move w, mut cx)
+        .Defaults { w } => defaults_cancel(move w, mut cx)
+        .Bound { w } => bound_cancel(move w, mut cx)
+        .Leaving { w } => leaving_cancel(move w, mut cx)
+        .Guards { w } => guards_cancel(move w, mut cx)
+        .GuardsMoved { w } => guards_moved_cancel(move w, mut cx)
+        .GuardsWaited { w } => guards_waited_cancel(move w, mut cx)
+        .GuardsOpen { w } => guards_open_cancel(move w, mut cx)
+        .GuardsResult { w } => guards_result_cancel(move w, mut cx)
+        .Edits { w } => edits_cancel(move w, mut cx)
+        .Spans { w } => spans_cancel(move w, mut cx)
+        .ManyFiles { w } => many_files_cancel(move w, mut cx)
+        .Notes { w } => notes_cancel(move w, mut cx)
+        .CloseBy { w } => close_by_cancel(move w, mut cx)
+        .OverLines { w } => over_lines_cancel(move w, mut cx)
+        .Changes { w } => changes_cancel(move w, mut cx)
+        .Quoted { w } => quoted_cancel(move w, mut cx)
+        .ToTheTop { w } => to_the_top_cancel(move w, mut cx)
+        .Made { w } => made_cancel(move w, mut cx)
+        .Lent { w } => lent_cancel(move w, mut cx)
+        .MovedLater { w } => moved_later_cancel(move w, mut cx)
+        .Verdicts { w } => verdicts_cancel(move w, mut cx)
+    }
+}
+fn step(move j: Job, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> {
+    match move j {
+        .Run { c } => match move cardio.settle(try case_step(move c, mut cx)) {
+            .Wait(c) => .Wait(.Run { c: move c })
+            .Done(.Ok(v)) => .Done(move v)
+            .Done(.Err(e)) => .Done("error $e")
+        }
+        .Begin { c, turns } => { cx.wake(cx.me()); .Wait(.Stop { h: cx.spawn(.Run { c: move c }), turns }) }
+        .Stop { h, turns } => {
+            if turns == 0 { h.cancel(mut cx); return .Done("stopped") }
+            cx.wake(cx.me())
+            .Wait(.Stop { h: move h, turns: turns - 1 })
+        }
+    }
+}
+fn cancel(move j: Job, mut cx: cardio.Cx<Job, str>) {
+    match move j {
+        .Run { c } | .Begin { c, .. } => case_cancel(move c, mut cx)
+        .Stop { h, .. } => h.cancel(mut cx)
+    }
+}
+fn run(move j: Job) -> str needs { std.sys.Poll, std.sys.Clock } {
+    let out: Option<str> = try cardio.run(move j, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })
+    out ?? "the loop failed"
+}

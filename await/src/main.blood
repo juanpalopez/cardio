@@ -1,0 +1,149 @@
+/// Turns `async fn` and `await` into step functions for Cardio.
+///
+/// `cardio_await handlers.ablood`: writes `handlers.blood` beside it. Name more files to translate several,
+/// and `.blood` files whose waits the handlers call. `--check` writes nothing and fails when a
+/// translation is missing or old.
+namespace cardio_await
+
+/// A file on its way through the translator. `space`: its namespace. `gaps`: the text before each function and
+/// after the last. `stops`: what the cancel function of each needs.
+pub struct Unit { space: str, sigs: Vec<Sig>, gaps: Vec<Vec<str>>, fns: Vec<AsyncFn>, plans: Vec<Plan>, stops: Vec<Vec<str>> }
+
+/// Reads a file and cuts its functions into states.
+fn read(source: str, known: Vec<Sig>) -> Unit fails { Bad } {
+    let r = Reader { lines: source.split("\n"), at: 0 }
+    let sigs = cardio_sigs()
+    for s in known { sigs.push(s.clone()) }
+    signatures(r.lines, "", mut sigs)
+    let u = Unit { space: space_of(r.lines), sigs: move sigs, gaps: [[]], fns: [], plans: [], stops: [] }
+    let cx = ""
+    // Inside a `"""` string every line is kept as it is.
+    let within = false
+    while r.at < r.lines.len() {
+        let l = r.lines[r.at].clone()
+        let ends = (l.split("\"\"\"").len() - 1) % 2 == 1 && (within || marks(l).long)
+        if within || ends {
+            r.at += 1
+            if ends { within = !within }
+            u.gaps[u.gaps.len() - 1].push(move l)
+            continue
+        }
+        if l.starts_with("async fn ") || l.starts_with("pub async fn ") {
+            if cx.is_empty() { fail Bad { line: r.at + 1, why: "say what the program's tasks are above the first `async fn`: `tasks Job -> str`, with your own task and result types" } }
+            let f = async_fn(mut r)?
+            u.plans.push(plan(f, cx, u.sigs)?)
+            u.fns.push(move f)
+            u.stops.push([])
+            u.gaps.push([])
+            continue
+        }
+        r.at += 1
+        if l.starts_with("tasks ") {
+            let arrow = l.find(" -> ") ?? fail Bad { line: r.at, why: "write `tasks Job -> str`, with your own task and result types" }
+            if !cx.is_empty() { fail Bad { line: r.at, why: "a file has one `tasks` line" } }
+            cx = "cardio.Cx<${l[6..arrow].clone().trim()}, ${tail(l, arrow + 4).trim()}>"
+            continue
+        }
+        if !l.trim().is_empty() && (!l.starts_with("//") || l.starts_with("///")) { u.gaps[u.gaps.len() - 1].push(move l) }
+    }
+    move u
+}
+
+/// Works out what cancelling each function needs. That depends on the functions it waits for, which may
+/// be in other files and wait for each other.
+fn settle_stops(mut units: Vec<Unit>) {
+    for i in 0..units.len() { for k in 0..units[i].fns.len() { tell(mut units, i, k, []) } }
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..units.len() {
+            for k in 0..units[i].fns.len() {
+                units[i].plans[k].sigs = units[i].sigs.clone()
+                let now = cancel_needs(units[i].fns[k], units[i].plans[k])
+                if now != units[i].stops[k] { tell(mut units, i, k, now); units[i].stops[k] = move now; changed = true }
+            }
+        }
+    }
+    for i in 0..units.len() { for k in 0..units[i].fns.len() { units[i].plans[k].sigs = units[i].sigs.clone() } }
+}
+/// Tells every file what cancelling function `k` of file `i` needs.
+fn tell(mut units: Vec<Unit>, i: u64, k: u64, needs: Vec<str>) {
+    let name = units[i].fns[k].name.clone()
+    let space = units[i].space.clone()
+    for j in 0..units.len() {
+        if units[j].space == space { set_stop(mut units[j].sigs, name, needs) }
+        else { set_stop(mut units[j].sigs, "$space.$name", needs.map({ n => qualified(n, "$space.", []) })) }
+    }
+}
+
+fn write(mut u: Unit) -> str fails { Bad } {
+    let out: Vec<str> = ["// Written by cardio_await. Edit the .ablood file instead."]
+    for i in 0..u.fns.len() {
+        // A doc comment right above belongs to the function that makes the wait.
+        let docs = u.gaps[i].len()
+        while docs > 0 && u.gaps[i][docs - 1].starts_with("///") { docs -= 1 }
+        for l in u.gaps[i][0..docs] { out.push(l.clone()) }
+        emit(u.fns[i], mut u.plans[i], u.stops[i], u.gaps[i][docs..u.gaps[i].len()].to_vec(), mut out)?
+    }
+    for l in u.gaps[u.fns.len()] { out.push(l.clone()) }
+    out.push("")
+    std.text.join(out, "\n")
+}
+fn set_stop(mut sigs: Vec<Sig>, name: str, needs: Vec<str>) {
+    for i in 0..sigs.len() { if sigs[i].name == "${name}_cancel" { sigs[i].needs = needs.clone() } }
+}
+
+fn space_of(lines: Vec<str>) -> str {
+    for l in lines { if l.starts_with("namespace ") { return tail(l, 10).trim() } }
+    ""
+}
+/// The functions declared in `others`, spelled as `source` has to call them.
+pub fn known_from(source: str, others: Vec<str>) -> Vec<Sig> {
+    let own = space_of(source.split("\n"))
+    let out: Vec<Sig> = []
+    for text in others {
+        let lines = text.split("\n")
+        let space = space_of(lines)
+        signatures(lines, if space == own { "" } else { "$space." }, mut out)
+    }
+    move out
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let paths: Vec<str> = []
+    let check = false
+    for a in std.os.args() { if a == "--check" { check = true } else { paths.push(a.clone()) } }
+    if !paths.any({ p => p.ends_with(".ablood") }) {
+        std.sys.Stdio.eprintln("usage: cardio_await [--check] FILE.ablood .. [FILE.blood ..]")
+        std.sys.Process.exit(2)
+    }
+    let texts: Vec<str> = []
+    for p in paths { texts.push(std.sys.Fs.read_text(p)?) }
+    let units: Vec<Unit> = []
+    let from: Vec<str> = []
+    let bad = false
+    for i in 0..paths.len() {
+        if !paths[i].ends_with(".ablood") { continue }
+        let others: Vec<str> = []
+        for k in 0..paths.len() { if k != i { others.push(texts[k].clone()) } }
+        match try read(texts[i], known_from(texts[i], others)) {
+            .Ok(u) => { units.push(move u); from.push(paths[i].clone()) }
+            .Err(b) => { bad = true; std.sys.Stdio.eprintln("${paths[i]}:${b.line}: ${b.why}") }
+        }
+    }
+    // Without one of the files, the others could come out wrong.
+    if bad { std.sys.Process.exit(1) }
+    settle_stops(mut units)
+    for i in 0..units.len() {
+        let to = "${from[i][0..from[i].len() - 7].clone()}.blood"
+        match try write(mut units[i]) {
+            .Ok(text) => {
+                if !check { std.sys.write_text(to, text)?; continue }
+                let old: Option<str> = try std.sys.Fs.read_text(to)
+                if (old ?? "") != text { bad = true; std.sys.Stdio.eprintln("$to is old: translate ${from[i]} again") }
+            }
+            .Err(b) => { bad = true; std.sys.Stdio.eprintln("${from[i]}:${b.line}: ${b.why}") }
+        }
+    }
+    if bad { std.sys.Process.exit(1) }
+}

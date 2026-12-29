@@ -1,10 +1,11 @@
 # Coming from Tokio
 
-Blood has no `async`/`await`, so what the Rust compiler does with an `async fn` you write yourself: an enum case for the state and a step function that moves it on. A step is Tokio's `poll`, with the state passed in and out instead of pinned.
+Blood has no `async`/`await`, so what the Rust compiler does with an `async fn` you write yourself: an enum case for the state and a step function that moves it on. Or let the optional [translator](await.md) write it. A step is Tokio's `poll`, with the state passed in and out instead of pinned.
 
 | Tokio | Cardio |
 |---|---|
 | `block_on(f)` on a `current_thread` runtime | `cardio.run(first, step, cancel)` |
+| `async fn`, `.await` | step functions, or `async fn` and `await f(..)` with the [translator](await.md) |
 | `Future::poll` | your `step`, or `x_step` of a wait |
 | `Poll::Pending`, `Poll::Ready(v)` | `.Wait(state)`, `.Done(v)` |
 | `tokio::spawn(f)` | `cx.spawn(task)`, `cx.spawn_detached(task)` |

@@ -1,0 +1,462 @@
+/// Takes `await` out of larger expressions, keeping left-to-right order and what `&&`, `||` and `??` skip.
+namespace cardio_await
+
+/// Where a saved result is used: by itself, as an argument, or as part of an operation.
+@derive(Copy)
+pub enum Spot { Whole, Arg, Part }
+
+/// The type of a value, when the headers and written types tell.
+fn type_of(p: Plan, value: str) -> str {
+    let t = value.clone()
+    if t.starts_with("move ") { t = tail(t, 5) } else if t.starts_with("mut ") { t = tail(t, 4) }
+    let waits = t.starts_with("await ")
+    if waits { t = tail(t, 6) }
+    if t.ends_with("?") { t = t[0..t.len() - 1].clone() }
+    if t.is_empty() { return "" }
+    if word_end(t, 0) == t.len() {
+        if t == "cx" { return p.cx.clone() }
+        if t == "true" || t == "false" { return "bool" }
+        for l in p.locals { if l.name == t { return if l.ty.is_empty() && l.guess != "?" { l.guess.clone() } else { l.ty.clone() } } }
+        return ""
+    }
+    if t.byte(0) == '"' { return if closing_quote(t) { "str" } else { "" } }
+    if find_top(t, " ?? ", 0) is .Some(k) {
+        let left = type_of(p, t[0..k].clone())
+        return if left.starts_with("Option<") { left[7..left.len() - 1].clone() } else if left.is_empty() { type_of(p, tail(t, k + 4)) } else { move left }
+    }
+    if t.starts_with("cardio.ok(") {
+        let from = type_of(p, t[10..t.len() - 1].clone())
+        return if from.starts_with("Result<") { "Option<${split_type(from)}>" } else { "" }
+    }
+    for op in [" || ", " && ", " == ", " != ", " < ", " > ", " <= ", " >= ", " is "] { if find_top(t, op, 0) is .Some(_) { return "bool" } }
+    for op in [" + ", " - ", " * ", " / ", " % "] {
+        // Both sides of an operator have one type, so any known side tells it.
+        if find_top(t, op, 0) is .Some(k) {
+            let left = type_of(p, t[0..k].clone())
+            return if left.is_empty() { type_of(p, tail(t, k + op.len())) } else { move left }
+        }
+    }
+    let open = t.find("(") ?? return ""
+    if (closing(t, open) ?? 0) + 1 != t.len() { return "" }
+    if t.ends_with(".len()") { return "u64" }
+    if waits { answer(p, state_of(p, t)).ret } else { state_of(p, t) }
+}
+/// `T` of `Result<T, E>`.
+fn split_type(t: str) -> str {
+    let depth: u64 = 0
+    for i in 7..t.len() {
+        if t.byte(i) == '<' { depth += 1 }
+        if t.byte(i) == '>' && depth > 0 { depth -= 1 }
+        if t.byte(i) == ',' && depth == 0 { return t[7..i].clone() }
+    }
+    ""
+}
+/// The type `pat` gives `name` when it looks into a value of type `whole`.
+fn opened(pat: str, name: str, whole: str) -> str {
+    let t = pat[0..find_top(pat, " if ", 0) ?? pat.len()].clone().trim()
+    if t == name { return whole.clone() }
+    let open = t.find("(") ?? return ""
+    let inner = t[open + 1..(closing(t, open) ?? return "")].clone()
+    if open == 0 {
+        if !whole.starts_with("(") { return "" }
+        let items = split_top(inner, ",")
+        let types = split_types(whole[1..whole.len() - 1].clone())
+        for i in 0..std.num.min(items.len(), types.len()) { if has(items[i], name) { return opened(items[i], name, types[i]) } }
+        return ""
+    }
+    let (of, types) = parts(whole)
+    let at: u64 = match t[0..open].clone() {
+        ".Some" if of == "Option" => 0
+        ".Ok" if of == "Result" => 0
+        ".First" if of == "cardio.Either" => 0
+        ".Err" if of == "Result" && types.len() == 2 => 1
+        ".Second" if of == "cardio.Either" => 1
+        _ => { return "" }
+    }
+    if at < types.len() { opened(inner, name, types[at]) } else { "" }
+}
+fn closing_quote(t: str) -> bool {
+    let m = mask_with(t, '_')
+    for i in 0..t.len() { if m.byte(i) != '_' { return false } }
+    true
+}
+
+fn jumps(t: str) -> bool { has(t, "return") || has(t, "break") || has(t, "continue") }
+fn busy(t: str) -> bool { has(t, "await") || jumps(t) }
+/// `await path(args)` or `await path(args)?` and nothing else, with no wait among the arguments.
+fn is_call(t: str) -> bool {
+    if !t.starts_with("await ") { return false }
+    let open = t.find("(") ?? return false
+    for i in 6..open { if !is_word(t.byte(i)) && t.byte(i) != '.' { return false } }
+    let end = closing(t, open) ?? return false
+    let rest = tail(t, end + 1)
+    (rest.is_empty() || rest == "?") && !has(t[open..end + 1].clone(), "await")
+}
+fn wrapped(t: str) -> bool { t.starts_with("(") && (closing(t, 0) ?? 0) + 1 == t.len() }
+
+/// How a saved result is written where the `await` stood.
+fn use_of(p: Plan, name: str, spot: Spot) -> str {
+    if is_copy(type_of(p, name)) { return name.clone() }
+    match spot { .Whole => "move $name", .Arg => "cardio.own(move $name)", .Part => name.clone() }
+}
+/// Waits for `call` and answers the name its result is saved under. `whole`: a failure is part of the
+/// result. `drops`: a failure gives `.None`.
+priv fn wait_for(mut p: Plan, mut b: u64, call: str, whole: bool, drops: bool, line: u64) -> str fails { Bad } {
+    let name = hidden(mut p, "got")
+    let w = call_of(call, name, "", line)?
+    if whole && !w.tries { w.whole = true }
+    w.drops = drops
+    local(mut p, Param { name: name.clone(), ty: "", guess: given(p, w), line })?
+    let n = fresh(mut p)
+    close(mut p, b, Next.Wait { wait: move w, to: n })
+    b = n
+    move name
+}
+/// The type of what a wait saves, or nothing when that isn't known.
+fn given(p: Plan, w: Wait) -> str {
+    let a = answer(p, state_of(p, "${w.callee}(${w.args})"))
+    if a.ret.is_empty() { return "" }
+    if w.drops { return "Option<${a.ret}>" }
+    if w.whole && !a.fails.is_empty() { return if a.fails.len() == 1 { "Result<${a.ret}, ${a.fails[0]}>" } else { "" } }
+    move a.ret
+}
+fn save(mut p: Plan, b: u64, value: str, line: u64) -> str fails { Bad } {
+    let ty = type_of(p, value)
+    if ty.is_empty() { fail Bad { line, why: "`$value` runs before the `await`, so its result has to be saved first: write `let name: Type = $value` above" } }
+    let name = hidden(mut p, "got")
+    local(mut p, Param { name: name.clone(), ty: ty.clone(), line })?
+    say(mut p, b, "let $name: $ty = $value")
+    use_of(p, name, .Arg)
+}
+
+/// Names a later part of the expression may change: `mut x`, `move x`, or `x.method(..)` other than plain reads.
+fn changed(later: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    while (try later.find_from("mut ", from)) is .Ok(at) { add(mut out, later[at + 4..word_end(later, at + 4)].clone()); from = at + 4 }
+    from = 0
+    while (try later.find_from("move ", from)) is .Ok(at) { add(mut out, later[at + 5..word_end(later, at + 5)].clone()); from = at + 5 }
+    for i in 0..later.len() {
+        if later.byte(i) != '(' || reads(later, i) { continue }
+        let s = i
+        while s > 0 && (is_word(later.byte(s - 1)) || later.byte(s - 1) == '.') { s -= 1 }
+        if word_end(later, s) < i { add(mut out, later[s..word_end(later, s)].clone()) }
+    }
+    move out
+}
+/// Whether the call opened at `open` only reads: `.len()`, `.clone()`, `.is_empty()`, or building a variant.
+fn reads(t: str, open: u64) -> bool {
+    let s = open
+    while s > 0 && is_word(t.byte(s - 1)) { s -= 1 }
+    if s == open { return true }
+    let w = t[s..open].clone()
+    if t.byte(s) >= 'A' && t.byte(s) <= 'Z' { return true }
+    s > 0 && t.byte(s - 1) == '.' && (w == "len" || w == "clone" || w == "is_empty")
+}
+/// Whether reading `part` after the wait gives the same answer as before it.
+fn quiet(part: str, later: str) -> bool {
+    if find_top(part, "?", 0) is .Some(_) { return false }
+    for h in holes(part) { if !quiet(part[h.from..h.to].clone(), later) { return false } }
+    let m = mask(part)
+    for i in 0..part.len() {
+        if m.byte(i) == '{' { return false }
+        if m.byte(i) == '(' && !reads(part, i) { return false }
+    }
+    common(words(part), changed(later)).is_empty()
+}
+/// Saves whatever in `part` has to run before a wait in `later`.
+fn keep(mut p: Plan, b: u64, part: str, later: str, line: u64) -> str fails { Bad } {
+    let m = mask_with(part, '_')
+    let out = ""
+    let from: u64 = 0
+    let depth: i64 = 0
+    for i in 0..part.len() + 1 {
+        if i < part.len() {
+            let c = m.byte(i)
+            if c == '(' || c == '[' || c == '{' { depth += 1 }
+            if c == ')' || c == ']' || c == '}' { depth -= 1 }
+            if c != ' ' || depth > 0 { continue }
+        }
+        let one = part[from..i].clone()
+        if one.starts_with("!") { out.push("!"); one = tail(one, 1) }
+        out.push(if one.is_empty() || quiet(one, later) { move one } else { save(mut p, b, one, line)? })
+        if i < part.len() { out.push(" ") }
+        from = i + 1
+    }
+    move out
+}
+
+fn find_wait(t: str) -> Option<u64> {
+    let m = mask(t)
+    let hs = holes(t)
+    let from: u64 = 0
+    while (try t.find_from("await", from)) is .Ok(at) {
+        from = at + 5
+        if at > 0 && (is_word(t.byte(at - 1)) || t.byte(at - 1) == '.') || at + 5 < t.len() && is_word(t.byte(at + 5)) { continue }
+        if m.byte(at) != ' ' { return .Some(at) }
+        for h in hs { if at >= h.from && at < h.to { return .Some(at) } }
+    }
+    .None
+}
+/// The outermost bracket around `at`, or `t.len()`.
+fn around_at(t: str, at: u64) -> u64 {
+    let m = mask(t)
+    let depth: i64 = 0
+    let open = t.len()
+    for i in 0..at {
+        let c = m.byte(i)
+        if c == '(' || c == '[' || c == '{' { if depth == 0 { open = i }; depth += 1 }
+        if c == ')' || c == ']' || c == '}' { depth -= 1 }
+    }
+    if depth > 0 { open } else { t.len() }
+}
+/// The last `op` outside brackets with a wait to its right.
+fn last_op(t: str, op: str, waits: bool) -> Option<u64> {
+    let found: Option<u64> = .None
+    let from: u64 = 0
+    while find_top(t, op, from) is .Some(at) {
+        if !waits || has(tail(t, at + op.len()), "await") { found = .Some(at) }
+        from = at + op.len()
+    }
+    found
+}
+
+/// Moves every wait in `text` into its own state and answers the expression left over.
+fn flat(f: AsyncFn, mut p: Plan, mut b: u64, text: str, line: u64, sc: Scope, spot: Spot, hint: str) -> str fails { Bad } {
+    let t = text.trim()
+    if !busy(t) { return move t }
+    if wrapped(t) && split_top(t[1..t.len() - 1].clone(), ",").len() == 1 {
+        let inner = flat(f, mut p, mut b, t[1..t.len() - 1].clone(), line, sc, spot, hint)?
+        return if word_end(inner, 0) == inner.len() { move inner } else { "($inner)" }
+    }
+    if starts_word(t, "if") || starts_word(t, "match") { fail Bad { line, why: "give this `if` or `match` its own line: `let name: Type = if ..`" } }
+    if find_top(t, " ?? ", 0) is .Some(k) {
+        let right = tail(t, k + 4)
+        let left = maybe(f, mut p, mut b, t[0..k].clone(), line, sc)?
+        if !busy(right) { return "$left ?? $right" }
+        let leaves = starts_word(right, "return") || right == "return" || right == "break" || right == "continue"
+        let ty = if hint.is_empty() { type_of(p, "$left ?? ${if leaves { "" } else { right.clone() }}") } else { hint.clone() }
+        let name = hidden(mut p, "got")
+        local(mut p, Param { name: name.clone(), ty: "", guess: move ty, line })?
+        let some = fresh(mut p)
+        let none = fresh(mut p)
+        close(mut p, b, Next.Or { name: name.clone(), on: move left, some, none })
+        if leaves {
+            let s = Scope { open: sc.open.clone(), exits: sc.exits.clone() }
+            let _ = stmt(f, mut p, right, line, none, mut s, Sink.Drop)?
+            b = some
+        } else {
+            let e = none
+            let v = flat(f, mut p, mut e, right, line, sc, .Whole, hint)?
+            say(mut p, e, "let $name = $v")
+            b = fresh(mut p)
+            close(mut p, e, Next.Goto { to: b })
+            close(mut p, some, Next.Goto { to: b })
+        }
+        return use_of(p, name, spot)
+    }
+    if find_top(t, " catch {", 0) is .Some(k) {
+        if busy(tail(t, k)) { fail Bad { line, why: "`catch` arms can't wait or leave: use `match await call(..) { .Ok(..) => .., .Err(..) => .. }`" } }
+        let left = maybe(f, mut p, mut b, t[0..k].clone(), line, sc)?
+        if left.starts_with("cardio.ok(") || left.starts_with("move got_") { fail Bad { line, why: "write `match await call(..) { .Ok(..) => .., .Err(..) => .. }` instead of `catch`" } }
+        return "$left${tail(t, k)}"
+    }
+    if last_op(t, " || ", true) is .Some(_) || last_op(t, " && ", true) is .Some(_) {
+        let name = hidden(mut p, "got")
+        local(mut p, Param { name: name.clone(), ty: "bool", line })?
+        let y = fresh(mut p)
+        let n = fresh(mut p)
+        let after = fresh(mut p)
+        test_on(f, mut p, b, t, line, sc, y, n)?
+        say(mut p, y, "let $name: bool = true")
+        say(mut p, n, "let $name: bool = false")
+        close(mut p, y, Next.Goto { to: after })
+        close(mut p, n, Next.Goto { to: after })
+        b = after
+        return move name
+    }
+    if !has(t, "await") { fail Bad { line, why: "write `return`, `break` or `continue` as its own statement, or right after `??`" } }
+    in_order(f, mut p, mut b, t, line, sc, spot)?
+}
+/// The left side of `??` or `catch`: a failed wait counts as nothing there.
+fn maybe(f: AsyncFn, mut p: Plan, mut b: u64, text: str, line: u64, sc: Scope) -> str fails { Bad } {
+    let t = text.trim()
+    if wrapped(t) { t = t[1..t.len() - 1].clone() }
+    let tries = t.starts_with("try ")
+    if tries { t = tail(t, 4) }
+    if is_call(t) && !t.ends_with("?") {
+        let fails = answer(p, state_of(p, tail(t, 6))).fails.len()
+        if fails > 1 {
+            let name = wait_for(mut p, mut b, tail(t, 6), false, true, line)?
+            return "move $name"
+        }
+        let known = !answer(p, state_of(p, tail(t, 6))).ret.is_empty()
+        if tries && fails == 0 && known { fail Bad { line, why: "this wait can't fail: leave out the `try`" } }
+        if tries || fails == 1 {
+            let name = wait_for(mut p, mut b, tail(t, 6), true, false, line)?
+            return "cardio.ok(move $name)"
+        }
+    }
+    flat(f, mut p, mut b, text, line, sc, .Whole, "")?
+}
+/// An expression whose parts all run, left to right.
+fn in_order(f: AsyncFn, mut p: Plan, mut b: u64, text: str, line: u64, sc: Scope, spot: Spot) -> str fails { Bad } {
+    let t = text.clone()
+    while find_wait(t) is .Some(at) {
+        let open = around_at(t, at)
+        if open == t.len() {
+            let hole = Span { from: 0, to: 0 }
+            for h in holes(t) { if at >= h.from && at < h.to { hole = h } }
+            if hole.to > 0 {
+                // Text such as "${a} ${await f()}": earlier holes run first.
+                let out = ""
+                let from: u64 = 0
+                let later = tail(t, at)
+                for h in holes(t) {
+                    if h.from >= hole.from { break }
+                    let was = t[h.from..h.to].clone()
+                    out.push("${t[from..h.from].clone()}${if quiet(was, later) { move was } else { save(mut p, b, was, line)? }}")
+                    from = h.to
+                }
+                out.push(t[from..hole.from].clone())
+                out.push(flat(f, mut p, mut b, t[hole.from..hole.to].clone(), line, sc, .Part, "")?)
+                out.push(tail(t, hole.to))
+                t = move out
+                continue
+            }
+            let o = t.find_from("(", at) ?? fail Bad { line, why: "write `await call(..)`" }
+            let shut = closing(t, o) ?? fail Bad { line, why: "write `await call(..)`" }
+            let end = shut + 1
+            if end < t.len() && t.byte(end) == '?' && !(end + 1 < t.len() && t.byte(end + 1) == '?') { end += 1 }
+            if end < t.len() && (t.byte(end) == '.' || t.byte(end) == '[') { fail Bad { line, why: "write `(await call(..))` in brackets before using a part of the result" } }
+            let before = keep(mut p, b, t[0..at].clone(), tail(t, at), line)?
+            let args = items(f, mut p, mut b, t[o + 1..shut].clone(), line, sc, .Arg)?
+            let call = "${t[at + 6..o + 1].clone()}$args)${if t.byte(end - 1) == '?' { "?" } else { "" }}"
+            let name = wait_for(mut p, mut b, call, false, false, line)?
+            let alone = before.is_empty() && end == t.len()
+            t = "$before${use_of(p, name, if alone { spot } else { Spot.Part })}${tail(t, end)}"
+            continue
+        }
+        let c = closing(t, open) ?? fail Bad { line, why: "a bracket is never closed" }
+        let s = open
+        if t.byte(open) == '{' && s > 0 && t.byte(s - 1) == ' ' { s -= 1 }
+        while s > 0 && t.byte(s - 1) != ' ' && t.byte(s - 1) != '!' { s -= 1 }
+        let head = t[s..open].clone()
+        let last = head.trim()
+        let w = last.len()
+        while w > 0 && is_word(last.byte(w - 1)) { w -= 1 }
+        let builds = w < last.len() && last.byte(w) >= 'A' && last.byte(w) <= 'Z'
+        if t.byte(open) == '{' && !builds { fail Bad { line, why: "`await` can't be used inside a closure or a nested block: use a `for` loop or its own lines" } }
+        if !quiet(head, tail(t, at)) { fail Bad { line, why: "`${last}` runs before the `await`: save its result first with `let name: Type = ..`" } }
+        let before = keep(mut p, b, t[0..s].clone(), tail(t, at), line)?
+        let inner = t[open + 1..c].clone()
+        let single = last.is_empty() && t.byte(open) == '(' && split_top(inner, ",").len() == 1
+        let done = if single { flat(f, mut p, mut b, inner, line, sc, .Part, "")? }
+            else { items(f, mut p, mut b, inner, line, sc, if builds || last.is_empty() { Spot.Whole } else { Spot.Arg })? }
+        let gap = if t.byte(open) == '{' { " " } else { "" }
+        t = if single && word_end(done, 0) == done.len() { "$before$done${tail(t, c + 1)}" }
+            else { "$before$head${t[open..open + 1].clone()}$gap$done$gap${tail(t, c)}" }
+    }
+    move t
+}
+/// Arguments or fields, in order.
+fn items(f: AsyncFn, mut p: Plan, mut b: u64, inner: str, line: u64, sc: Scope, spot: Spot) -> str fails { Bad } {
+    if !has(inner, "await") { return inner.trim() }
+    let all = split_top(inner, ",")
+    let out: Vec<str> = []
+    for i in 0..all.len() {
+        let e = word_end(all[i], 0)
+        let label = if e > 0 && tail(all[i], e).starts_with(": ") { all[i][0..e + 2].clone() } else { "" }
+        let v = tail(all[i], label.len())
+        let later = std.text.join(all[i + 1..all.len()].to_vec(), ", ")
+        if has(v, "await") { v = flat(f, mut p, mut b, v, line, sc, spot, "")? }
+        else if has(later, "await") { v = keep(mut p, b, v, later, line)? }
+        out.push("$label$v")
+    }
+    std.text.join(out, ", ")
+}
+
+/// Goes to `yes` or `no`, running only the parts of `cond` that Blood would run.
+fn test_on(f: AsyncFn, mut p: Plan, at: u64, cond: str, line: u64, sc: Scope, yes: u64, no: u64) fails { Bad } {
+    let b = at
+    let t = cond.trim()
+    if busy(t) {
+        if wrapped(t) { return test_on(f, mut p, b, t[1..t.len() - 1].clone(), line, sc, yes, no)? }
+        if find_top(t, " ?? ", 0) is .Some(_) { t = flat(f, mut p, mut b, t, line, sc, .Part, "bool")? }
+        else if last_op(t, " || ", false) is .Some(k) {
+            let mid = fresh(mut p)
+            test_on(f, mut p, b, t[0..k].clone(), line, sc, yes, mid)?
+            return test_on(f, mut p, mid, tail(t, k + 4), line, sc, yes, no)?
+        } else if last_op(t, " && ", true) is .Some(k) {
+            let mid = fresh(mut p)
+            test_on(f, mut p, b, t[0..k].clone(), line, sc, mid, no)?
+            return test_on(f, mut p, mid, tail(t, k + 4), line, sc, yes, no)?
+        } else {
+            let end = find_top(t, " && ", 0) ?? t.len()
+            let is = find_top(t[0..end].clone(), " is ", 0) ?? 0
+            let left = flat(f, mut p, mut b, t[0..if is > 0 { is } else { end }].clone(), line, sc, if is > 0 { Spot.Whole } else { Spot.Part }, "")?
+            t = "$left${tail(t, if is > 0 { is } else { end })}"
+        }
+    }
+    let (c, names) = condition(mut p, t, line)?
+    close(mut p, b, Next.If { cond: move c, names: move names, yes, no })
+}
+
+/// A `match` with a wait in a guard: finds the arm while only looking, then opens the value again for that arm.
+fn guarded(f: AsyncFn, mut p: Plan, at: u64, what: str, arms: Vec<Arm>, line: u64, sc: Scope, to: Sink, after: u64) fails { Bad } {
+    let b = at
+    let on = what.clone()
+    let moved = on.starts_with("move ")
+    let look = if moved { tail(on, 5) } else { on.clone() }
+    if !quiet(look, "") {
+        let ty = type_of(p, on)
+        if ty.is_empty() { fail Bad { line, why: "a guard waits, so save the value first: `let name: Type = $on`" } }
+        look = hidden(mut p, "got")
+        local(mut p, Param { name: look.clone(), ty: ty.clone(), line })?
+        say(mut p, b, "let $look: $ty = $on")
+        on = "move $look"
+        moved = true
+    }
+    let whole = type_of(p, on)
+    let pats: Vec<str> = []
+    let tests: Vec<str> = []
+    let take: Vec<u64> = []
+    for a in arms {
+        let g = find_top(a.pat, " if ", 0) ?? a.pat.len()
+        let pat = pattern(a.pat[0..g].clone(), a.line, !moved)
+        pats.push(pat.text.clone())
+        tests.push(if g < a.pat.len() { tail(a.pat, g + 4) } else { "" })
+        let names: Vec<str> = []
+        for v in pat.names { names.push(v.name.clone()); local(mut p, v.told(opened(pat.text, v.name, whole)))? }
+        let s = fresh(mut p)
+        let start = s
+        if !names.is_empty() {
+            start = fresh(mut p)
+            let dead = fresh(mut p)
+            close(mut p, dead, Next.Return { value: "cardio.lost<${f.ret}>()" })
+            close(mut p, s, Next.Match { on: on.clone(), ways: [Way { pat: "${pat.text} if true", names: move names, to: start }, Way { pat: "_", names: [], to: dead }] })
+        }
+        let end = nested(f, mut p, a.body, start, sc, to)?
+        close(mut p, end, Next.Goto { to: after })
+        take.push(s)
+    }
+    let from: u64 = 0
+    loop {
+        let k = from
+        while k < arms.len() && !has(tests[k], "await") { k += 1 }
+        let ways: Vec<Way> = []
+        for i in 0..k {
+            if i < from && !tests[i].is_empty() { continue }
+            ways.push(Way { pat: "${pats[i]}${if tests[i].is_empty() { "" } else { " if ${tests[i]}" }}", names: pattern(arms[i].pat, 0, true).names.map({ v => v.name.clone() }), to: take[i] })
+        }
+        if k == arms.len() { close(mut p, b, Next.Match { on: move look, ways: move ways }); return }
+        let g = fresh(mut p)
+        let rest = fresh(mut p)
+        ways.push(Way { pat: "${pats[k]} if true", names: pattern(arms[k].pat, 0, true).names.map({ v => v.name.clone() }), to: g })
+        ways.push(Way { pat: "_", names: [], to: rest })
+        close(mut p, b, Next.Match { on: look.clone(), ways: move ways })
+        test_on(f, mut p, g, tests[k], line, sc, take[k], rest)?
+        b = rest
+        from = k + 1
+    }
+}

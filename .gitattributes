@@ -1,0 +1,3 @@
+await/tests/*/cases.blood linguist-generated
+await/tests/*/waits.blood linguist-generated
+examples/await/handlers.blood linguist-generated
