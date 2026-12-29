@@ -468,3 +468,46 @@ test "with a virtual clock one worker does it all, and an hour is over at once" 
         assert std.sys.Clock.now() >= 3600 * 1_000_000_000
     }
 }
+
+/// `Named` says what it calls itself and then waits for nobody. `Caller` cancels it by that name.
+enum Pair { Caller { w: Option<cardio.Join>, nap: cardio.Sleep }, Named }
+
+fn pair_step(move p: Pair, name: Shared<Mutex<Option<cardio.TaskId>>>, mut cx: cardio.Cx<Pair, u64>) -> cardio.Step<Pair, u64> needs { std.sys.Clock } {
+    match move p {
+        .Named => { let me = cx.me(); Shared.with_mutex(name) { mut n => n = .Some(me) }; .Wait(.Named) }
+        .Caller { w, nap } => {
+            let kid = match move w { .Some(k) => move k, .None => cardio.join(cx.spawn_on(cx.workers() - 1, .Named)) }
+            match move cardio.sleep_step(move nap, mut cx) {
+                .Wait(n) => { return .Wait(.Caller { w: .Some(move kid), nap: move n }) }
+                .Done(_) => ()
+            }
+            if Shared.with_mutex(name, { mut n => n }) is .Some(id) { cx.cancel(id) }
+            match try cardio.join_step(move kid, mut cx) {
+                .Ok(.Wait(k)) => {
+                    let n = cardio.sleep(std.time.millis(1))
+                    cx.wake(cx.me())
+                    .Wait(.Caller { w: .Some(move k), nap: move n })
+                }
+                .Ok(.Done(_)) => .Done(0)
+                // Only this task is left here.
+                .Err(_) => .Done(cx.live())
+            }
+        }
+    }
+}
+fn pair_cancel(move p: Pair, mut cx: cardio.Cx<Pair, u64>) {
+    match move p {
+        .Named => ()
+        .Caller { w, nap, .. } => { match move w { .Some(k) => cardio.join_cancel(move k, mut cx), .None => () }; cardio.sleep_cancel(move nap, mut cx) }
+    }
+}
+
+test "a task on another worker can be cancelled by the name it calls itself" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let name = Shared.new_mutex<Option<cardio.TaskId>>(.None)
+        defer Shared.release_mutex(move name)
+        let first = Pair.Caller { w: .None, nap: cardio.sleep(std.time.millis(5)) }
+        let live = cardio.run_on(4, move first, { move p, mut cx => pair_step(move p, name, mut cx) }, { move p, mut cx => pair_cancel(move p, mut cx) })?
+        assert live == 1
+    }
+}
