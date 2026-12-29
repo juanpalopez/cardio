@@ -77,27 +77,21 @@ test "the translator knows every function of Cardio" {
     provide { std.sys.SystemFs } {
         let known = cardio_sigs()
         let found: u64 = 0
-        for file in ["cx", "timer", "net", "wait"] {
-            let lines = std.sys.Fs.read_text("src/$file.blood")?.split("\n").filter({ l => l.starts_with("pub fn ") })
-            for l in lines {
-                let name = l[7..name_end(l)].clone()
-                let waits = ["timeout", "any", "all", "any_of", "all_of"].any({ w => name == w || name == "${w}_step" || name == "${w}_cancel" })
-                if waits { continue }
-                let real: Vec<Sig> = []
-                signatures([l.clone()], "cardio.", mut real)
+        for f in std.sys.Fs.list("src")? {
+            // `run` starts the loop, and `step` holds what translated code calls.
+            if f.name.ends_with("_tests.blood") || f.name == "run.blood" || f.name == "step.blood" { continue }
+            let real: Vec<Sig> = []
+            signatures(std.sys.Fs.read_text("src/${f.name}")?.split("\n").filter({ l => !l.starts_with("fn ") && !l.starts_with("priv ") }), "cardio.", mut real)
+            for r in real {
+                if ["timeout", "any", "all", "any_of", "all_of"].any({ w => r.name == "cardio.$w" || r.name == "cardio.${w}_step" || r.name == "cardio.${w}_cancel" }) { continue }
                 let same = false
-                for k in known { if real.len() == 1 && show(k) == show(real[0]) { same = true } }
-                if !same { std.test.fail_msg("add this header of src/$file.blood to CARDIO in await/src/known.blood:\n$l") }
+                for k in known { if show(k) == show(r) { same = true } }
+                if !same { std.test.fail_msg("add the header of `${r.name}` in src/${f.name} to CARDIO in await/src/known.blood") }
                 found += 1
             }
         }
         assert found == known.len()
     }
-}
-fn name_end(l: str) -> u64 {
-    let i: u64 = 7
-    while l.byte(i) != '(' && l.byte(i) != '<' { i += 1 }
-    i
 }
 fn show(s: Sig) -> str {
     "${s.name} ${std.text.join(s.generics, ",")} ${std.text.join(s.params, ",")} ${s.ret} ${std.text.join(s.needs, ",")} ${std.text.join(s.fails, ",")}"
