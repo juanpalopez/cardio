@@ -57,7 +57,7 @@ pub fn run_all<H: std.Storable + std.Portable + ?Discard>(
 ```
 
 - `cardio.team(workers, first)` counts the workers as `run_on` does. `team.count()` tells how many there are.
-- Call `team.work(i, step, cancel)` once for every `i` below that, each in its own `fork`.
+- Call `team.work(i, step, cancel)` once for every `i` below that, each in its own `fork`. In a plain loop the first call would wait for ever for the others.
 - When all have returned, `team.end()?` gives the result of the first task, or fails as `run_on` does.
 
 `cardio.run`, on one thread, takes such closures as it is.
@@ -98,7 +98,7 @@ A task that starts others needs the library's type, `cardio.Cx<Task<H>, u64>` he
 ## Good to know
 
 - **A `linear enum` can only be built in its own namespace.** If your users should start one of your tasks, give them a function that returns it, and expect the same from them.
-- **Sockets can come from elsewhere.** `cardio.listen_on` takes a listening socket that the user opened, and `c.with_fd` lets you read the peer's address. See [Network](network.md#connections).
+- **Sockets can come from elsewhere.** `cardio.listen_on` takes a listening socket that the user opened, and `c.with_fd` lets you look at the socket of a connection. See [Network](network.md#connections).
 - **Blocking code in a user's task holds up its worker.** Ask for [`cardio.blocking`](blocking.md) there.
 
 Next: [`await`](await.md)

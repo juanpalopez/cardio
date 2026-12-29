@@ -63,12 +63,18 @@ priv fn open_team(n: u64, mut pollers: Vec<Option<std.sys.Poller>>) -> Shared<Te
 /// closure that is handed to [[run_on]].
 ///
 ///     let team = cardio.team(std.tasks.Tasks.width(), move first)
-///     scope { for i in 0..team.count() { let _ = fork { team.work(i, { .. }, { .. }) } } }
+///     scope {
+///         let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+///         for i in 0..team.count() { all.push_linear(fork { team.work(i, step, cancel) }) }
+///         for t in move all { t.join_ok() }
+///     }
 ///     team.end()?
 pub struct Workers<S, R> { priv n: u64, priv team: Option<Shared<Team>>, priv boxes: Vec<Shared<Mutex<Vec<Mail<S, R>>>>>, priv desk: Mutex<Desk<S, R>> }
 
 /// What each worker takes when it starts, and leaves when it ends.
-priv struct Desk<S, R> { pollers: Vec<Option<std.sys.Poller>>, first: Option<S>, ends: Vec<Played<R>> }
+priv struct Desk<S, R> { pollers: Vec<Option<std.sys.Poller>>, first: Option<S>, ends: Vec<Played<R>>, begun: Vec<bool> }
+
+priv fn each_worker_runs_once(ok: bool) requires ok {}
 
 /// Up to `workers` workers, but no more than `std.tasks.Tasks.width()`, and one if the system has too few
 /// file handles left. Worker 0 starts with `first`. Have every worker run with [[Workers.work]], then call
@@ -84,20 +90,23 @@ pub fn team<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Por
     }
     let boxes = Vec.new_linear<Shared<Mutex<Vec<Mail<S, R>>>>>()
     for _ in 0..n { boxes.push_linear(Shared.new_mutex<Vec<Mail<S, R>>>(Vec.new_linear<Mail<S, R>>())) }
-    Workers<S, R> { n, team: move opened, boxes: move boxes, desk: Mutex.new(Desk<S, R> { pollers: move pollers, first: .Some(move first), ends: [] }) }
+    Workers<S, R> { n, team: move opened, boxes: move boxes, desk: Mutex.new(Desk<S, R> { pollers: move pollers, first: .Some(move first), ends: [], begun: Vec.filled(n, false) }) }
 }
 
 /// How many workers there are.
 pub fn Workers.count<S: ?Discard, R>(w: Workers<S, R>) -> u64 { w.n }
 
 /// Runs worker `at` on this thread until the first task has ended. Call it once for each worker from 0 to
-/// [[Workers.count]] - 1, all at the same time.
+/// [[Workers.count]] - 1, each in its own `fork`: one that is called after another has to return first would
+/// never start, and the first would wait for ever.
 pub fn Workers.work<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(
     w: Workers<S, R>, at: u64,
     step: (move S, mut Cx<S, R>) -> Step<S, R>,
     cancel: (move S, mut Cx<S, R>) -> (),
 ) needs { std.sys.Poll, std.sys.Clock } requires at < w.n {
     let (poller, mine) = w.desk.with { mut d =>
+        each_worker_runs_once(!d.begun[at])
+        d.begun[at] = true
         let f: Option<S> = if at == 0 { std.mem.replace(mut d.first, .None) } else { .None }
         let p: Option<std.sys.Poller> = if at < d.pollers.len() { std.mem.replace(mut d.pollers[at], .None) } else { .None }
         (move p, move f)

@@ -365,8 +365,9 @@ pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd {
     move fd
 }
 
-/// Lets `look` see the socket, to set an option on it or to ask for the peer's address. Reading or writing there
-/// would confuse the loop.
+/// Lets `look` see the socket, to ask for its port for example. Reading or writing there would confuse the loop.
+/// `std.os.peer_addr` and `std.os.set_option` are C calls: a package that uses them needs `ffi: Ffi {}`, and
+/// every `Dep` that leads to it `allow_ffi: true`.
 pub fn Conn.with_fd<T, S: ?Discard, R>(c: Conn, cx: Cx<S, R>, look: (std.os.Fd) -> T from {}) -> T from {} fails { std.sys.IoError } {
     match cx.socks.all[place(cx, c.id)?].fd { .Some(fd) => look(fd), .None => fail no_socket() }
 }
