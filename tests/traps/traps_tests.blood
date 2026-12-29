@@ -77,3 +77,32 @@ test "using a channel in another run while a thread from the first one can use i
         std.test.expect_trap_msg("channel_is_free_for_this_run", || { second_run_with_a_thread() })
     }
 }
+
+/// Gives a socket to a task on another worker.
+enum Lost { Begin, Hold { l: cardio.Listener }, Rest { nap: cardio.Sleep } }
+
+fn lost_step(move l: Lost, mut cx: cardio.Cx<Lost, u64>) -> cardio.Step<Lost, u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    match move l {
+        .Begin => {
+            let made: Option<cardio.Listener> = try cardio.listen(std.sys.SocketAddr.localhost(0), mut cx)
+            match move made { .Some(here) => cx.spawn_detached_on(1, .Hold(move here)), .None => () }
+            cx.wake(cx.me())
+            .Wait(.Rest { nap: cardio.sleep(std.time.seconds(1)) })
+        }
+        .Hold(here) => { here.close(mut cx); .Done(0) }
+        .Rest { nap } => match move cardio.sleep_step(move nap, mut cx) { .Wait(nap) => .Wait(.Rest { nap: move nap }), .Done(_) => .Done(1) }
+    }
+}
+fn lost_cancel(move l: Lost, mut cx: cardio.Cx<Lost, u64>) needs { std.sys.Net } {
+    match move l { .Begin => (), .Hold(here) => here.close(mut cx), .Rest { nap } => cardio.sleep_cancel(move nap, mut cx) }
+}
+
+test "using a socket on another worker than its own traps" {
+    provide { std.os.Libc, std.test.TrapChild, std.sys.Poll.Live, std.sys.Net.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        // With one CPU there is no other worker.
+        if std.tasks.Tasks.width() == 1 { return }
+        std.test.expect_trap_msg("socket_is_of_this_worker", || {
+            let _: Option<u64> = try cardio.run_on(2, Lost.Begin, { move l, mut cx => lost_step(move l, mut cx) }, { move l, mut cx => lost_cancel(move l, mut cx) })
+        })
+    }
+}

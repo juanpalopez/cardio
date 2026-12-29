@@ -1,6 +1,12 @@
+---
+title: Network
+description: "TCP servers and clients: listen, accept, connect, read and write."
+order: 40
+---
+
 # Network
 
-Cardio has TCP: servers, clients, reading and writing. All sockets of a program are watched by the one thread that runs its tasks.
+Cardio has TCP: servers, clients, reading and writing. Each socket is watched by the worker that opened it, which in a plain `run` is the only one.
 
 ## Connections
 
@@ -13,6 +19,7 @@ Cardio has TCP: servers, clients, reading and writing. All sockets of a program 
 | `cardio.write(c, move buf)` | A wait until all of `buf` is sent. It gives the buffer back empty, ready for the next use |
 | `c.shutdown_write(cx)?` | Tells the peer that no more data will come. You can still read |
 | `l.close(mut cx)`, `c.close(mut cx)` | Closes it |
+| `c.detach(mut cx)?`, then `loose.attach(mut cx)?` | Moves a connection to [another worker](workers.md#connections) |
 
 Addresses are `std.sys.SocketAddr`: `SocketAddr.localhost(7979)`, `SocketAddr.parse("192.168.1.5:80")?`, and `SocketAddr.unspecified(80)` to listen on every IPv4 address of the machine.
 
@@ -31,6 +38,8 @@ pub linear enum Job {
     Accept { s: Server }
     /// Waits a little after a connection could not be taken, because too many files are open for example.
     Rest { l: cardio.Listener, nap: cardio.Sleep }
+    /// Begins with a connection that another worker took.
+    Greet { c: cardio.LooseConn }
     /// Waits for data.
     Read { c: cardio.Conn, w: cardio.Timeout<cardio.Read> }
     /// Sends it back.
@@ -76,6 +85,8 @@ And `cancel` gives back the wait, then the connection:
         .Read { c, w } => { cardio.timeout_cancel(move w, mut cx, cardio.read_cancel<Job, bool>); c.close(mut cx) }
         .Write { c, w } => { cardio.write_cancel(move w, mut cx); c.close(mut cx) }
 ```
+
+The example uses all CPUs: `Accept` gives each new connection to the next worker, as [Several CPUs](workers.md#connections) shows.
 
 ## What to expect
 

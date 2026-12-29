@@ -2,13 +2,14 @@
 /// calculations, on a thread of its own.
 namespace cardio
 
-/// How many threads a [[run]] uses for blocking work at once, as in Tokio. More work waits in line.
+/// How many threads a [[run]] uses for blocking work at once, as in Tokio. More work waits in line. The
+/// workers of a [[run_on]] share them equally.
 priv const THREADS: u64 = 512
 
 /// `busy` counts the work that hasn't ended. `threads` also has threads that are about to end.
-priv linear struct Crew { threads: Vec<std.sys.Thread<()>>, busy: u64, line: Line }
+priv linear struct Crew { most: u64, threads: Vec<std.sys.Thread<()>>, busy: u64, line: Line }
 
-priv fn new_crew() -> Crew { Crew { threads: Vec.new_linear<std.sys.Thread<()>>(), busy: 0, line: new_line() } }
+priv fn new_crew(workers: u32) -> Crew { Crew { most: std.num.max(THREADS / workers.to_u64(), 1), threads: Vec.new_linear<std.sys.Thread<()>>(), busy: 0, line: new_line() } }
 
 /// Where a thread leaves its result, and the task that waits for it.
 priv struct Outcome<T> { v: Option<T>, who: TaskId }
@@ -84,7 +85,7 @@ priv fn finish<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.
 priv fn may_begin<S: ?Discard, R>(mut cx: Cx<S, R>, mut ticket: u64) -> bool {
     let who = Who.Task(cx.me())
     if ticket == NO_TICKET {
-        if cx.crew.busy + cx.crew.line.promised < THREADS { return true }
+        if cx.crew.busy + cx.crew.line.promised < cx.crew.most { return true }
         ticket = line_up(mut cx.crew.line, who)
         return false
     }
@@ -95,7 +96,7 @@ priv fn may_begin<S: ?Discard, R>(mut cx: Cx<S, R>, mut ticket: u64) -> bool {
 
 /// Gives threads that are free to whoever waits for one.
 priv fn offer_threads<S: ?Discard, R>(mut cx: Cx<S, R>) {
-    while cx.crew.busy + cx.crew.line.promised < THREADS {
+    while cx.crew.busy + cx.crew.line.promised < cx.crew.most {
         match serve(mut cx.crew.line) { .Some(.Task(id)) => cx.wake(id), .Some(_) => (), .None => { return } }
     }
 }

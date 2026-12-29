@@ -1,3 +1,9 @@
+---
+title: Getting started
+description: "Add Cardio to a project, and a first program piece by piece."
+order: 10
+---
+
 # Getting started
 
 ## Add Cardio

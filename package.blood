@@ -1,4 +1,4 @@
-/// `cardio`: an async runtime in plain Blood. One thread runs thousands of waiting tasks, each
+/// `cardio`: an async runtime in plain Blood. A thread runs thousands of waiting tasks, each
 /// written as a step function.
 Package {
     name: "cardio"

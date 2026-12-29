@@ -7,7 +7,7 @@ pub struct Sig { name: str, generics: Vec<str>, params: Vec<str>, ret: str, need
 /// Cardio's own functions, so nobody has to list its files. A test compares this with `src/`. `timeout`,
 /// `any`, `all` and their like are missing here: they take other waits, which [[state_of]] and
 /// [[answer]] know about. `blocking` is missing because its step takes the work as a function.
-const CARDIO: [str; 57] = [
+const CARDIO: [str; 66] = [
     "pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId",
     "pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
     "pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool",
@@ -65,6 +65,15 @@ const CARDIO: [str; 57] = [
     "pub fn ThreadSender.close<T: std.Portable + std.Storable + ?Discard>(move tx: ThreadSender<T>)",
     "pub fn ThreadReceiver.close<T: std.Portable + std.Storable>(move rx: ThreadReceiver<T>)",
     "pub fn ThreadReceiver.close_with<T: std.Portable + std.Storable + ?Discard>(move rx: ThreadReceiver<T>, drop: (move T) -> ())",
+    "pub fn Cx.workers<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
+    "pub fn Cx.worker<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
+    "pub fn Cx.next_worker<S: ?Discard, R>(mut cx: Cx<S, R>) -> u64",
+    "pub fn Cx.spawn_on<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, worker: u64, move task: S) -> Handle requires worker < cx.workers.to_u64()",
+    "pub fn Cx.spawn_detached_on<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, worker: u64, move task: S) requires worker < cx.workers.to_u64()",
+    "pub fn Join.id(j: Join) -> TaskId",
+    "pub fn Conn.detach<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) -> LooseConn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn LooseConn.attach<S: ?Discard, R>(move l: LooseConn, mut cx: Cx<S, R>) -> Conn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn LooseConn.close(move l: LooseConn) needs { std.sys.Net }",
 ]
 
 /// Cardio's functions.

@@ -1,0 +1,139 @@
+/// Connections on several workers, over the real local network.
+namespace cardio.workers_net_tests
+
+linear enum Job {
+    /// Listens, and starts the clients on all workers.
+    Start { clients: u64 }
+    /// Takes connections and gives each to the next worker, until all clients have ended.
+    Accept { s: Server }
+    Land { c: cardio.LooseConn }
+    Read { s: Reading }
+    Write { s: Writing }
+    Dial { port: u16, w: cardio.Connect }
+    /// A client says `left` more things and checks what comes back.
+    Ask { s: Asking }
+    Hear { s: Hearing }
+}
+linear struct Server { l: cardio.Listener, w: cardio.Accept, kids: Vec<cardio.Join>, sum: u64 }
+linear struct Reading { c: cardio.Conn, w: cardio.Read, answered: u64 }
+linear struct Writing { c: cardio.Conn, w: cardio.Write, answered: u64 }
+linear struct Asking { c: cardio.Conn, w: cardio.Write, left: u64 }
+linear struct Hearing { c: cardio.Conn, w: cardio.Read, left: u64 }
+
+fn asking(move c: cardio.Conn, left: u64) -> Job {
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("message $left")
+    let w = cardio.write(c, move buf)
+    .Ask { s: Asking { c: move c, w: move w, left } }
+}
+fn reading(move c: cardio.Conn, answered: u64) -> Job { let w = cardio.read(c, std.bytes.Bytes.new(), 100); .Read { s: Reading { c: move c, w: move w, answered } } }
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let now = move job
+    loop {
+        match move now {
+            .Start { clients } => {
+                let l = cardio.listen(std.sys.SocketAddr.localhost(0), mut cx)?
+                let port = l.port(cx) ?? 0
+                let kids = Vec.new_linear<cardio.Join>()
+                for i in 0..clients { kids.push_linear(cardio.join(cx.spawn_on(i % cx.workers(), .Dial { port, w: cardio.connect(std.sys.SocketAddr.localhost(port)) }))) }
+                let w = cardio.accept(l)
+                now = .Accept { s: Server { l: move l, w: move w, kids: move kids, sum: 0 } }
+            }
+            .Accept { s } => {
+                let Server { l, w, kids, sum } = move s
+                loop {
+                    let .Ok(k) = try kids.pop_linear() else { break }
+                    match try cardio.join_step(move k, mut cx) {
+                        .Ok(.Wait(k)) => { kids.push_linear(move k); break }
+                        .Ok(.Done(n)) => { sum += n }
+                        .Err(_) => ()
+                    }
+                }
+                if kids.is_empty_linear() {
+                    for k in move kids { cardio.join_cancel(move k, mut cx) }
+                    cardio.accept_cancel(move w, mut cx)
+                    l.close(mut cx)
+                    return .Done(sum)
+                }
+                match try cardio.accept_step(move w, mut cx) {
+                    .Ok(.Wait(w)) => { return .Wait(.Accept { s: Server { l: move l, w: move w, kids: move kids, sum } }) }
+                    .Ok(.Done(c)) => {
+                        let loose: Option<cardio.LooseConn> = try c.detach(mut cx)
+                        match move loose { .Some(c) => { let to = cx.next_worker(); cx.spawn_detached_on(to, .Land { c: move c }) }, .None => () }
+                        let w = cardio.accept(l)
+                        now = .Accept { s: Server { l: move l, w: move w, kids: move kids, sum } }
+                    }
+                    .Err(e) => { l.close(mut cx); for k in move kids { cardio.join_cancel(move k, mut cx) }; fail e }
+                }
+            }
+            .Land { c } => { now = reading(c.attach(mut cx)?, 0) }
+            .Read { s } => {
+                let Reading { c, w, answered } = move s
+                match try cardio.read_step(move w, mut cx) {
+                    .Ok(.Wait(w)) => { return .Wait(.Read { s: Reading { c: move c, w: move w, answered } }) }
+                    .Ok(.Done(got)) => {
+                        if got.n == 0 { c.close(mut cx); return .Done(answered) }
+                        let w = cardio.write(c, move got.buf)
+                        now = .Write { s: Writing { c: move c, w: move w, answered } }
+                    }
+                    .Err(_) => { c.close(mut cx); return .Done(answered) }
+                }
+            }
+            .Write { s } => {
+                let Writing { c, w, answered } = move s
+                match try cardio.write_step(move w, mut cx) {
+                    .Ok(.Wait(w)) => { return .Wait(.Write { s: Writing { c: move c, w: move w, answered } }) }
+                    .Ok(.Done(_)) => { now = reading(move c, answered + 1) }
+                    .Err(_) => { c.close(mut cx); return .Done(answered) }
+                }
+            }
+            .Dial { port, w } => match move cardio.connect_step(move w, mut cx)? {
+                .Wait(w) => { return .Wait(.Dial { port, w: move w }) }
+                .Done(c) => { now = asking(move c, 20) }
+            }
+            .Ask { s } => {
+                let Asking { c, w, left } = move s
+                match try cardio.write_step(move w, mut cx) {
+                    .Ok(.Wait(w)) => { return .Wait(.Ask { s: Asking { c: move c, w: move w, left } }) }
+                    .Ok(.Done(buf)) => { let w = cardio.read(c, move buf, 100); now = .Hear { s: Hearing { c: move c, w: move w, left } } }
+                    .Err(e) => { c.close(mut cx); fail e }
+                }
+            }
+            .Hear { s } => {
+                let Hearing { c, w, left } = move s
+                match try cardio.read_step(move w, mut cx) {
+                    .Ok(.Wait(w)) => { return .Wait(.Hear { s: Hearing { c: move c, w: move w, left } }) }
+                    .Ok(.Done(got)) => {
+                        assert (got.buf.to_str_range(0, got.buf.len()) ?? "?") == "message $left"
+                        if left == 1 { c.close(mut cx); return .Done(20) }
+                        now = asking(move c, left - 1)
+                    }
+                    .Err(e) => { c.close(mut cx); fail e }
+                }
+            }
+        }
+    }
+}
+
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, u64>) needs { std.sys.Net } {
+    match move job {
+        .Start { .. } => ()
+        .Accept { s } => { let Server { l, w, kids, .. } = move s; for k in move kids { cardio.join_cancel(move k, mut cx) }; cardio.accept_cancel(move w, mut cx); l.close(mut cx) }
+        .Land { c } => c.close()
+        .Read { s } => { let Reading { c, w, .. } = move s; cardio.read_cancel(move w, mut cx); c.close(mut cx) }
+        .Write { s } => { let Writing { c, w, .. } = move s; cardio.write_cancel(move w, mut cx); c.close(mut cx) }
+        .Dial { w, .. } => cardio.connect_cancel(move w, mut cx)
+        .Ask { s } => { let Asking { c, w, .. } = move s; cardio.write_cancel(move w, mut cx); c.close(mut cx) }
+        .Hear { s } => { let Hearing { c, w, .. } = move s; cardio.read_cancel(move w, mut cx); c.close(mut cx) }
+    }
+}
+
+test "connections taken by one worker are served by all" {
+    provide { std.sys.Poll.Live, std.sys.Net.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let sum = cardio.run_on(4, Job.Start { clients: 100 }, { move j, mut cx =>
+            match move (try step(move j, mut cx)) { .Ok(s) => move s, .Err(_) => cardio.Step.Done(0u64) }
+        }, { move j, mut cx => cancel(move j, mut cx) })?
+        assert sum == 2000
+    }
+}
