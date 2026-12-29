@@ -23,7 +23,7 @@ A wait must be stepped until it is done or has failed, or be cancelled. The comp
 
 A task can hold several timers at once.
 
-Sockets have waits too: see [Network](network.md).
+Sockets have waits too, and so do channels and blocking work: see [Network](network.md), [Channels](channels.md) and [Blocking work](blocking.md).
 
 ## Several things at once
 

@@ -92,11 +92,12 @@ And `cancel` gives back the wait, then the connection:
 - **An `accept` that fails is no reason to stop.** The listener still works. Sleep a little before the next try, as the example does: the usual reason is too many open files.
 - **`connect` can take minutes to give up** when nobody answers. Put it in a `timeout`.
 - **One task at a time can wait to read from a connection, and one to write to it.** They may be different tasks: make the wait where the `Conn` is, and hand it to the other task. When the connection is closed, both waits fail.
-- **A step can do 128 reads, writes and accepts.** After that they answer `.Wait` and the task is ready again at once, so a busy connection doesn't hold up the others.
+- **A step can do 128 reads, writes and accepts**, counted together with sends and receives on [channels](channels.md). After that they answer `.Wait` and the task is ready again at once, so a busy connection doesn't hold up the others.
+- **Don't put a plain value beside a read or write in a task state.** With `Write { c: cardio.Conn, w: cardio.Write, done: bool }`, Blood 0.0.26 copies the whole buffer whenever the state is taken apart. Nothing breaks, but it is slower. Put everything in one struct, as `Server` above, and give the state only that: `Write { s: Sending }`, with `linear struct Sending { c: cardio.Conn, w: cardio.Write, done: bool }`.
 - **Close connections before `run` ends.** The `cancel` functions do this for tasks that are left. A `Conn` carried out of the run in some other way can't be used or closed any more.
 
 ## Not there yet
 
-Host names (`std.sys.Dns` can look them up, but blocks the thread while it does), the address of a client that connected, UDP, Unix sockets and TLS.
+Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS.
 
-Next: [Testing](testing.md)
+Next: [Channels](channels.md)

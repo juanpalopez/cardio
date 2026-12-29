@@ -1,0 +1,90 @@
+/// Makes a task of every function in `waits.ablood`.
+namespace waits
+
+pub linear enum Job {
+    Named { w: Named }, Limited { w: Limited }, LimitedMatch { w: LimitedMatch }, LimitedDefault { w: LimitedDefault }
+    First { w: First }, Both { w: Both }, Fastest { w: Fastest }, Every { w: Every }, Nested { w: Nested }
+    Family { w: Family }, Joined { w: Joined }, Kept { w: Kept }, Serve { w: Serve }, Client { w: Client }, ByHand { w: ByHand }, Passed { w: Passed }
+    /// Runs another task for `ms`, then cancels it.
+    Stop { h: cardio.Handle, nap: cardio.Sleep }
+    /// Starts that task.
+    Begin { what: u64, ms: i64 }
+}
+
+fn step(move j: Job, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Clock, std.sys.Net, std.sys.Poll } {
+    match move j {
+        .Named { w } => match move named_step(move w, mut cx) { .Wait(w) => .Wait(.Named { w: move w }), .Done(v) => .Done(move v) }
+        .Limited { w } => {
+            let r: Option<cardio.Step<Limited, str>> = try limited_step(move w, mut cx)
+            match move cardio.maybe(move r) { .Wait(w) => .Wait(.Limited { w: move w }), .Done(v) => .Done(move v ?? "failed") }
+        }
+        .LimitedMatch { w } => match move limited_match_step(move w, mut cx) { .Wait(w) => .Wait(.LimitedMatch { w: move w }), .Done(v) => .Done(move v) }
+        .LimitedDefault { w } => match move limited_default_step(move w, mut cx) { .Wait(w) => .Wait(.LimitedDefault { w: move w }), .Done(v) => .Done(move v) }
+        .First { w } => match move cardio.settle(try first_step(move w, mut cx)) { .Wait(w) => .Wait(.First { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .Both { w } => match move cardio.settle(try both_step(move w, mut cx)) { .Wait(w) => .Wait(.Both { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .Fastest { w } => match move cardio.settle(try fastest_step(move w, mut cx)) { .Wait(w) => .Wait(.Fastest { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .Every { w } => match move cardio.settle(try every_step(move w, mut cx)) { .Wait(w) => .Wait(.Every { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .Nested { w } => {
+            let r: Option<cardio.Step<Nested, str>> = try nested_step(move w, mut cx)
+            match move cardio.maybe(move r) { .Wait(w) => .Wait(.Nested { w: move w }), .Done(v) => .Done(move v ?? "failed") }
+        }
+        .Family { w } => match move cardio.settle(try family_step(move w, mut cx)) { .Wait(w) => .Wait(.Family { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .Joined { w } => match move joined_step(move w, mut cx) { .Wait(w) => .Wait(.Joined { w: move w }), .Done(v) => .Done(move v) }
+        .Kept { w } => match move cardio.settle(try kept_step(move w, mut cx)) { .Wait(w) => .Wait(.Kept { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .Serve { w } => match move cardio.settle(try serve_step(move w, mut cx)) { .Wait(w) => .Wait(.Serve { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .Client { w } => match move cardio.settle(try client_step(move w, mut cx)) { .Wait(w) => .Wait(.Client { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
+        .ByHand { w } => match move by_hand_step(move w, mut cx) { .Wait(w) => .Wait(.ByHand { w: move w }), .Done(v) => .Done(move v) }
+        .Passed { w } => match move passed_step(move w, mut cx) { .Wait(w) => .Wait(.Passed { w: move w }), .Done(v) => .Done(move v) }
+        .Begin { what, ms } => {
+            cx.wake(cx.me())
+            .Wait(.Stop { h: cx.spawn(target(what)), nap: cardio.sleep(std.time.millis(ms)) })
+        }
+        .Stop { h, nap } => match move cardio.sleep_step(move nap, mut cx) {
+            .Wait(nap) => .Wait(.Stop { h: move h, nap: move nap })
+            .Done(_) => { h.cancel(mut cx); .Done("stopped") }
+        }
+    }
+}
+
+fn cancel(move j: Job, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {
+    match move j {
+        .Named { w } => named_cancel(move w, mut cx)
+        .Limited { w } => limited_cancel(move w, mut cx)
+        .LimitedMatch { w } => limited_match_cancel(move w, mut cx)
+        .LimitedDefault { w } => limited_default_cancel(move w, mut cx)
+        .First { w } => first_cancel(move w, mut cx)
+        .Both { w } => both_cancel(move w, mut cx)
+        .Fastest { w } => fastest_cancel(move w, mut cx)
+        .Every { w } => every_cancel(move w, mut cx)
+        .Nested { w } => nested_cancel(move w, mut cx)
+        .Family { w } => family_cancel(move w, mut cx)
+        .Joined { w } => joined_cancel(move w, mut cx)
+        .Kept { w } => kept_cancel(move w, mut cx)
+        .Serve { w } => serve_cancel(move w, mut cx)
+        .Client { w } => client_cancel(move w, mut cx)
+        .ByHand { w } => by_hand_cancel(move w, mut cx)
+        .Passed { w } => passed_cancel(move w, mut cx)
+        .Begin { .. } => ()
+        .Stop { h, nap } => { h.cancel(mut cx); cardio.sleep_cancel(move nap, mut cx) }
+    }
+}
+
+/// The tasks that the last test cancels.
+fn target(what: u64) -> Job {
+    match what {
+        0 => .Named { w: named(20) }
+        1 => .Limited { w: limited(5) }
+        2 => .LimitedMatch { w: limited_match(5) }
+        3 => .LimitedDefault { w: limited_default(80) }
+        4 => .First { w: first(5, 10) }
+        5 => .Both { w: both(5, 10) }
+        6 => .Fastest { w: fastest(9) }
+        7 => .Every { w: every(6) }
+        8 => .Nested { w: nested(40, 5, 10) }
+        9 => .Family { w: family(5) }
+        10 => .Joined { w: joined(8) }
+        11 => .Serve { w: serve(0, 8) }
+        12 => .ByHand { w: by_hand(100) }
+        _ => .Passed { w: passed(6) }
+    }
+}

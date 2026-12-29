@@ -1,0 +1,144 @@
+/// What the translator refuses, and that the translated files in this repository are up to date.
+namespace cardio_await
+
+const HEAD: str = "namespace app\ntasks Job -> str\nasync fn other(n: u64) -> u64 fails { Bad } {\n    await cardio.sleep(n)\n    n\n}\nasync fn a(n: u64) -> u64 {\n"
+
+/// Translates one file. `known`: functions of other files.
+fn translate(source: str, known: Vec<Sig>) -> str fails { Bad } {
+    let units: Vec<Unit> = [read(source, known)?]
+    settle_stops(mut units)
+    write(mut units[0])?
+}
+
+/// Expects `body`, the lines of an `async fn`, to be refused at its line `line` for a reason with `why` in it.
+fn refused(body: str, line: u64, why: str) needs { std.test.Asserts } {
+    match try translate("$HEAD$body\n}\n", []) {
+        .Ok(_) => std.test.fail_msg("not refused:\n$body")
+        .Err(b) => if b.line != line + 7 || !b.why.contains(why) { std.test.fail_msg("line ${b.line}: ${b.why}\nfor:\n$body") }
+    }
+}
+
+test "code that can't wait is refused where it stands" {
+    refused("    let v: Vec<u64> = [n]\n    let w: Vec<u64> = v.map({ x => await other(x) })\n    w[0]", 2, "closure")
+    refused("    let x = await other(n) catch { _ => 3 }\n    x", 1, "instead of `catch`")
+    refused("    await other(n).max(3)", 1, "in brackets")
+    refused("    let k = 1 + (if n > 2 { await other(1) } else { 2 })\n    k", 1, "its own line")
+    refused("    v.first(n) + await other(1)", 1, "saved first")
+    refused("    defer await other(1)\n    n", 1, "`defer` can't wait")
+}
+
+test "a value kept across a wait needs a type and an owner" {
+    refused("    let x = things.pick(n)\n    await cardio.sleep(n)\n    x.len()", 1, "`x: Type`")
+    refused("    let o: Option<str> = .Some(\"x\")\n    match o {\n        .Some(v) => {\n            await cardio.sleep(n)\n            v.len()\n        }\n        .None => 0\n    }", 3, "borrowed here")
+}
+
+test "a name stands for one value" {
+    refused("    let x: u64 = 1\n    if n > 2 {\n        let x: u64 = 5\n        await cardio.sleep(n)\n        let _ = x + 1\n    }\n    x", 3, "`x` already names")
+    refused("    match await other(n) {\n        .Ok(n) => n\n        .Err(_) => 0\n    }\n    let v: Option<u64> = .Some(1)\n    match v {\n        .Some(n) => { await cardio.sleep(n); n }\n        .None => 0\n    }", 2, "`n` already names")
+    refused("    for n in 0..3 { await cardio.sleep(n) }\n    n", 1, "`n` already names")
+    refused("    let v: Option<u64> = .Some(1)\n    while v is .Some(n) && n > 2 { await cardio.sleep(n) }\n    n", 2, "`n` already names")
+    refused("    let f: File = open(n)\n    defer shut(f)\n    let f: File = open(2)\n    await cardio.sleep(n)\n    n", 3, "still used")
+    refused("    let got_1: u64 = 5\n    await other(got_1) ?? 1", 1, "`got_1` is a name")
+}
+
+test "code after a block has its own line" {
+    refused("    let v: u64 = match await other(n) { .Ok(v) => v, .Err(_) => 0 } + 100\n    v", 1, "on its own line")
+    refused("    let v: u64 = if n > 2 {\n        await other(n) ?? 1\n    } else {\n        2\n    } + 100\n    v", 5, "on its own line")
+    refused("    match n {\n        1 => 2, _ => await other(n) ?? 1\n    }", 2, "its own line")
+}
+
+test "what the translator would get wrong is refused" {
+    refused("    defer {\n        first()\n        second()\n    }\n    await cardio.sleep(n)\n    n", 1, "`defer` on one line")
+    refused("    errdefer first()\n    await cardio.sleep(n)\n    n", 1, "`errdefer`")
+    refused("    let s: str = \"\"\"\n      a\n    \"\"\"\n    await cardio.sleep(n)\n    n", 1, "`\"\"\"`")
+    refused("    let s: str = \"abc\n    n", 1, "isn't closed")
+    refused("    assert await other(n) ?? 1 == 1, \"no\"\n    n", 1, "save the result first")
+    refused("    for i in 0..pick(n) { await cardio.sleep(i) }\n    n", 1, "type of the counter")
+    refused("    await other<u64>(n) ?? 1", 1, "without `<..>`")
+    refused("    await cardio.blocking<str, u64>(\"a\")\n    n", 1, "without `<..>`")
+    refused("    await cardio.blocking(\"a\")\n    n", 1, "takes its work in the step")
+    refused("    await cardio.sleep(n)?\n    n", 1, "can't fail")
+    refused("    n\n}\nasync fn b<T>(v: T) -> u64 {\n    1", 3, "no type parameters")
+    refused("    n\n}\nasync fn b(mut v: u64) -> u64 {\n    1", 3, "owns its parameters")
+}
+
+test "a comment, a string or a character never counts as code" {
+    let text = translate("$HEAD    let c: u8 = '\"' // it's {\n    let s: str = r\"\\\" // \"\n    let k = await other(n) ?? 1\n    c.to_u64() + s.len() + k\n}\nconst TEXT: str = \"\"\"\n    a\n\n    // b\n    async fn c() {\n    \"\"\"\n", [])?
+    assert text.contains("\n    a\n\n    // b\n    async fn c() {\n    \"\"\"")
+    assert !text.contains("it's")
+    assert text.contains("let s: str = r\"\\\"\n")
+}
+
+test "cancelling needs what a chained call in a `defer` may need" {
+    let text = translate("namespace app\ntasks Job -> str\nasync fn a(b: Box) -> u64 needs { std.sys.Net } {\n    let n: u64 = 1\n    defer b.out().close(mut cx)\n    await cardio.sleep(n)\n    n\n}\n", [])?
+    assert text.contains("fn a_cancel(move state_: A, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {")
+    // The function owns `b` before its first step.
+    assert text.contains(".B0 { b, .. } => { b.out().close(mut cx) }") || text.contains(".B0 { b } => { b.out().close(mut cx) }")
+}
+
+test "waits on several things need to be known" {
+    refused("    await cardio.timeout(n, elsewhere(n)) ?? 0", 1, "can't tell what `timeout` waits for")
+    refused("    match await cardio.timeout(n, other(n)) {\n        .Ok(v) => v\n        .Err(_) => 0\n    }", 1, "2 ways")
+}
+
+test "a file says what its tasks are" {
+    match try translate("namespace app\nasync fn a() -> () {\n    await cardio.sleep(1)\n}\n", []) {
+        .Ok(_) => std.test.fail_msg("not refused")
+        .Err(b) => { assert b.line == 2; assert b.why.contains("tasks Job -> str") }
+    }
+    refused("    n\n}\nasync fn b(cx: u64) -> u64 {\n    cx", 3, "don't declare it")
+}
+
+test "cancelling needs what the waits in other files need, and no more" {
+    let one = "namespace app\ntasks Job -> str\nasync fn a() -> () needs { std.sys.Clock, std.sys.Net } fails { std.sys.IoError } {\n    await lib.b()?\n}\n"
+    let two = "namespace lib\ntasks app.Job -> str\npub async fn b() -> () needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {\n    await cardio.sleep(1)\n    let c: cardio.Conn = await cardio.connect(x)?\n    c.close(mut cx)\n}\n"
+    let units: Vec<Unit> = [read(one, known_from(one, [two.clone()]))?, read(two, known_from(two, [one]))?]
+    settle_stops(mut units)
+    let text = write(mut units[0])?
+    assert text.contains("fn a_cancel(move state_: A, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {")
+    assert text.contains("lib.b_cancel(move call_, mut cx)")
+    assert text.contains("call_: lib.B }")
+}
+
+test "the translated files are up to date" {
+    provide { std.sys.SystemFs } {
+        for (from, beside) in [
+            ("await/tests/cases/cases", "await/tests/cases/tasks.blood"),
+            ("await/tests/waits/waits", "await/tests/waits/hand.blood"),
+            ("examples/await/handlers", "examples/await/main.blood"),
+        ] {
+            let source = std.sys.Fs.read_text("$from.ablood")?
+            let known = known_from(source, [std.sys.Fs.read_text(beside)?])
+            match try translate(source, known) {
+                .Ok(text) => if text != std.sys.Fs.read_text("$from.blood")? { std.test.fail_msg("$from.blood is old: see \"Working on Cardio\" in README.md") }
+                .Err(b) => std.test.fail_msg("$from.ablood:${b.line}: ${b.why}")
+            }
+        }
+    }
+}
+
+test "the translator knows every function of Cardio" {
+    provide { std.sys.SystemFs } {
+        let known = cardio_sigs()
+        let found: u64 = 0
+        for f in std.sys.Fs.list("src")? {
+            // `run` starts the loop, and `step` holds what translated code calls.
+            if f.name.ends_with("_tests.blood") || f.name == "run.blood" || f.name == "step.blood" { continue }
+            let real: Vec<Sig> = []
+            signatures(std.sys.Fs.read_text("src/${f.name}")?.split("\n").filter({ l => !l.starts_with("fn ") && !l.starts_with("priv ") }), "cardio.", mut real)
+            for r in real {
+                // Their steps take functions, which `await` has no way to write.
+                if r.name.starts_with("cardio.blocking") || r.name.starts_with("cardio.Job.") { continue }
+                if ["timeout", "any", "all", "any_of", "all_of"].any({ w => r.name == "cardio.$w" || r.name == "cardio.${w}_step" || r.name == "cardio.${w}_cancel" }) { continue }
+                let same = false
+                for k in known { if show(k) == show(r) { same = true } }
+                if !same { std.test.fail_msg("add the header of `${r.name}` in src/${f.name} to CARDIO in await/src/known.blood") }
+                found += 1
+            }
+        }
+        assert found == known.len()
+    }
+}
+fn show(s: Sig) -> str {
+    "${s.name} ${std.text.join(s.generics, ",")} ${std.text.join(s.params, ",")} ${s.ret} ${std.text.join(s.needs, ",")} ${std.text.join(s.fails, ",")}"
+}

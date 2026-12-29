@@ -95,7 +95,7 @@ The main task steps the joins one after another. It doesn't matter which worker 
 
 ## Wake
 
-Before a step answers `.Wait`, something must be able to bring its task back. Cardio's own waits take care of that. If you wait for something else, such as a value in shared state, whoever changes it must call `cx.wake(id)` with the waiting task's ID.
+Before a step answers `.Wait`, something must be able to bring its task back. Cardio's own waits take care of that. To pass values between tasks, use a [channel](channels.md). If you wait for something else, such as a value in shared state, whoever changes it must call `cx.wake(id)` with the waiting task's ID.
 
 - **A step can be called early**, for example when a task holds several waits. Look again at what you wait for; don't assume that it has happened.
 - **Waking twice before the task runs counts once.** Waking a task that has ended does nothing.
@@ -103,11 +103,11 @@ Before a step answers `.Wait`, something must be able to bring its task back. Ca
 
 ## Stuck
 
-`run` fails with `Stuck` when tasks are left, none is ready, no timer is set and none waits for a socket. The program would otherwise hang forever. Look for a step that answers `.Wait` without a wake arranged, or a task that joins itself.
+`run` fails with `Stuck` when tasks are left, none is ready, no timer is set, none waits for a socket, and no other thread has [blocking work](blocking.md) or a [channel handle](channels.md#other-threads). The program would otherwise hang forever. Look for a step that answers `.Wait` without a wake arranged, a task that joins itself, or a task that waits on a channel and holds its last sender.
 
 ## Rules for steps
 
-- **Don't block.** All tasks share the thread, so a blocking call or a long calculation holds up all of them.
+- **Don't block.** All tasks share the thread, so a blocking call or a long calculation holds up all of them. Give it to [another thread](blocking.md).
 - **Keep a task's state in one struct**, as `Collected` above. When an enum case holds a list or buffer beside a wait, Blood 0.0.26 copies the list at every step.
 - **The step and cancel closures given to `run` can't both change the same local.** Share it in a `Shared` mutex if they must.
 

@@ -1,0 +1,87 @@
+/// Four workers take numbers from one channel and send what they make of them to another.
+namespace crawl
+
+pub linear enum Job {
+    Start
+    /// Sends the pages 1 to `last` to the workers.
+    List { tx: cardio.Sender<u64>, page: u64, last: u64, w: cardio.Send<u64> }
+    /// Takes a page, works on it, and sends its size.
+    Next { io: Ends, w: cardio.Recv<u64> }
+    Fetch { io: Ends, page: u64, nap: cardio.Sleep }
+    Tell { io: Ends, w: cardio.Send<u64> }
+    /// Adds up the sizes until all workers have closed their sender.
+    Sum { rx: cardio.Receiver<u64>, w: cardio.Recv<u64>, sum: u64 }
+}
+/// What a worker keeps all the time.
+pub linear struct Ends { pages: cardio.Receiver<u64>, sizes: cardio.Sender<u64> }
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
+    let now = move job
+    loop {
+        match move now {
+            .Start => {
+                let (page_tx, page_rx) = cardio.channel<u64>(8)
+                let (size_tx, size_rx) = cardio.channel<u64>(8)
+                for _ in 0..4 {
+                    let w = cardio.recv(page_rx)
+                    let _ = cx.spawn_detached(.Next { io: Ends { pages: page_rx.share(), sizes: size_tx.share() }, w: move w })
+                }
+                // The workers have handles of their own now.
+                page_rx.close(mut cx)
+                size_tx.close(mut cx)
+                let first = cardio.send(page_tx, 1)
+                let _ = cx.spawn_detached(.List { tx: move page_tx, page: 1, last: 100, w: move first })
+                let w = cardio.recv(size_rx)
+                now = .Sum { rx: move size_rx, w: move w, sum: 0 }
+            }
+            .List { tx, page, last, w } => match move cardio.send_step(move w, mut cx) {
+                .Wait(w) => { return .Wait(.List { tx: move tx, page, last, w: move w }) }
+                .Done(sent) => {
+                    if sent.is_err() || page == last { tx.close(mut cx); return .Done(0) }
+                    let w = cardio.send(tx, page + 1)
+                    now = .List { tx: move tx, page: page + 1, last, w: move w }
+                }
+            }
+            .Next { io, w } => match move cardio.recv_step(move w, mut cx) {
+                .Wait(w) => { return .Wait(.Next { io: move io, w: move w }) }
+                .Done(.Some(page)) => { now = .Fetch { io: move io, page, nap: cardio.sleep(std.time.millis(20)) } }
+                .Done(.None) => { hang_up(move io, mut cx); return .Done(0) }
+            }
+            .Fetch { io, page, nap } => match move cardio.sleep_step(move nap, mut cx) {
+                .Wait(nap) => { return .Wait(.Fetch { io: move io, page, nap: move nap }) }
+                .Done(_) => { let w = cardio.send(io.sizes, page * 10); now = .Tell { io: move io, w: move w } }
+            }
+            .Tell { io, w } => match move cardio.send_step(move w, mut cx) {
+                .Wait(w) => { return .Wait(.Tell { io: move io, w: move w }) }
+                .Done(_) => { let w = cardio.recv(io.pages); now = .Next { io: move io, w: move w } }
+            }
+            .Sum { rx, w, sum } => match move cardio.recv_step(move w, mut cx) {
+                .Wait(w) => { return .Wait(.Sum { rx: move rx, w: move w, sum }) }
+                .Done(.Some(size)) => { let w = cardio.recv(rx); now = .Sum { rx: move rx, w: move w, sum: sum + size } }
+                .Done(.None) => { rx.close(mut cx); return .Done(sum) }
+            }
+        }
+    }
+}
+
+fn hang_up(move io: Ends, mut cx: cardio.Cx<Job, u64>) {
+    let Ends { pages, sizes } = move io
+    pages.close(mut cx)
+    sizes.close(mut cx)
+}
+
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, u64>) {
+    match move job {
+        .Start => ()
+        .List { tx, w, .. } => { cardio.send_cancel(move w, mut cx); tx.close(mut cx) }
+        .Next { io, w } => { cardio.recv_cancel(move w, mut cx); hang_up(move io, mut cx) }
+        .Fetch { io, nap, .. } => { cardio.sleep_cancel(move nap, mut cx); hang_up(move io, mut cx) }
+        .Tell { io, w } => { cardio.send_cancel(move w, mut cx); hang_up(move io, mut cx) }
+        .Sum { rx, w, .. } => { cardio.recv_cancel(move w, mut cx); rx.close(mut cx) }
+    }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let sum = cardio.run(Job.Start, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+    std.sys.Stdio.write_out("$sum bytes\n")?
+}
