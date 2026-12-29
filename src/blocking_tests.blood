@@ -1,0 +1,446 @@
+/// Work on other threads and channels to them. The threads and the clock are real, except where a test
+/// says otherwise.
+namespace cardio.blocking_tests
+
+/// What work gets: it sleeps `ms`, counts itself in `ran` and results in `n`.
+linear struct In { ms: i64, n: u64, ran: Shared<std.sync.Atomic<u64>> }
+
+fn work(move i: In) -> u64 needs { std.sys.Clock } {
+    let In { ms, n, ran } = move i
+    std.sys.Clock.sleep(std.time.millis(ms))
+    ran.with { r => let _ = r.fetch_add(1, .AcqRel) }
+    Shared.release_atomic(move ran)
+    n
+}
+
+linear enum Job {
+    /// Starts a `Work` for each of `todo`, waits for all and adds up their results.
+    Main { m: Main }
+    Work { w: cardio.Timeout<cardio.Blocking<In, u64>> }
+}
+linear struct Main { todo: Vec<Todo>, ran: Shared<std.sync.Atomic<u64>>, waits: Vec<cardio.Join>, sum: u64 }
+/// Work of `ms` that gives `n`. Its task gives up after `within` ms and results in 0.
+@derive(Copy)
+struct Todo { ms: i64, n: u64, within: i64 }
+
+fn work_step(move w: cardio.Blocking<In, u64>, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<cardio.Blocking<In, u64>, u64> needs { std.sys.Threads, std.sys.Clock } {
+    cardio.blocking_step(move w, mut cx, { move job => job.run(work) })
+}
+fn work_cancel(move w: cardio.Blocking<In, u64>, mut cx: cardio.Cx<Job, u64>) {
+    cardio.blocking_cancel_with(move w, mut cx, { move i, mut _cx => let In { ran, .. } = move i; Shared.release_atomic(move ran) })
+}
+
+fn step(move j: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Threads, std.sys.Clock } {
+    match move j {
+        .Main(m) => {
+            let Main { todo, ran, waits, sum } = move m
+            for t in todo {
+                let w = cardio.timeout(std.time.millis(t.within), cardio.blocking<In, u64>(In { ms: t.ms, n: t.n, ran: ran.share() }))
+                waits.push_linear(cardio.join(cx.spawn(.Work { w: move w })))
+            }
+            while (try waits.pop_linear()) is .Ok(w) {
+                match try cardio.join_step(move w, mut cx) {
+                    .Ok(.Wait(w)) => { waits.push_linear(move w); return .Wait(.Main(Main { todo: [], ran: move ran, waits: move waits, sum })) }
+                    .Ok(.Done(n)) => { sum += n }
+                    .Err(_) => ()
+                }
+            }
+            for w in move waits { cardio.join_cancel(move w, mut cx) }
+            Shared.release_atomic(move ran)
+            .Done(sum)
+        }
+        .Work(w) => match move (try cardio.timeout_step(move w, mut cx, work_step, work_cancel)) {
+            .Ok(.Wait(w)) => .Wait(.Work { w: move w })
+            .Ok(.Done(n)) => .Done(n)
+            .Err(_) => .Done(0)
+        }
+    }
+}
+
+fn cancel(move j: Job, mut cx: cardio.Cx<Job, u64>) {
+    match move j {
+        .Main(m) => {
+            let Main { ran, waits, .. } = move m
+            for w in move waits { cardio.join_cancel(move w, mut cx) }
+            Shared.release_atomic(move ran)
+        }
+        .Work(w) => cardio.timeout_cancel(move w, mut cx, work_cancel)
+    }
+}
+
+/// The sum of the results, how much work ran, and the ms it took.
+fn all_of(todo: Vec<Todo>) -> (u64, u64, u64) needs { std.sys.Poll, std.sys.Clock, std.sys.Threads } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let ran = Shared.new_atomic<u64>(0)
+    defer Shared.release_atomic(move ran)
+    let begun = std.sys.Clock.now()
+    let sum = cardio.run(Job.Main(Main { todo: todo.clone(), ran: ran.share(), waits: Vec.new_linear<cardio.Join>(), sum: 0 }), { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+    let count = ran.with { r => r.load(.Acquire) }
+    (sum, count, (std.sys.Clock.now() - begun) / 1_000_000)
+}
+
+test "blocking work runs side by side and gives its results" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let (sum, ran, ms) = all_of([.{ ms: 200, n: 1, within: 9000 }, .{ ms: 200, n: 20, within: 9000 }, .{ ms: 200, n: 300, within: 9000 }])?
+        assert sum == 321 && ran == 3
+        assert ms >= 200 && ms < 600
+    }
+}
+
+test "a cancelled wait lets its work end, and run waits for that" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let (sum, ran, ms) = all_of([.{ ms: 300, n: 5, within: 20 }])?
+        assert sum == 0 && ran == 1
+        assert ms >= 300
+    }
+}
+
+test "more work than threads waits in line, and can be cancelled there" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let todo: Vec<Todo> = []
+        for _ in 0..512 { todo.push(.{ ms: 1500, n: 1, within: 60_000 }) }
+        // These give up long before a thread is free, and these don't.
+        for _ in 0..600 { todo.push(.{ ms: 0, n: 1000, within: 100 }) }
+        for _ in 0..70 { todo.push(.{ ms: 1, n: 1, within: 60_000 }) }
+        let (sum, ran, ms) = all_of(todo)?
+        assert sum == 582 && ran == 582
+        assert ms >= 1500
+    }
+}
+
+test "without threads the step does the work itself" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied } {
+        let steps: u64 = 0
+        let n = cardio.run(cardio.blocking<u64, u64>(20), { move b, mut cx =>
+            steps += 1
+            cardio.blocking_step(move b, mut cx, { move job => job.run({ move n => n + 1 }) })
+        }, { move b, mut cx => cardio.blocking_cancel(move b, mut cx) })?
+        assert n == 21 && steps == 1
+    }
+}
+
+// ---- channels to threads ----
+
+/// How many numbers go through a channel.
+const MANY: u64 = 5000
+
+/// The end of a channel that a thread gets.
+linear enum End { Tx { tx: cardio.ThreadSender<u64> }, Rx { rx: cardio.ThreadReceiver<u64>, quit: u64 } }
+
+/// Sends 1 to `MANY` until nobody listens, and gives how many went out. Or receives up to `quit`, and gives the sum.
+fn thread_end(move e: End) -> u64 {
+    match move e {
+        .Tx(tx) => {
+            let n: u64 = 0
+            while n < MANY { if tx.send(n + 1) is .Err(_) { break }; n += 1 }
+            tx.close()
+            n
+        }
+        .Rx { rx, quit } => {
+            let sum: u64 = 0
+            while quit > 0 && rx.recv() is .Some(v) { sum += v; quit -= 1 }
+            rx.close()
+            sum
+        }
+    }
+}
+
+@derive(Copy)
+enum Mode { Listen { quit: u64 }, Tell { quit: u64 }, Hold }
+
+linear enum Link {
+    Start { mode: Mode }
+    /// Adds up what the thread sends, and stops listening once `quit` have come. Holds a sender itself if
+    /// `own` is set, so that no end comes.
+    Listen { l: Listening }
+    /// Tells the thread 1 to `MANY`, or fewer when it stops listening.
+    Tell { t: Telling }
+    /// Waits for the thread's result and adds `sum`.
+    Last { b: cardio.Blocking<End, u64>, sum: u64 }
+}
+linear struct Listening { rx: cardio.Receiver<u64>, w: cardio.Recv<u64>, own: Option<cardio.Sender<u64>>, b: cardio.Blocking<End, u64>, left: u64, sum: u64 }
+linear struct Telling { tx: cardio.Sender<u64>, w: cardio.Send<u64>, at: u64, b: cardio.Blocking<End, u64> }
+
+fn close_end(move e: End) { match move e { .Tx(tx) => tx.close(), .Rx { rx, .. } => rx.close() } }
+
+/// Begins the thread's work. The first step of a [[cardio.blocking]] never has a result.
+fn begin(move e: End, mut cx: cardio.Cx<Link, u64>) -> cardio.Blocking<End, u64> needs { std.sys.Threads } {
+    match move cardio.blocking_step(cardio.blocking<End, u64>(move e), mut cx, { move job => job.run(thread_end) }) {
+        .Wait(b) => move b
+        .Done(_) => { assert false; begin(cardio.lost<End>(), mut cx) }
+    }
+}
+
+fn link_step(move l: Link, mut cx: cardio.Cx<Link, u64>) -> cardio.Step<Link, u64> needs { std.sys.Threads } {
+    let now = move l
+    loop {
+        match move now {
+            .Start(mode) => {
+                let (tx, rx) = cardio.channel<u64>(3)
+                match mode {
+                    .Tell(quit) => {
+                        let b = begin(.Rx { rx: rx.to_thread(mut cx) ?? cardio.lost<cardio.ThreadReceiver<u64>>(), quit }, mut cx)
+                        rx.close(mut cx)
+                        let w = cardio.send(tx, 1)
+                        now = .Tell(Telling { tx: move tx, w: move w, at: 1, b: move b })
+                    }
+                    _ => {
+                        let b = begin(.Tx(tx.to_thread(mut cx) ?? cardio.lost<cardio.ThreadSender<u64>>()), mut cx)
+                        let left = if mode is .Listen(n) { n } else { MANY + 1 }
+                        let own: Option<cardio.Sender<u64>> = if mode is .Hold { .Some(move tx) } else { tx.close(mut cx); .None }
+                        let w = cardio.recv(rx)
+                        now = .Listen(Listening { rx: move rx, w: move w, own: move own, b: move b, left, sum: 0 })
+                    }
+                }
+            }
+            .Listen(x) => {
+                let Listening { rx, w, own, b, left, sum } = move x
+                match move cardio.recv_step(move w, mut cx) {
+                    .Wait(w) => { return .Wait(.Listen(Listening { rx: move rx, w: move w, own: move own, b: move b, left, sum })) }
+                    .Done(got) => {
+                        sum += got ?? 0
+                        if got.is_none() || left == 1 {
+                            rx.close(mut cx)
+                            match move own { .Some(tx) => tx.close(mut cx), .None => () }
+                            now = .Last { b: move b, sum }
+                        } else {
+                            let w = cardio.recv(rx)
+                            now = .Listen(Listening { rx: move rx, w: move w, own: move own, b: move b, left: left - 1, sum })
+                        }
+                    }
+                }
+            }
+            .Tell(t) => {
+                let Telling { tx, w, at, b } = move t
+                match move cardio.send_step(move w, mut cx) {
+                    .Wait(w) => { return .Wait(.Tell(Telling { tx: move tx, w: move w, at, b: move b })) }
+                    .Done(r) => {
+                        if r.is_err() || at == MANY { tx.close(mut cx); now = .Last { b: move b, sum: 0 } } else {
+                            let w = cardio.send(tx, at + 1)
+                            now = .Tell(Telling { tx: move tx, w: move w, at: at + 1, b: move b })
+                        }
+                    }
+                }
+            }
+            .Last { b, sum } => match move cardio.blocking_step(move b, mut cx, { move job => job.run(thread_end) }) {
+                .Wait(b) => { return .Wait(.Last { b: move b, sum }) }
+                .Done(n) => { return .Done(sum * 1_000_000 + n) }
+            }
+        }
+    }
+}
+
+fn link_cancel(move l: Link, mut cx: cardio.Cx<Link, u64>) {
+    match move l {
+        .Start { .. } => ()
+        .Listen(x) => {
+            let Listening { rx, w, own, b, .. } = move x
+            cardio.recv_cancel(move w, mut cx)
+            rx.close(mut cx)
+            match move own { .Some(tx) => tx.close(mut cx), .None => () }
+            cardio.blocking_cancel_with(move b, mut cx, { move e, mut _cx => close_end(move e) })
+        }
+        .Tell(t) => {
+            let Telling { tx, w, b, .. } = move t
+            cardio.send_cancel(move w, mut cx)
+            tx.close(mut cx)
+            cardio.blocking_cancel_with(move b, mut cx, { move e, mut _cx => close_end(move e) })
+        }
+        .Last { b, .. } => cardio.blocking_cancel_with(move b, mut cx, { move e, mut _cx => close_end(move e) })
+    }
+}
+
+fn link(mode: Mode) -> u64 needs { std.sys.Poll, std.sys.Threads, std.sys.Clock } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    cardio.run(Link.Start { mode }, { move l, mut cx => link_step(move l, mut cx) }, { move l, mut cx => link_cancel(move l, mut cx) })?
+}
+
+const SUM: u64 = 12_502_500
+
+test "a thread can send to a task, and waits while the channel is full" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        for _ in 0..5 { assert link(.Listen { quit: MANY + 1 })? == SUM * 1_000_000 + MANY }
+    }
+}
+
+test "a task can send to a thread" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        for _ in 0..5 { assert link(.Tell { quit: MANY })? == SUM }
+    }
+}
+
+test "a thread that waits for room is told when nobody listens any more" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        for _ in 0..50 {
+            let n = link(.Listen { quit: 10 })?
+            // The channel took up to 3 more than were received.
+            assert n / 1_000_000 == 55 && n % 1_000_000 >= 10 && n % 1_000_000 <= 13
+        }
+    }
+}
+
+test "a task that waits for room is told when the thread stops listening" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        for _ in 0..50 { assert link(.Tell { quit: 10 })? == 55 }
+    }
+}
+
+test "a loop is stuck only once its threads have closed their channels" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        for _ in 0..20 {
+            let stuck = try { let _ = link(.Hold)?; false } catch { cardio.Stuck { .. } => true, _ => ? }
+            assert stuck
+        }
+    }
+}
+
+/// Holds the last sender in a thread that isn't Cardio's, for 100 ms.
+fn hold(move tx: cardio.ThreadSender<u64>) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(100)); tx.close() }
+
+test "closing the last handle outside wakes a loop that is stuck without it" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let threads = Vec.new_linear<std.sys.Thread<()>>()
+        defer { for t in move threads { std.sys.Thread.join(move t) } }
+        let (tx, rx) = cardio.channel<u64>(1)
+        let (other, other_rx) = cardio.channel<u64>(1)
+        let w = cardio.recv(rx)
+        // The thread has a channel that no task waits on, so its end wakes none.
+        let ran: Result<(), str> = try { cardio.run<Idle, ()>(Idle { tx: move tx, rx: move rx, w: move w, other: .Some(move other), other_rx: move other_rx }, { move i, mut cx =>
+            let Idle { tx, rx, w, other, other_rx } = move i
+            match move other {
+                .Some(o) => {
+                    match move std.sys.Thread.spawn(o.to_thread(mut cx) ?? cardio.lost<cardio.ThreadSender<u64>>(), { move t => hold(move t) }) { .Ok(t) => threads.push_linear(move t), .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; arg.close() } }
+                    o.close(mut cx)
+                }
+                .None => ()
+            }
+            match move cardio.recv_step(move w, mut cx) {
+                .Wait(w) => .Wait(Idle { tx: move tx, rx: move rx, w: move w, other: .None, other_rx: move other_rx })
+                .Done(_) => { tx.close(mut cx); rx.close(mut cx); other_rx.close(mut cx); .Done(()) }
+            }
+        }, { move i, mut cx =>
+            let Idle { tx, rx, w, other, other_rx } = move i
+            cardio.recv_cancel(move w, mut cx)
+            tx.close(mut cx)
+            rx.close(mut cx)
+            other_rx.close(mut cx)
+            match move other { .Some(o) => o.close(mut cx), .None => () }
+        })?; Result.Ok(()) } catch { cardio.Stuck { .. } => .Err("stuck"), _ => ? }
+        assert ran is .Err(_)
+        assert threads.len() == 1
+    }
+}
+linear struct Idle { tx: cardio.Sender<u64>, rx: cardio.Receiver<u64>, w: cardio.Recv<u64>, other: Option<cardio.Sender<u64>>, other_rx: cardio.Receiver<u64> }
+
+/// Stops listening after 100 ms.
+fn go_deaf(move rx: cardio.ThreadReceiver<u64>) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(100)); rx.close() }
+
+test "a task that waits for room is woken when a thread closes the last receiver" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        let threads = Vec.new_linear<std.sys.Thread<()>>()
+        defer { for t in move threads { std.sys.Thread.join(move t) } }
+        let (tx, rx) = cardio.channel<u64>(1)
+        let w = cardio.send(tx, 2)
+        let back = cardio.run<Full, u64>(Full { tx: move tx, rx: .Some(move rx), w: move w }, { move f, mut cx =>
+            let Full { tx, rx, w } = move f
+            match move rx {
+                .Some(rx) => {
+                    assert tx.try_send(1, mut cx) is .Ok(_)
+                    match move std.sys.Thread.spawn(rx.to_thread(mut cx) ?? cardio.lost<cardio.ThreadReceiver<u64>>(), { move r => go_deaf(move r) }) { .Ok(t) => threads.push_linear(move t), .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; arg.close() } }
+                    rx.close(mut cx)
+                }
+                .None => ()
+            }
+            match move cardio.send_step(move w, mut cx) {
+                .Wait(w) => .Wait(Full { tx: move tx, rx: .None, w: move w })
+                .Done(r) => { tx.close(mut cx); .Done(match r { .Err(item) => item, .Ok(_) => 0 }) }
+            }
+        }, { move f, mut cx =>
+            let Full { tx, rx, w } = move f
+            cardio.send_cancel(move w, mut cx)
+            tx.close(mut cx)
+            match move rx { .Some(r) => r.close(mut cx), .None => () }
+        })?
+        assert back == 2
+        assert threads.len() == 1
+    }
+}
+linear struct Full { tx: cardio.Sender<u64>, rx: Option<cardio.Receiver<u64>>, w: cardio.Send<u64> }
+
+// ---- waits that change tasks ----
+
+linear enum Moved {
+    /// Steps one wait of each kind, hands them to other tasks, and lets them end only after that.
+    Start { nap: cardio.Sleep }
+    Boss { nap: cardio.Sleep, h: Held }
+    R { w: cardio.Recv<u64> }
+    S { w: cardio.Send<u64> }
+    B { w: cardio.Blocking<u64, u64> }
+    /// Waits for the three tasks.
+    Sum { sum: u64, h: Held }
+}
+linear struct Held { tx: cardio.Sender<u64>, rx: cardio.Receiver<u64>, full: cardio.Sender<u64>, full_rx: cardio.Receiver<u64>, kids: Vec<cardio.Join> }
+
+fn slow(n: u64) -> u64 needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(100)); n }
+
+fn moved_step(move m: Moved, mut cx: cardio.Cx<Moved, u64>) -> cardio.Step<Moved, u64> needs { std.sys.Threads, std.sys.Clock } {
+    match move m {
+        .Start { nap } => {
+            let (tx, rx) = cardio.channel<u64>(1)
+            let (full, full_rx) = cardio.channel<u64>(1)
+            assert full.try_send(1, mut cx) is .Ok(_)
+            let kids = Vec.new_linear<cardio.Join>()
+            match move cardio.recv_step(cardio.recv(rx), mut cx) { .Wait(w) => kids.push_linear(cardio.join(cx.spawn(.R { w: move w }))), .Done(_) => { assert false } }
+            match move cardio.send_step(cardio.send(full, 2), mut cx) { .Wait(w) => kids.push_linear(cardio.join(cx.spawn(.S { w: move w }))), .Done(_) => { assert false } }
+            match move cardio.blocking_step(cardio.blocking<u64, u64>(300), mut cx, { move job => job.run({ move n => slow(n) }) }) { .Wait(w) => kids.push_linear(cardio.join(cx.spawn(.B { w: move w }))), .Done(_) => { assert false } }
+            cx.wake(cx.me())
+            .Wait(.Boss { nap: move nap, h: Held { tx: move tx, rx: move rx, full: move full, full_rx: move full_rx, kids: move kids } })
+        }
+        .Boss { nap, h } => match move cardio.sleep_step(move nap, mut cx) {
+            .Wait(nap) => .Wait(.Boss { nap: move nap, h: move h })
+            .Done(_) => {
+                assert h.tx.try_send(20, mut cx) is .Ok(_)
+                assert h.full_rx.try_recv(mut cx) is .Ok(1)
+                moved_step(.Sum { sum: 0, h: move h }, mut cx)
+            }
+        }
+        .R(w) => match move cardio.recv_step(move w, mut cx) { .Wait(w) => .Wait(.R(move w)), .Done(v) => .Done(v ?? 0) }
+        .S(w) => match move cardio.send_step(move w, mut cx) { .Wait(w) => .Wait(.S(move w)), .Done(r) => .Done(if r is .Ok(_) { 1 } else { 0 }) }
+        .B(w) => match move cardio.blocking_step(move w, mut cx, { move job => job.run({ move n => slow(n) }) }) { .Wait(w) => .Wait(.B(move w)), .Done(v) => .Done(v) }
+        .Sum { sum, h } => {
+            while (try h.kids.pop_linear()) is .Ok(k) {
+                match try cardio.join_step(move k, mut cx) {
+                    .Ok(.Wait(k)) => { h.kids.push_linear(move k); return .Wait(.Sum { sum, h: move h }) }
+                    .Ok(.Done(n)) => { sum += n }
+                    .Err(_) => ()
+                }
+            }
+            moved_cancel(.Sum { sum, h: move h }, mut cx)
+            .Done(sum)
+        }
+    }
+}
+
+fn moved_cancel(move m: Moved, mut cx: cardio.Cx<Moved, u64>) {
+    match move m {
+        .Start { nap } => cardio.sleep_cancel(move nap, mut cx)
+        .Boss { nap, h } => { cardio.sleep_cancel(move nap, mut cx); let_go(move h, mut cx) }
+        .R(w) => cardio.recv_cancel(move w, mut cx)
+        .S(w) => cardio.send_cancel(move w, mut cx)
+        .B(w) => cardio.blocking_cancel(move w, mut cx)
+        .Sum { h, .. } => let_go(move h, mut cx)
+    }
+}
+
+fn let_go(move h: Held, mut cx: cardio.Cx<Moved, u64>) {
+    let Held { tx, rx, full, full_rx, kids } = move h
+    tx.close(mut cx)
+    rx.close(mut cx)
+    full.close(mut cx)
+    full_rx.close(mut cx)
+    for k in move kids { cardio.join_cancel(move k, mut cx) }
+}
+
+test "a wait that moved to another task wakes that one" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        assert cardio.run(Moved.Start { nap: cardio.sleep(std.time.millis(20)) }, { move m, mut cx => moved_step(move m, mut cx) }, { move m, mut cx => moved_cancel(move m, mut cx) })? == 321
+    }
+}

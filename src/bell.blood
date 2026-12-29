@@ -1,0 +1,48 @@
+/// How other threads reach the loop.
+namespace cardio
+
+/// The token that the poller reports when the bell rings. Sockets have small ones, timers their own kind.
+priv const BELL: u64 = 0xffff_ffff_0000_0000
+
+/// What other threads leave for the loop. `outside` counts those who can still leave something: while
+/// there are any, a loop in which all tasks wait isn't stuck. `ended` counts blocking work that has ended.
+priv struct Letters { wakes: Vec<TaskId>, outside: u64, ended: u64 }
+
+/// Held by whoever may wake a task from another thread. Each counts in `outside`.
+priv linear struct Bell { letters: Shared<Mutex<Letters>>, waker: std.sys.Waker }
+
+priv fn new_letters() -> Shared<Mutex<Letters>> { Shared.new_mutex(Letters { wakes: [], outside: 0, ended: 0 }) }
+
+priv fn new_bell<S: ?Discard, R>(mut cx: Cx<S, R>) -> Bell fails { std.sys.IoError } {
+    if cx.poller.is_empty() { fail std.sys.io(std.sys.IoKind.Invalid, "no running loop") }
+    let waker = cx.poller[0].waker(std.sys.Token { raw: BELL })?
+    Shared.with_mutex(cx.letters) { mut l => l.outside += 1 }
+    Bell { letters: cx.letters.share(), waker: move waker }
+}
+
+/// Wakes a task of the loop.
+priv fn ring(b: Bell, id: TaskId) {
+    Shared.with_mutex(b.letters) { mut l => l.wakes.push(id) }
+    b.waker.wake()
+}
+
+/// Gives the bell up. The loop looks again whether it is stuck now.
+priv fn drop_bell(move b: Bell, ended: u64) {
+    let Bell { letters, waker } = move b
+    Shared.with_mutex(letters) { mut l => l.outside -= 1; l.ended += ended }
+    waker.wake()
+    waker.release()
+    Shared.release_mutex(move letters)
+}
+
+/// Whether another thread can still wake a task, or already has.
+priv fn may_ring<S: ?Discard, R>(cx: Cx<S, R>) -> bool {
+    Shared.with_mutex(cx.letters) { mut l => l.outside > 0 || l.wakes.len() > 0 || l.ended > 0 }
+}
+
+/// The bell has rung.
+priv fn read_letters<S: ?Discard, R>(mut cx: Cx<S, R>) {
+    let (wakes, ended) = Shared.with_mutex(cx.letters) { mut l => (std.mem.take(mut l.wakes), std.mem.replace(mut l.ended, 0)) }
+    for id in wakes { cx.wake(id) }
+    if ended > 0 { work_ended(mut cx, ended) }
+}

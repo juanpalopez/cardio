@@ -4,8 +4,8 @@ namespace cardio
 /// Tasks run between two looks at the kernel and the timers while others are ready, as in Tokio.
 priv const TASKS_PER_LOOK: u64 = 61
 
-/// Tasks were left, but nothing could ever wake one: none was ready, no timer was set and none waited
-/// for a socket. A step that answers `.Wait` without arranging a wake does this, and so does a task that
+/// Tasks were left, but nothing could ever wake one: none was ready, no timer was set, none waited
+/// for a socket and no other thread had [[blocking]] work or the end of a channel. A step that answers `.Wait` without arranging a wake does this, and so does a task that
 /// joins itself.
 @derive(Copy, Eq, Show)
 pub struct Stuck {}
@@ -14,7 +14,8 @@ pub struct Stuck {}
 ///
 /// `step` advances a task and `cancel` gives back what a cancelled one holds. Every task ends in
 /// exactly one of two ways: a step answers `.Done`, or `cancel` gets it. Tasks that are left when
-/// `first` ends are cancelled before this returns, also when it fails. It fails `Cancelled` when
+/// `first` ends are cancelled before this returns, also when it fails, and [[blocking]] work that has begun
+/// is waited for. It fails `Cancelled` when
 /// `first` itself was cancelled and [[Stuck]] when nothing can wake a task any more.
 ///
 /// A cancel function shouldn't start tasks: they are cancelled in turn, so one that always starts
@@ -28,6 +29,7 @@ pub fn run<S: std.Storable + ?Discard, R: std.Storable>(
     let cx = Cx<S, R> {
         run: std.sync.next_unique_id().to_u32(), current: 0, live: 0, cells: Vec.new_linear<Cell<S, R>>(), slots: [], free: [],
         ready: new_queue(), cancels: [], timers: new_timers(), poller: [], socks: new_socks(), turns: 0,
+        letters: new_letters(), crew: new_crew(),
     }
     let main = cx.spawn(move first)
     let ran = try drive(mut cx, main.id(), step, cancel)
@@ -37,7 +39,9 @@ pub fn run<S: std.Storable + ?Discard, R: std.Storable>(
         .Ok(.Wait(j)) => { never(move j); .Err(Cancelled {}) }
         .Err(e) => .Err(e)
     }
-    let Cx { cells, socks, .. } = move cx
+    let Cx { cells, socks, letters, crew, .. } = move cx
+    drop_crew(move crew)
+    Shared.release_mutex(move letters)
     drop_socks(move socks)
     for c in move cells { match move c { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () } }
     if !ran? { fail Stuck {} }
@@ -77,13 +81,13 @@ priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
             if since_look == TASKS_PER_LOOK { since_look = 0; look(mut cx, mut events, .Some(0))? }
         }
         since_look = 0
-        // Timers and sockets are all that can wake a task from here. Other threads must count here too.
-        if cx.timers.heap.len() == 0 && cx.socks.waiting == 0 { return false }
+        // Timers, sockets and other threads are all that can wake a task from here.
+        if cx.timers.heap.len() == 0 && cx.socks.waiting == 0 && !may_ring(cx) { return false }
         look(mut cx, mut events, .None)?
     }
 }
 
-/// Wakes the tasks whose timers are due or whose sockets are ready. Waits for the first one
+/// Wakes the tasks whose timers are due, whose sockets are ready or that another thread woke. Waits for the first one
 /// unless `wait` says how long at most.
 priv fn look<S: ?Discard, R>(mut cx: Cx<S, R>, mut events: Vec<std.sys.PollEvent>, wait: Option<u64>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let _ = std.sys.Poll.wait_timers(mut cx.poller[0], mut cx.timers.heap, mut events, wait)?
@@ -93,7 +97,7 @@ priv fn look<S: ?Discard, R>(mut cx: Cx<S, R>, mut events: Vec<std.sys.PollEvent
                 cx.timers.all[t].fired = true
                 wake_slot(mut cx, cx.timers.all[t].owner)
             }
-        } else { notice(mut cx, e.token.raw, e) }
+        } else if e.token.raw == BELL { read_letters(mut cx) } else { notice(mut cx, e.token.raw, e) }
     }
 }
 
