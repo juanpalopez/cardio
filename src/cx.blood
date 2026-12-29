@@ -17,17 +17,20 @@ pub struct Cancelled {}
 pub linear struct Handle { priv task: TaskId }
 
 /// `live` until the task has finished or been cancelled. `held` while its [[Handle]] exists. `ran` is the
-/// round of the [[ReadyQueue]] in which the task last ran.
+/// round of the [[ReadyQueue]] in which the task last ran. The handle of a `guest` is on another worker,
+/// and its `joiner` is a place in `Cx.homes`.
 @derive(Copy)
-priv struct Slot { gen: u32, joiner: u32, ran: u32, queued: bool, live: bool, held: bool }
+priv struct Slot { gen: u32, joiner: u32, ran: u32, queued: bool, live: bool, held: bool, guest: bool }
 
-/// A task, or what is left of it while its handle exists. `Empty` also while the task is stepped.
-priv enum Cell<S, R> { Empty, Live { s: S }, Finished { r: R }, Stopped }
+/// A task, or what is left of it while its handle exists. `Empty` also while the task is stepped. `Away`
+/// stands for a task that runs on worker `to`.
+priv enum Cell<S, R> { Empty, Live { s: S }, Away { to: u32 }, Finished { r: R }, Stopped }
 
 /// The event loop, as a step sees it. `S` is the program's task type, `R` what its tasks result in.
 pub linear struct Cx<S, R> {
-    /// Differs between the runs of a program.
+    /// Differs between all loops of a program. `group` is the same for the workers of one [[run_on]].
     priv run: u32,
+    priv group: u32,
     priv current: u32,
     priv live: u64,
     priv cells: Vec<Cell<S, R>>,
@@ -41,9 +44,28 @@ pub linear struct Cx<S, R> {
     priv socks: Socks,
     /// How much more the running step may read, write, accept, send and receive.
     priv turns: u32,
-    /// From other threads. Its bell hangs on the poller once somebody needs it.
+    /// From other threads.
     priv letters: Shared<Mutex<Letters>>,
+    /// Empty until the loop starts, then holds one.
+    priv team: Vec<Shared<Team>>,
     priv crew: Crew,
+    priv worker: u32,
+    priv workers: u32,
+    /// Who [[Cx.next_worker]] named last.
+    priv turn: u32,
+    /// Mail for each worker, and how much there is in all. `mail` says that some has come.
+    priv out: Vec<Vec<Mail<S, R>>>,
+    priv sent: u64,
+    priv mail: bool,
+    /// Where the handles of guests are, and the guests by the place that stands for them there.
+    priv homes: Vec<Home>,
+    priv free_homes: Vec<u32>,
+    priv guests: std.Map<u64, u32>,
+    /// How many tasks in `live` are `Away`.
+    priv away: u64,
+    /// All loops of the team are to end, and all have ended.
+    priv stopping: bool,
+    priv home: bool,
 }
 
 /// The running task. In a cancel function, the task being cancelled.
@@ -52,10 +74,11 @@ pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId {
     TaskId { run: cx.run, slot: cx.current, gen: cx.slots[cx.current.to_u64()].gen }
 }
 
-/// How many tasks have neither finished nor been cancelled.
-pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64 { cx.live }
+/// How many tasks have neither finished nor been cancelled. Under [[run_on]] it counts those of this worker.
+pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64 { cx.live - cx.away }
 
-/// Whether `id` has neither finished nor been cancelled.
+/// Whether `id` has neither finished nor been cancelled. Under [[run_on]] a worker knows this only of its
+/// own tasks and of those whose handle it has; for others it is false.
 @inline
 pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool {
     let i = id.slot.to_u64()
@@ -63,10 +86,10 @@ pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool {
 }
 
 /// Makes a task run again soon. Waking it twice before it runs counts once, and waking a task that
-/// ended does nothing.
+/// ended does nothing. The task may be on another worker of the same [[run_on]].
 @inline
 pub fn Cx.wake<S: ?Discard, R>(mut cx: Cx<S, R>, id: TaskId) {
-    if cx.is_live(id) { wake_slot(mut cx, id.slot) }
+    if cx.is_live(id) { wake_slot(mut cx, id.slot) } else if id.run != cx.run { write_to(cx, id.run, { mut l => l.wakes.push(id) }) }
 }
 
 @inline
@@ -89,19 +112,25 @@ pub fn Cx.spawn_detached<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx
 
 @inline
 priv fn start<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move task: S, held: bool) -> TaskId {
+    let id = add_cell(mut cx, .Live(move task), held)
+    wake_slot(mut cx, id.slot)
+    id
+}
+
+@inline
+priv fn add_cell<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move cell: Cell<S, R>, held: bool) -> TaskId {
     cx.live += 1
     let slot = if (try cx.free.pop()) is .Ok(old) {
         let i = old.to_u64()
-        fill(mut cx, i, .Live(move task))
+        fill(mut cx, i, move cell)
         cx.slots[i].live = true
         cx.slots[i].held = held
         old
     } else {
-        cx.cells.push_linear(.Live(move task))
-        cx.slots.push(Slot { gen: 0, joiner: NOBODY, ran: not_run(cx.ready), queued: false, live: true, held })
+        cx.cells.push_linear(move cell)
+        cx.slots.push(Slot { gen: 0, joiner: NOBODY, ran: not_run(cx.ready), queued: false, live: true, held, guest: false })
         (cx.slots.len() - 1).to_u32()
     }
-    wake_slot(mut cx, slot)
     TaskId { run: cx.run, slot, gen: cx.slots[slot.to_u64()].gen }
 }
 
@@ -109,22 +138,23 @@ priv fn start<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, mov
 @inline
 priv fn fill<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, i: u64, move cell: Cell<S, R>) {
     let old: Cell<S, R> = std.mem.replace(mut cx.cells[i], move cell)
-    match move old { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () }
+    match move old { .Live(s) => never(move s), .Empty | .Away(_) | .Finished(_) | .Stopped => () }
 }
 
 /// Cancels a task: its cancel function runs instead of its next step, right after the running step
-/// returns. A task that has ended by then keeps its result.
+/// returns. A task that has ended by then keeps its result. One on another worker of the same [[run_on]] may
+/// take a few more steps before its worker hears of it.
 pub fn Cx.cancel<S: ?Discard, R>(mut cx: Cx<S, R>, id: TaskId) {
-    if cx.is_live(id) { cx.cancels.push(id) }
+    if cx.is_live(id) { cx.cancels.push(id) } else if id.run != cx.run { write_to(cx, id.run, { mut l => l.cancels.push(id) }) }
 }
 
-/// The task's name, for [[Cx.cancel]] and [[Cx.wake]].
+/// The task's name, for [[Cx.cancel]] and [[Cx.wake]]. A task on another worker calls itself something else.
 @inline
 pub fn Handle.id(h: Handle) -> TaskId { h.task }
 
 /// Lets the task run on by itself and drops its result.
 pub fn Handle.detach<S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>) -> TaskId {
-    let Handle { task } = move h
+    let Handle { task } = bring(move h, mut cx)
     if task.run != cx.run { return task }
     let i = task.slot.to_u64()
     if cx.slots[i].live { cx.slots[i].held = false; cx.slots[i].joiner = NOBODY } else { fill(mut cx, i, .Empty); release(mut cx, task.slot) }
@@ -144,9 +174,14 @@ pub linear struct Join { priv h: Handle }
 /// joining when it should outlive the one that started it.
 pub fn join(move h: Handle) -> Join { Join { h: move h } }
 
+/// The joined task's name, as [[Handle.id]] gives it.
+@inline
+pub fn Join.id(j: Join) -> TaskId { j.h.task }
+
 /// The task's result, or `Cancelled`.
 @inline
 pub fn join_step<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mut cx: Cx<S, R>) -> Step<Join, R> fails { Cancelled } {
+    if j.h.task.run != cx.run { let Join { h } = move j; j = Join { h: bring(move h, mut cx) } }
     let task = j.h.task
     let i = task.slot.to_u64()
     if task.run == cx.run && cx.slots[i].live { cx.slots[i].joiner = cx.current; return .Wait(move j) }
@@ -159,7 +194,7 @@ pub fn join_step<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mut 
         .Finished(r) => .Done(move r)
         .Stopped => fail Cancelled {}
         .Live(s) => { never(move s); fail Cancelled {} }
-        .Empty => { assert false; fail Cancelled {} }
+        .Empty | .Away(_) => { assert false; fail Cancelled {} }
     }
 }
 
@@ -168,7 +203,8 @@ pub fn join_cancel<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mu
     h.cancel(mut cx)
 }
 
-/// The task has ended. `left` waits for the handle, if there is one.
+/// The task has ended. Its result goes to its handle's worker if it is a guest. Otherwise `left` waits for the handle,
+/// if there is one.
 @inline
 priv fn end<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot: u32, move left: Cell<S, R>) {
     let i = slot.to_u64()
@@ -179,7 +215,8 @@ priv fn end<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot:
         let j = cx.slots[i].joiner
         if j != NOBODY { cx.slots[i].joiner = NOBODY; wake_slot(mut cx, j) }
     } else {
-        match move left { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () }
+        if cx.slots[i].guest { send_home(mut cx, slot, move left); return }
+        match move left { .Live(s) => never(move s), .Empty | .Away(_) | .Finished(_) | .Stopped => () }
         release(mut cx, slot)
     }
 }
@@ -190,6 +227,7 @@ priv fn release<S: ?Discard, R>(mut cx: Cx<S, R>, slot: u32) {
     let i = slot.to_u64()
     cx.slots[i].gen = cx.slots[i].gen.wrapping_add(1)
     cx.slots[i].held = false
+    cx.slots[i].guest = false
     cx.slots[i].joiner = NOBODY
     cx.slots[i].ran = not_run(cx.ready)
     cx.free.push(slot)

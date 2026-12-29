@@ -122,13 +122,13 @@ test "the translator knows every function of Cardio" {
         let known = cardio_sigs()
         let found: u64 = 0
         for f in std.sys.Fs.list("src")? {
-            // `run` starts the loop, and `step` holds what translated code calls.
+            // `run` and `run_on` start the loops, and `step` holds what translated code calls.
             if f.name.ends_with("_tests.blood") || f.name == "run.blood" || f.name == "step.blood" { continue }
             let real: Vec<Sig> = []
             signatures(std.sys.Fs.read_text("src/${f.name}")?.split("\n").filter({ l => !l.starts_with("fn ") && !l.starts_with("priv ") }), "cardio.", mut real)
             for r in real {
-                // Their steps take functions, which `await` has no way to write.
-                if r.name.starts_with("cardio.blocking") || r.name.starts_with("cardio.Job.") { continue }
+                // They take functions, or their steps do, which `await` has no way to write.
+                if r.name.starts_with("cardio.blocking") || r.name.starts_with("cardio.Job.") || r.name == "cardio.run_on" { continue }
                 if ["timeout", "any", "all", "any_of", "all_of"].any({ w => r.name == "cardio.$w" || r.name == "cardio.${w}_step" || r.name == "cardio.${w}_cancel" }) { continue }
                 let same = false
                 for k in known { if show(k) == show(r) { same = true } }

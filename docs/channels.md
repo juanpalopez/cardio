@@ -92,11 +92,11 @@ fn hang_up(move io: Ends, mut cx: cardio.Cx<Job, u64>) {
 - **A step can do 128 sends and receives**, counted together with [reads and writes](network.md). Then the others have their turn.
 - **For a single answer**, use a channel with room for one: send its `Sender` along with the question.
 
-- **The plain handles belong to the tasks of one `run` at a time.** Another `run` can use them once the first has ended. If one on another thread uses them while the first still goes on, the program traps with `channel_is_free_for_this_run`, because a loop can't wake another's tasks. If its tasks only wait for each other, the first `run` may fail with `Stuck` before that. Give the other thread a [handle of its own](#other-threads) instead.
+- **The plain handles belong to the tasks of one `run` or `run_on` at a time**, on any of its [workers](workers.md). Another `run` can use them once the first has ended. If one on another thread uses them while the first still goes on, the program traps with `channel_is_free_for_this_run`, because a loop can't wake another's tasks. If its tasks only wait for each other, the first `run` may fail with `Stuck` before that. Give the other thread a [handle of its own](#other-threads) instead.
 
 ## Linear items
 
-A channel can carry `linear` values, such as a `Conn`. They can't just be dropped, so use the forms that take a function for items that are left: `cardio.send_cancel_with(move w, mut cx, drop)` and `rx.close_with(mut cx, drop)`, with `drop` such as `{ move c, mut cx => c.close(mut cx) }`.
+A channel can carry `linear` values, such as a `Conn`. They can't just be dropped, so use the forms that take a function for items that are left: `cardio.send_cancel_with(move w, mut cx, drop)` and `rx.close_with(mut cx, drop)`, with `drop` such as `{ move c, mut cx => c.close(mut cx) }`. To send a connection to another worker, [detach it](workers.md#connections) first.
 
 ## Other threads
 
