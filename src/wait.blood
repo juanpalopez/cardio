@@ -1,0 +1,242 @@
+/// Waiting for several things at once: [[any]], [[all]] and [[timeout]].
+///
+/// Each takes waits apart from the functions that advance them: `any(a, b)` keeps the two states, and
+/// `any_step` gets `a_step, a_cancel, b_step, b_cancel` after the usual arguments. Pass the functions
+/// by name, or a closure where one needs more arguments. All of these can be nested.
+///
+/// A wait given to one of these ends exactly once: it is done, it fails, or its cancel function gets it.
+namespace cardio
+
+/// One of several waits. `Gone` while it is stepped, and after it failed or won.
+priv enum Side<W, T> { Open { w: W }, Ended { v: T }, Gone }
+
+// ---- timeout ----
+
+/// A wait took longer than its [[timeout]] allows.
+@derive(Copy, Eq, Show)
+pub struct TimedOut {}
+
+/// A wait with a time limit.
+pub linear struct Timeout<W> { priv w: W, priv end: Sleep }
+
+/// Gives `w` at most `d`, counted from the first step. Then `w` is cancelled and the wait fails
+/// [[TimedOut]]. `w` always gets its first step, and wins when it is done just as the time is up.
+pub fn timeout<W: std.Storable + ?Discard>(d: std.time.Duration, move w: W) -> Timeout<W> { Timeout { w: move w, end: sleep(d) } }
+
+/// The result of the wait inside. Its own failures pass through.
+pub fn timeout_step<W: std.Storable + ?Discard, T: std.Storable + ?Discard, S: ?Discard, R>(
+    move t: Timeout<W>, mut cx: Cx<S, R>,
+    step: (move W, mut Cx<S, R>) -> Step<W, T> fails E, cancel: (move W, mut Cx<S, R>) -> (),
+) -> Step<Timeout<W>, T> needs { std.sys.Clock } fails { E, TimedOut } {
+    let Timeout { w, end } = move t
+    let stepped = {
+        errdefer sleep_cancel(move end, mut cx)
+        step(move w, mut cx)?
+    }
+    match move stepped {
+        .Done(v) => { sleep_cancel(move end, mut cx); .Done(move v) }
+        .Wait(w) => match sleep_step(move end, mut cx) {
+            .Wait(end) => .Wait(Timeout { w: move w, end: move end })
+            .Done(_) => { cancel(move w, mut cx); fail TimedOut {} }
+        }
+    }
+}
+
+pub fn timeout_cancel<W: std.Storable + ?Discard, S: ?Discard, R>(move t: Timeout<W>, mut cx: Cx<S, R>, cancel: (move W, mut Cx<S, R>) -> ()) {
+    let Timeout { w, end } = move t
+    cancel(move w, mut cx)
+    sleep_cancel(move end, mut cx)
+}
+
+// ---- any ----
+
+/// Which of two waits ended first, and its result.
+pub enum Either<A, B> { First { v: A }, Second { v: B } }
+
+/// A wait for the first of two to end.
+pub linear struct Any<A, B> { priv a: A, priv b: B }
+
+/// Waits until `a` or `b` ends and cancels the other. A failure counts as an end and passes through.
+/// `a` is looked at first, so it wins when both are ready.
+pub fn any<A: std.Storable + ?Discard, B: std.Storable + ?Discard>(move a: A, move b: B) -> Any<A, B> { Any { a: move a, b: move b } }
+
+pub fn any_step<A: std.Storable + ?Discard, B: std.Storable + ?Discard, T: std.Storable + ?Discard, U: std.Storable + ?Discard, S: ?Discard, R>(
+    move w: Any<A, B>, mut cx: Cx<S, R>,
+    a_step: (move A, mut Cx<S, R>) -> Step<A, T> fails E, a_cancel: (move A, mut Cx<S, R>) -> (),
+    b_step: (move B, mut Cx<S, R>) -> Step<B, U> fails E, b_cancel: (move B, mut Cx<S, R>) -> (),
+) -> Step<Any<A, B>, Either<T, U>> fails E {
+    let Any { a, b } = move w
+    let first = {
+        errdefer b_cancel(move b, mut cx)
+        a_step(move a, mut cx)?
+    }
+    match move first {
+        .Done(v) => { b_cancel(move b, mut cx); .Done(.First(move v)) }
+        .Wait(a) => {
+            let second = {
+                errdefer a_cancel(move a, mut cx)
+                b_step(move b, mut cx)?
+            }
+            match move second {
+                .Done(v) => { a_cancel(move a, mut cx); .Done(.Second(move v)) }
+                .Wait(b) => .Wait(Any { a: move a, b: move b })
+            }
+        }
+    }
+}
+
+pub fn any_cancel<A: std.Storable + ?Discard, B: std.Storable + ?Discard, S: ?Discard, R>(
+    move w: Any<A, B>, mut cx: Cx<S, R>, a_cancel: (move A, mut Cx<S, R>) -> (), b_cancel: (move B, mut Cx<S, R>) -> (),
+) {
+    let Any { a, b } = move w
+    a_cancel(move a, mut cx)
+    b_cancel(move b, mut cx)
+}
+
+/// A wait for the first in a list to end.
+pub linear struct AnyOf<W> { priv sides: Vec<Side<W, ()>> }
+
+/// [[any]] for a list, which must not be empty. For waits of different kinds, list the variants of an
+/// enum. The result comes with its place in the list; the earliest wins when several are ready.
+///
+/// Each step looks at the whole list. To wait for many thousands of things, give each its own task.
+pub fn any_of<W: std.Storable + ?Discard>(move waits: Vec<W>) -> AnyOf<W> requires waits.len() > 0 { AnyOf { sides: open_all<W, ()>(move waits) } }
+
+pub fn any_of_step<W: std.Storable + ?Discard, T: std.Storable + ?Discard, S: ?Discard, R>(
+    move list: AnyOf<W>, mut cx: Cx<S, R>,
+    step: (move W, mut Cx<S, R>) -> Step<W, T> fails E, cancel: (move W, mut Cx<S, R>) -> (),
+) -> Step<AnyOf<W>, (u64, T)> fails E {
+    let AnyOf { sides } = move list
+    let i: u64 = 0
+    while i < sides.len() {
+        let side: Side<W, ()> = std.mem.replace(mut sides[i], .Gone)
+        if move side is .Open(w) {
+            let stepped = {
+                errdefer cancel_sides(move sides, mut cx, cancel)
+                step(move w, mut cx)?
+            }
+            match move stepped {
+                .Done(v) => { cancel_sides(move sides, mut cx, cancel); return .Done((i, move v)) }
+                .Wait(w) => put(mut sides, i, .Open(move w))
+            }
+        }
+        i += 1
+    }
+    .Wait(AnyOf { sides: move sides })
+}
+
+pub fn any_of_cancel<W: std.Storable + ?Discard, S: ?Discard, R>(move list: AnyOf<W>, mut cx: Cx<S, R>, cancel: (move W, mut Cx<S, R>) -> ()) {
+    let AnyOf { sides } = move list
+    cancel_sides(move sides, mut cx, cancel)
+}
+
+// ---- all ----
+
+/// A wait for two results. `T` and `U` are what `A` and `B` result in.
+pub linear struct All<A, T, B, U> { priv a: Side<A, T>, priv b: Side<B, U> }
+
+/// Waits until `a` and `b` are both done. When one fails, the other is cancelled, or its result
+/// dropped, and the failure passes through at once.
+///
+/// Because a result may be dropped, it can't be `linear`: the compiler refuses that.
+pub fn all<A: std.Storable + ?Discard, T: std.Storable, B: std.Storable + ?Discard, U: std.Storable>(move a: A, move b: B) -> All<A, T, B, U> {
+    All { a: .Open(move a), b: .Open(move b) }
+}
+
+pub fn all_step<A: std.Storable + ?Discard, T: std.Storable, B: std.Storable + ?Discard, U: std.Storable, S: ?Discard, R>(
+    move w: All<A, T, B, U>, mut cx: Cx<S, R>,
+    a_step: (move A, mut Cx<S, R>) -> Step<A, T> fails E, a_cancel: (move A, mut Cx<S, R>) -> (),
+    b_step: (move B, mut Cx<S, R>) -> Step<B, U> fails E, b_cancel: (move B, mut Cx<S, R>) -> (),
+) -> Step<All<A, T, B, U>, (T, U)> fails E {
+    let All { a, b } = move w
+    let first = {
+        errdefer cancel_side(move b, mut cx, b_cancel)
+        side_step(move a, mut cx, a_step)?
+    }
+    let second = {
+        errdefer cancel_side(move first, mut cx, a_cancel)
+        side_step(move b, mut cx, b_step)?
+    }
+    match (move first, move second) {
+        (.Ended(v), .Ended(u)) => .Done((move v, move u))
+        (a, b) => .Wait(All { a: move a, b: move b })
+    }
+}
+
+pub fn all_cancel<A: std.Storable + ?Discard, T: std.Storable, B: std.Storable + ?Discard, U: std.Storable, S: ?Discard, R>(
+    move w: All<A, T, B, U>, mut cx: Cx<S, R>, a_cancel: (move A, mut Cx<S, R>) -> (), b_cancel: (move B, mut Cx<S, R>) -> (),
+) {
+    let All { a, b } = move w
+    cancel_side(move a, mut cx, a_cancel)
+    cancel_side(move b, mut cx, b_cancel)
+}
+
+/// A wait for the results of a whole list.
+pub linear struct AllOf<W, T> { priv sides: Vec<Side<W, T>> }
+
+/// [[all]] for a list. The results keep the order of the waits; an empty list is done at once.
+///
+/// Each step looks at the whole list. To wait for many thousands of things, give each its own task.
+pub fn all_of<W: std.Storable + ?Discard, T: std.Storable>(move waits: Vec<W>) -> AllOf<W, T> { AllOf { sides: open_all<W, T>(move waits) } }
+
+pub fn all_of_step<W: std.Storable + ?Discard, T: std.Storable, S: ?Discard, R>(
+    move list: AllOf<W, T>, mut cx: Cx<S, R>,
+    step: (move W, mut Cx<S, R>) -> Step<W, T> fails E, cancel: (move W, mut Cx<S, R>) -> (),
+) -> Step<AllOf<W, T>, Vec<T>> fails E {
+    let AllOf { sides } = move list
+    let open: u64 = 0
+    for i in 0..sides.len() {
+        let side: Side<W, T> = std.mem.replace(mut sides[i], .Gone)
+        let after = {
+            errdefer cancel_sides(move sides, mut cx, cancel)
+            side_step(move side, mut cx, step)?
+        }
+        if after is .Open(_) { open += 1 }
+        put(mut sides, i, move after)
+    }
+    if open > 0 { return .Wait(AllOf { sides: move sides }) }
+    let out: Vec<T> = Vec.with_capacity(sides.len())
+    for s in move sides { match move s { .Ended(v) => out.push(move v), .Open(w) => never(move w), .Gone => () } }
+    .Done(move out)
+}
+
+pub fn all_of_cancel<W: std.Storable + ?Discard, T: std.Storable, S: ?Discard, R>(move list: AllOf<W, T>, mut cx: Cx<S, R>, cancel: (move W, mut Cx<S, R>) -> ()) {
+    let AllOf { sides } = move list
+    cancel_sides(move sides, mut cx, cancel)
+}
+
+// ---- sides ----
+
+priv fn open_all<W: std.Storable + ?Discard, T: std.Storable>(move waits: Vec<W>) -> Vec<Side<W, T>> {
+    let sides = Vec.new_linear<Side<W, T>>()
+    for w in move waits { sides.push_linear(.Open(move w)) }
+    sides
+}
+
+/// Advances a wait that isn't done yet.
+@inline
+priv fn side_step<W: std.Storable + ?Discard, T: std.Storable, S: ?Discard, R>(
+    move side: Side<W, T>, mut cx: Cx<S, R>, step: (move W, mut Cx<S, R>) -> Step<W, T> fails E,
+) -> Side<W, T> fails E {
+    match move side {
+        .Open(w) => match step(move w, mut cx)? { .Wait(w) => .Open(move w), .Done(v) => .Ended(move v) }
+        .Ended(v) => .Ended(move v)
+        .Gone => .Gone
+    }
+}
+
+/// Puts a side back where [[Side.Gone]] is.
+@inline
+priv fn put<W: std.Storable + ?Discard, T: std.Storable>(mut sides: Vec<Side<W, T>>, i: u64, move side: Side<W, T>) {
+    let old: Side<W, T> = std.mem.replace(mut sides[i], move side)
+    match move old { .Open(w) => never(move w), .Ended(_) | .Gone => () }
+}
+
+@inline
+priv fn cancel_side<W: std.Storable + ?Discard, T: std.Storable, S: ?Discard, R>(move side: Side<W, T>, mut cx: Cx<S, R>, cancel: (move W, mut Cx<S, R>) -> ()) {
+    match move side { .Open(w) => cancel(move w, mut cx), .Ended(_) | .Gone => () }
+}
+
+priv fn cancel_sides<W: std.Storable + ?Discard, T: std.Storable, S: ?Discard, R>(move sides: Vec<Side<W, T>>, mut cx: Cx<S, R>, cancel: (move W, mut Cx<S, R>) -> ()) {
+    for s in move sides { cancel_side(move s, mut cx, cancel) }
+}

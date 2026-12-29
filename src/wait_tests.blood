@@ -1,0 +1,329 @@
+/// Waits for several things at once, under a virtual clock. Every wait in these tests writes down how
+/// it ended, so one that is lost or ended twice shows.
+namespace cardio.wait_tests
+
+@derive(Copy, Eq, Show) pub struct Broke { id: u64 }
+
+/// Waits `ms`, then results in `id` or fails.
+linear struct Probe { log: Shared<Mutex<Vec<str>>>, id: u64, fails: bool, nap: cardio.Sleep }
+
+fn note(log: Shared<Mutex<Vec<str>>>, line: str) needs { std.sys.Clock } {
+    let ms = std.sys.Clock.now() / 1_000_000
+    Shared.with_mutex(log) { mut l => l.push("$ms $line") }
+}
+
+fn probe_step<S: ?Discard, R>(move p: Probe, mut cx: cardio.Cx<S, R>) -> cardio.Step<Probe, u64> needs { std.sys.Clock } fails { Broke } {
+    let Probe { log, id, fails, nap } = move p
+    match cardio.sleep_step(move nap, mut cx) {
+        .Wait(nap) => .Wait(Probe { log: move log, id, fails, nap: move nap })
+        .Done(_) => {
+            note(log, "$id ${if fails { "failed" } else { "done" }}")
+            Shared.release_mutex(move log)
+            if fails { fail Broke { id } }
+            .Done(id)
+        }
+    }
+}
+
+fn probe_cancel<S: ?Discard, R>(move p: Probe, mut cx: cardio.Cx<S, R>) needs { std.sys.Clock } {
+    let Probe { log, id, nap, .. } = move p
+    cardio.sleep_cancel(move nap, mut cx)
+    note(log, "$id cancelled")
+    Shared.release_mutex(move log)
+}
+
+fn good(log: Shared<Mutex<Vec<str>>>, id: u64, ms: i64) -> Probe { Probe { log: log.share(), id, fails: false, nap: cardio.sleep(std.time.millis(ms)) } }
+fn bad(log: Shared<Mutex<Vec<str>>>, id: u64, ms: i64) -> Probe { Probe { log: log.share(), id, fails: true, nap: cardio.sleep(std.time.millis(ms)) } }
+
+/// Any way to wait for some `W`s. A `Mix` of `Mix`es is a tree of waits.
+linear enum Mix<W> {
+    Just { w: W }
+    Soon { w: cardio.Timeout<W> }
+    Any { w: cardio.Any<W, W> }
+    All { w: cardio.All<W, u64, W, u64> }
+    AnyOf { w: cardio.AnyOf<W> }
+    AllOf { w: cardio.AllOf<W, u64> }
+}
+
+fn just<W: std.Storable + ?Discard>(move w: W) -> Mix<W> { .Just(move w) }
+fn soon<W: std.Storable + ?Discard>(ms: i64, move w: W) -> Mix<W> { .Soon(cardio.timeout(std.time.millis(ms), move w)) }
+fn any<W: std.Storable + ?Discard>(move a: W, move b: W) -> Mix<W> { .Any(cardio.any(move a, move b)) }
+fn all<W: std.Storable + ?Discard>(move a: W, move b: W) -> Mix<W> { .All(cardio.all<W, u64, W, u64>(move a, move b)) }
+fn any_of<W: std.Storable + ?Discard>(move a: W, move b: W, move c: W) -> Mix<W> { .AnyOf(cardio.any_of(three(move a, move b, move c))) }
+fn all_of<W: std.Storable + ?Discard>(move a: W, move b: W, move c: W) -> Mix<W> { .AllOf(cardio.all_of<W, u64>(three(move a, move b, move c))) }
+fn three<W: std.Storable + ?Discard>(move a: W, move b: W, move c: W) -> Vec<W> {
+    let v = Vec.new_linear<W>()
+    v.push_linear(move a)
+    v.push_linear(move b)
+    v.push_linear(move c)
+    v
+}
+
+/// How results are put together, so that a swapped or missing one shows.
+fn mix(a: u64, b: u64) -> u64 { (a * 31 + b) % 1_000_003 }
+
+/// Takes the two functions twice, because Blood lets a callback parameter be passed on only once per call.
+fn mix_step<W: std.Storable + ?Discard>(
+    move m: Mix<W>, mut cx: cardio.Cx<Job, str>,
+    step: (move W, mut cardio.Cx<Job, str>) -> cardio.Step<W, u64> fails E, cancel: (move W, mut cardio.Cx<Job, str>) -> (),
+    b_step: (move W, mut cardio.Cx<Job, str>) -> cardio.Step<W, u64> fails E, b_cancel: (move W, mut cardio.Cx<Job, str>) -> (),
+) -> cardio.Step<Mix<W>, u64> needs { std.sys.Clock } fails { E, cardio.TimedOut } {
+    match move m {
+        .Just(w) => match move step(move w, mut cx)? { .Wait(w) => .Wait(.Just(move w)), .Done(v) => .Done(v) }
+        .Soon(w) => match move cardio.timeout_step(move w, mut cx, step, cancel)? { .Wait(w) => .Wait(.Soon(move w)), .Done(v) => .Done(v) }
+        .Any(w) => match move cardio.any_step(move w, mut cx, step, cancel, b_step, b_cancel)? {
+            .Wait(w) => .Wait(.Any(move w))
+            .Done(.First(v)) => .Done(mix(0, v))
+            .Done(.Second(v)) => .Done(mix(1, v))
+        }
+        .All(w) => match move cardio.all_step(move w, mut cx, step, cancel, b_step, b_cancel)? {
+            .Wait(w) => .Wait(.All(move w))
+            .Done((a, b)) => .Done(mix(a, b))
+        }
+        .AnyOf(w) => match move cardio.any_of_step(move w, mut cx, step, cancel)? {
+            .Wait(w) => .Wait(.AnyOf(move w))
+            .Done((i, v)) => .Done(mix(i, v))
+        }
+        .AllOf(w) => match move cardio.all_of_step(move w, mut cx, step, cancel)? {
+            .Wait(w) => .Wait(.AllOf(move w))
+            .Done(vs) => .Done(vs.fold(0, { a, v => mix(a, v) }))
+        }
+    }
+}
+
+fn mix_cancel<W: std.Storable + ?Discard>(move m: Mix<W>, mut cx: cardio.Cx<Job, str>, cancel: (move W, mut cardio.Cx<Job, str>) -> (), b_cancel: (move W, mut cardio.Cx<Job, str>) -> ()) {
+    match move m {
+        .Just(w) => cancel(move w, mut cx)
+        .Soon(w) => cardio.timeout_cancel(move w, mut cx, cancel)
+        .Any(w) => cardio.any_cancel(move w, mut cx, cancel, b_cancel)
+        .All(w) => cardio.all_cancel(move w, mut cx, cancel, b_cancel)
+        .AnyOf(w) => cardio.any_of_cancel(move w, mut cx, cancel)
+        .AllOf(w) => cardio.all_of_cancel(move w, mut cx, cancel)
+    }
+}
+
+// Blood 0.0.26 can't link a function that hands itself on as a callback, so each level has its own.
+fn one_step(move m: Mix<Probe>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Mix<Probe>, u64> needs { std.sys.Clock } fails { Broke, cardio.TimedOut } { mix_step(move m, mut cx, probe_step<Job, str>, probe_cancel<Job, str>, probe_step<Job, str>, probe_cancel<Job, str>)? }
+fn one_cancel(move m: Mix<Probe>, mut cx: cardio.Cx<Job, str>) needs { std.sys.Clock } { mix_cancel(move m, mut cx, probe_cancel<Job, str>, probe_cancel<Job, str>) }
+fn two_step(move m: Mix<Mix<Probe>>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Mix<Mix<Probe>>, u64> needs { std.sys.Clock } fails { Broke, cardio.TimedOut } { mix_step(move m, mut cx, one_step, one_cancel, one_step, one_cancel)? }
+fn two_cancel(move m: Mix<Mix<Probe>>, mut cx: cardio.Cx<Job, str>) needs { std.sys.Clock } { mix_cancel(move m, mut cx, one_cancel, one_cancel) }
+fn tree_step(move t: Mix<Mix<Mix<Probe>>>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Mix<Mix<Mix<Probe>>>, u64> needs { std.sys.Clock } fails { Broke, cardio.TimedOut } { mix_step(move t, mut cx, two_step, two_cancel, two_step, two_cancel)? }
+fn tree_cancel(move t: Mix<Mix<Mix<Probe>>>, mut cx: cardio.Cx<Job, str>) needs { std.sys.Clock } { mix_cancel(move t, mut cx, two_cancel, two_cancel) }
+
+linear enum Job {
+    /// Waits for a tree and results in how it ended.
+    Hold { t: Mix<Mix<Mix<Probe>>> }
+    /// Starts a `Hold`, joins it, and cancels it when it takes `stop` ms.
+    Boss { t: Mix<Mix<Mix<Probe>>>, stop: i64 }
+    Watch { w: cardio.Timeout<cardio.Join> }
+    /// One more turn, so that a cancelled task has given back its timers.
+    Last { how: str }
+}
+
+fn job_step(move j: Job, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Clock } {
+    match move j {
+        .Hold(t) => hold(move t, mut cx) catch { Broke { id } => .Done("broke $id"), cardio.TimedOut { .. } => .Done("late") }
+        .Boss { t, stop } => {
+            let h = cx.spawn(.Hold(move t))
+            watch(cardio.timeout(std.time.millis(stop), cardio.join(move h)), mut cx)
+        }
+        .Watch(w) => watch(move w, mut cx)
+        .Last(how) => .Done(if cx.timers.free.len() == cx.timers.all.len() { move how } else { "lost a timer" })
+    }
+}
+
+fn hold(move tree: Mix<Mix<Mix<Probe>>>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Clock } fails { Broke, cardio.TimedOut } {
+    match move tree_step(move tree, mut cx)? { .Wait(t) => .Wait(.Hold(move t)), .Done(v) => .Done("got $v") }
+}
+
+fn watch(move join: cardio.Timeout<cardio.Join>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Clock } {
+    let next = watch_join(move join, mut cx) catch { cardio.Cancelled { .. } => .Done("no task"), cardio.TimedOut { .. } => .Done("stopped") }
+    let how: str = match move next {
+        .Wait(w) => { return .Wait(.Watch(move w)) }
+        .Done(how) => move how
+    }
+    cx.wake(cx.me())
+    .Wait(.Last(move how))
+}
+fn watch_join(move w: cardio.Timeout<cardio.Join>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<cardio.Timeout<cardio.Join>, str> needs { std.sys.Clock } fails { cardio.Cancelled, cardio.TimedOut } {
+    cardio.timeout_step(move w, mut cx, cardio.join_step<Job, str>, cardio.join_cancel<Job, str>)?
+}
+
+fn job_cancel(move j: Job, mut cx: cardio.Cx<Job, str>) needs { std.sys.Clock } {
+    match move j {
+        .Hold(t) | .Boss { t, .. } => tree_cancel(move t, mut cx)
+        .Watch(w) => cardio.timeout_cancel(move w, mut cx, cardio.join_cancel<Job, str>)
+        .Last(_) => ()
+    }
+}
+
+const LONG: i64 = 1_000_000
+
+/// Runs a task that waits for a tree and is cancelled after `stop` ms, from time 0. Answers how it
+/// ended, and the log.
+fn play(stop: i64, tree: (Shared<Mutex<Vec<str>>>) -> Mix<Mix<Mix<Probe>>>) -> (str, Vec<str>) fails { std.sys.IoError, cardio.Stuck, cardio.Cancelled } {
+    let log = Shared.new_mutex<Vec<str>>([])
+    defer Shared.release_mutex(move log)
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let how = cardio.run(Job.Boss { t: tree(log), stop }, { move j, mut cx => job_step(move j, mut cx) }, { move j, mut cx => job_cancel(move j, mut cx) })?
+        (how, Shared.with_mutex(log) { mut l => std.mem.take(mut l) })
+    }
+}
+
+test "any ends with the first and cancels the other" {
+    let (how, log) = play(LONG, { l => just(just(any(good(l, 1, 30), good(l, 2, 10)))) })?
+    assert how == "got ${mix(1, 2)}"
+    assert log == ["10 2 done", "10 1 cancelled"]
+    let (how, log) = play(LONG, { l => just(just(any(bad(l, 1, 10), good(l, 2, 30)))) })?
+    assert how == "broke 1"
+    assert log == ["10 1 failed", "10 2 cancelled"]
+    let (how, log) = play(LONG, { l => just(just(any(good(l, 1, 30), bad(l, 2, 10)))) })?
+    assert how == "broke 2"
+    assert log == ["10 2 failed", "10 1 cancelled"]
+}
+
+test "when both are ready, any takes the first and never ends the second" {
+    for ms in [0i64, 10] {
+        let (how, log) = play(LONG, { l => just(just(any(good(l, 1, ms), bad(l, 2, ms)))) })?
+        assert how == "got ${mix(0, 1)}"
+        assert log == ["$ms 1 done", "$ms 2 cancelled"]
+    }
+}
+
+test "all waits for both, and gives the results in order" {
+    let (how, log) = play(LONG, { l => just(just(all(good(l, 1, 30), good(l, 2, 10)))) })?
+    assert how == "got ${mix(1, 2)}"
+    assert log == ["10 2 done", "30 1 done"]
+}
+
+test "all fails at once, and cancels only what still waits" {
+    let (how, log) = play(LONG, { l => just(just(all(bad(l, 1, 10), good(l, 2, 30)))) })?
+    assert how == "broke 1"
+    assert log == ["10 1 failed", "10 2 cancelled"]
+    let (how, log) = play(LONG, { l => just(just(all(good(l, 1, 10), bad(l, 2, 30)))) })?
+    assert how == "broke 2"
+    assert log == ["10 1 done", "30 2 failed"]
+}
+
+test "a timeout cancels a late wait, and lets one in time through" {
+    let (how, log) = play(LONG, { l => just(just(soon(20, good(l, 1, 30)))) })?
+    assert how == "late"
+    assert log == ["20 1 cancelled"]
+    // Just in time counts as in time, and a failure passes through.
+    let (how, log) = play(LONG, { l => just(just(soon(20, good(l, 1, 20)))) })?
+    assert how == "got 1"
+    assert log == ["20 1 done"]
+    assert play(LONG, { l => just(just(soon(20, bad(l, 1, 10)))) })?.0 == "broke 1"
+    // Without any time, a wait that is ready still wins.
+    assert play(LONG, { l => just(just(soon(0, good(l, 1, 0)))) })?.0 == "got 1"
+    assert play(LONG, { l => just(just(soon(-5, good(l, 1, 1)))) })?.1 == ["0 1 cancelled"]
+}
+
+test "any_of and all_of do the same for a list" {
+    let (how, log) = play(LONG, { l => just(just(any_of(good(l, 1, 30), good(l, 2, 10), good(l, 3, 20)))) })?
+    assert how == "got ${mix(1, 2)}"
+    assert log == ["10 2 done", "10 1 cancelled", "10 3 cancelled"]
+    let (how, log) = play(LONG, { l => just(just(all_of(good(l, 1, 30), good(l, 2, 10), good(l, 3, 20)))) })?
+    assert how == "got ${mix(mix(mix(0, 1), 2), 3)}"
+    assert log == ["10 2 done", "20 3 done", "30 1 done"]
+    let (how, log) = play(LONG, { l => just(just(all_of(good(l, 1, 30), good(l, 2, 10), bad(l, 3, 20)))) })?
+    assert how == "broke 3"
+    assert log == ["10 2 done", "20 3 failed", "20 1 cancelled"]
+    assert play(LONG, { _ => just(just(.AllOf(cardio.all_of<Probe, u64>(Vec.new_linear<Probe>())))) })?.0 == "got 0"
+}
+
+test "cancelling a task cancels every wait it holds that hasn't ended" {
+    let (how, log) = play(15, { l =>
+        soon(100, all(any(good(l, 1, 30), good(l, 2, 40)), all_of(good(l, 3, 10), good(l, 4, 50), good(l, 5, 60))))
+    })?
+    assert how == "stopped"
+    assert log == ["10 3 done", "15 1 cancelled", "15 2 cancelled", "15 4 cancelled", "15 5 cancelled"]
+}
+
+// ---- random trees ----
+
+/// How a wait should end: when, and with a result, a failure (its probe) or a timeout (`LATE`).
+@derive(Copy, Eq, Show) struct End { at: i64, ok: bool, v: u64 }
+const LATE: u64 = 999_999
+
+fn grow_probe(log: Shared<Mutex<Vec<str>>>, mut n: u64, mut rng: std.rand.Rng) -> (Probe, End) {
+    n += 1
+    let ms = (rng.next() % 12).to_i64()
+    if rng.next() % 5 == 0 { (bad(log, n, ms), End { at: ms, ok: false, v: n }) } else { (good(log, n, ms), End { at: ms, ok: true, v: n }) }
+}
+
+/// Builds a random `Mix` and works out, without the library, how it must end.
+fn grow<W: std.Storable + ?Discard>(log: Shared<Mutex<Vec<str>>>, mut n: u64, mut rng: std.rand.Rng, child: (Shared<Mutex<Vec<str>>>, mut u64, mut std.rand.Rng) -> (W, End)) -> (Mix<W>, End) {
+    match rng.next() % 6 {
+        0 => { let (w, e) = child(log, mut n, mut rng); (just(move w), e) }
+        1 => {
+            let ms = (rng.next() % 12).to_i64()
+            let (w, e) = child(log, mut n, mut rng)
+            (soon(ms, move w), if e.at <= ms { e } else { End { at: ms, ok: false, v: LATE } })
+        }
+        2 => {
+            let (a, x) = child(log, mut n, mut rng)
+            let (b, y) = child(log, mut n, mut rng)
+            (any(move a, move b), first_end([x, y]))
+        }
+        3 => {
+            let (a, x) = child(log, mut n, mut rng)
+            let (b, y) = child(log, mut n, mut rng)
+            (all(move a, move b), first_failure([x, y]) ?? End { at: std.num.max(x.at, y.at), ok: true, v: mix(x.v, y.v) })
+        }
+        kind => {
+            let list = Vec.new_linear<W>()
+            let ends: Vec<End> = []
+            for _ in 0..1 + rng.next() % 4 {
+                let (w, e) = child(log, mut n, mut rng)
+                list.push_linear(move w)
+                ends.push(e)
+            }
+            if kind == 4 { return (.AnyOf(cardio.any_of(move list)), first_end(ends)) }
+            let out = End { at: 0, ok: true, v: 0 }
+            for e in ends { out = End { at: std.num.max(out.at, e.at), ok: true, v: mix(out.v, e.v) } }
+            (.AllOf(cardio.all_of<W, u64>(move list)), first_failure(ends) ?? out)
+        }
+    }
+}
+fn first_end(ends: [End]) -> End {
+    let best: u64 = 0
+    for i in 0..ends.len() { if ends[i].at < ends[best].at { best = i } }
+    let e = ends[best]
+    if e.ok { End { at: e.at, ok: true, v: mix(best, e.v) } } else { e }
+}
+fn first_failure(ends: [End]) -> Option<End> {
+    let found: Option<End> = .None
+    for e in ends { if !e.ok && (if found is .Some(f) { e.at < f.at } else { true }) { found = .Some(e) } }
+    found
+}
+
+test "random trees end as they should, and every wait in them ends exactly once" (seed: u64) {
+    let stops: u64 = 0
+    let lates: u64 = 0
+    for round in 0..200 {
+        let rng = std.rand.seeded(seed * 1000 + round)
+        let n: u64 = 0
+        let end = End { at: 0, ok: true, v: 0 }
+        let stop = if rng.next() % 3 == 0 { (rng.next() % 12).to_i64() } else { LONG }
+        let (how, log) = play(stop, { l =>
+            let (t, e) = grow(l, mut n, mut rng, { l, mut n, mut rng => grow(l, mut n, mut rng, { l, mut n, mut rng => grow(l, mut n, mut rng, grow_probe) }) })
+            end = e
+            move t
+        })?
+        if end.at > stop { assert how == "stopped"; stops += 1 }
+        if end.at < stop {
+            assert how == (if end.ok { "got ${end.v}" } else if end.v == LATE { "late" } else { "broke ${end.v}" })
+            if end.v == LATE { lates += 1 }
+        }
+        let seen = Vec.filled<u64>(n + 1, 0)
+        for line in log {
+            let words = line.split(" ")
+            seen[std.num.parse_u64(words[1])?] += 1
+            assert std.num.parse_i64(words[0])? <= std.num.min(end.at, stop)
+        }
+        for i in 1..=n { assert seen[i] == 1 }
+    }
+    // Both were really tried.
+    assert stops > 5 && lates > 5
+}
