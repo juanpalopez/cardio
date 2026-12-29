@@ -1,0 +1,152 @@
+// Written by cardio_await. Edit the .ablood file instead.
+namespace awaiting
+// From line 6.
+pub linear enum Serve {
+    B0 { port: u16 }
+    B4 { l: cardio.Listener }
+    W5 { kept_: ServeW5 }
+    B8 { l: cardio.Listener }
+    W10 { kept_: ServeW10 }
+}
+pub linear struct ServeW5 { l: cardio.Listener, call_: cardio.Accept }
+pub linear struct ServeW10 { l: cardio.Listener, call_: cardio.Sleep }
+/// Takes connections and starts a task for each.
+fn serve(port: u16) -> Serve { .B0 { port } }
+
+fn serve_step(move state_: Serve, mut cx: cardio.Cx<Job, bool>) -> cardio.Step<Serve, bool> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { port } => {
+                let got_1: cardio.Listener = cardio.listen(std.sys.SocketAddr.localhost(port), mut cx) ?? {
+                    let out_: bool = false
+                    return .Done(move out_)
+                }
+                let l: cardio.Listener = move got_1
+                st_ = .B4 { l: move l }
+            }
+            .B4 { l } => {
+                let call_ = cardio.accept(l)
+                st_ = .W5 { kept_: ServeW5 { l: move l, call_: move call_ } }
+            }
+            .W5 { kept_ } => {
+                let ServeW5 { l, call_ } = move kept_
+                match cardio.settle(try cardio.accept_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: ServeW5 { l: move l, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        match move got_2 {
+                            .Ok(c) => {
+                                { let _ = cx.spawn_detached(.Echo { w: echo(move c) }) }
+                                st_ = .B8 { l: move l }
+                            }
+                            .Err(_) => {
+                                let call_ = cardio.sleep(std.time.millis(100))
+                                st_ = .W10 { kept_: ServeW10 { l: move l, call_: move call_ } }
+                            }
+                        }
+                    }
+                }
+            }
+            .B8 { l } => {
+                st_ = .B4 { l: move l }
+            }
+            .W10 { kept_ } => {
+                let ServeW10 { l, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W10 { kept_: ServeW10 { l: move l, call_: move call_ } }) }
+                    .Done(_) => {
+                        st_ = .B8 { l: move l }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn serve_cancel(move state_: Serve, mut cx: cardio.Cx<Job, bool>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { .. } => {}
+        .B4 { l } => { l.close(mut cx) }
+        .W5 { kept_ } => { let ServeW5 { l, call_ } = move kept_; cardio.accept_cancel(move call_, mut cx); l.close(mut cx) }
+        .B8 { l } => { l.close(mut cx) }
+        .W10 { kept_ } => { let ServeW10 { l, call_ } = move kept_; cardio.sleep_cancel(move call_, mut cx); l.close(mut cx) }
+    }
+}
+
+// From line 19.
+pub linear enum Echo {
+    B0 { c: cardio.Conn }
+    B1 { kept_: EchoB1 }
+    W2 { kept_: EchoW2 }
+    W10 { kept_: EchoW10 }
+}
+pub linear struct EchoB1 { buf: std.bytes.Bytes, c: cardio.Conn }
+pub linear struct EchoW2 { c: cardio.Conn, call_: cardio.Timeout<cardio.Read> }
+pub linear struct EchoW10 { c: cardio.Conn, call_: cardio.Write }
+/// Sends back whatever it gets, until the client stops or is silent for a minute.
+fn echo(move c: cardio.Conn) -> Echo { .B0 { c: move c } }
+
+fn echo_step(move state_: Echo, mut cx: cardio.Cx<Job, bool>) -> cardio.Step<Echo, bool> needs { std.sys.Net, std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { c } => {
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                st_ = .B1 { kept_: EchoB1 { buf: move buf, c: move c } }
+            }
+            .B1 { kept_ } => {
+                let EchoB1 { buf, c } = move kept_
+                let call_ = cardio.timeout(std.time.seconds(60), cardio.read(c, move buf, 4096))
+                st_ = .W2 { kept_: EchoW2 { c: move c, call_: move call_ } }
+            }
+            .W2 { kept_ } => {
+                let EchoW2 { c, call_ } = move kept_
+                let tried_: Option<cardio.Step<cardio.Timeout<cardio.Read>, cardio.Got>> = try cardio.timeout_step(move call_, mut cx, cardio.read_step<Job, bool>, cardio.read_cancel<Job, bool>)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: EchoW2 { c: move c, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let got_2: cardio.Got = move got_1 ?? {
+                            let out_: bool = true
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        }
+                        let got = move got_2
+                        if got.n == 0 {
+                            let out_: bool = true
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        } else {
+                            let call_ = cardio.write(c, move got.buf)
+                            st_ = .W10 { kept_: EchoW10 { c: move c, call_: move call_ } }
+                        }
+                    }
+                }
+            }
+            .W10 { kept_ } => {
+                let EchoW10 { c, call_ } = move kept_
+                match cardio.settle(try cardio.write_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W10 { kept_: EchoW10 { c: move c, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let got_4: std.bytes.Bytes = cardio.ok(move got_3) ?? {
+                            let out_: bool = true
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        }
+                        let buf: std.bytes.Bytes = move got_4
+                        st_ = .B1 { kept_: EchoB1 { buf: move buf, c: move c } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn echo_cancel(move state_: Echo, mut cx: cardio.Cx<Job, bool>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { c } => { c.close(mut cx) }
+        .B1 { kept_ } => { let EchoB1 { c, .. } = move kept_; c.close(mut cx) }
+        .W2 { kept_ } => { let EchoW2 { c, call_ } = move kept_; cardio.timeout_cancel(move call_, mut cx, cardio.read_cancel<Job, bool>); c.close(mut cx) }
+        .W10 { kept_ } => { let EchoW10 { c, call_ } = move kept_; cardio.write_cancel(move call_, mut cx); c.close(mut cx) }
+    }
+}
+

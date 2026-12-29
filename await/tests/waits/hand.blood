@@ -1,0 +1,26 @@
+/// Waits written by hand, as a library would have them.
+namespace waits
+
+/// Waits `n` turns.
+pub linear struct Turns { left: u64, n: u64 }
+fn turns(n: u64) -> Turns { Turns { left: n, n } }
+fn turns_step<S: ?Discard, R>(move t: Turns, mut cx: cardio.Cx<S, R>) -> cardio.Step<Turns, u64> {
+    let Turns { left, n } = move t
+    if left == 0 { return .Done(n) }
+    cx.wake(cx.me())
+    .Wait(Turns { left: left - 1, n })
+}
+fn turns_cancel<S: ?Discard, R>(move t: Turns, mut cx: cardio.Cx<S, R>) { let Turns { .. } = move t }
+
+/// Gives `v` back a turn later.
+pub linear struct Hold<T> { v: T, seen: bool }
+fn hold<T>(move v: T) -> Hold<T> { Hold { v: move v, seen: false } }
+fn hold_step<T, S: ?Discard, R>(
+    move h: Hold<T>, mut cx: cardio.Cx<S, R>,
+) -> cardio.Step<Hold<T>, T> {
+    let Hold { v, seen } = move h
+    if seen { return .Done(move v) }
+    cx.wake(cx.me())
+    .Wait(Hold { v: move v, seen: true })
+}
+fn hold_cancel<T, S: ?Discard, R>(move h: Hold<T>, mut cx: cardio.Cx<S, R>) { let Hold { .. } = move h }

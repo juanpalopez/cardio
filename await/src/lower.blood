@@ -1,0 +1,618 @@
+/// Cuts a body into states at each wait and works out which values each state must keep.
+namespace cardio_await
+
+pub enum Line {
+    Text { text: str },
+    Raw { lines: Vec<str> },
+    Defer { text: str },
+    /// Runs a `defer` of a block that ends here.
+    Release { text: str },
+}
+pub struct Way { pat: str, names: Vec<str>, to: u64 }
+pub enum Next {
+    Open,
+    Goto { to: u64 },
+    If { cond: str, names: Vec<str>, yes: u64, no: u64 },
+    /// `let name = on ?? ..`
+    Or { name: str, on: str, some: u64, none: u64 },
+    Match { on: str, ways: Vec<Way> },
+    Wait { wait: Wait, to: u64 },
+    Return { value: str },
+    /// The last line already left, by `fail`.
+    Stop,
+}
+/// `cut`: always its own state, even with one way in. `inline`: written where its one way in is.
+pub struct State { lines: Vec<Line>, next: Next, live: Vec<str>, armed: Vec<str>, reached: bool, ways_in: u64, cut: bool, inline: bool, known: Vec<str>, met: bool, line: u64 }
+/// `cx`: the type of the event loop. `helpers`: waits inside other waits that need functions of their own.
+pub struct Plan { name: str, cx: str, states: Vec<State>, locals: Vec<Param>, count: u64, sigs: Vec<Sig>, helpers: Vec<str> }
+/// Where a `break` or `continue` goes, and how many `defer`s were open when its loop began.
+@derive(Copy)
+pub struct Exits { after: u64, again: u64, open: u64 }
+pub enum Sink { Drop, Keep { name: str, ty: str }, Return }
+
+fn fresh(mut p: Plan) -> u64 {
+    p.states.push(State { lines: [], next: .Open, live: [], armed: [], reached: false, ways_in: 0, cut: false, inline: false, known: [], met: false, line: 0 })
+    p.states.len() - 1
+}
+fn close(mut p: Plan, i: u64, move n: Next) {
+    if !(p.states[i].next is .Open) { return }
+    if n is .Wait { wait, .. } { p.states[i].line = wait.line }
+    p.states[i].next = move n
+}
+fn say(mut p: Plan, i: u64, move text: str) { p.states[i].lines.push(Line.Text { text: move text }) }
+fn local(mut p: Plan, move v: Param) fails { Bad } {
+    for i in 0..p.locals.len() {
+        if p.locals[i].name != v.name { continue }
+        if p.locals[i].ty.is_empty() {
+            if v.ty.is_empty() && p.locals[i].guess != v.guess { v.guess = "?" }
+            p.locals[i] = move v
+            return
+        }
+        if !v.ty.is_empty() && v.ty != p.locals[i].ty { fail Bad { line: v.line, why: "`${v.name}` already names a `${p.locals[i].ty}` in this function: use another name" } }
+        return
+    }
+    p.locals.push(move v)
+}
+fn hidden(mut p: Plan, word: str) -> str { p.count += 1; "${word}_${p.count}" }
+
+/// Whether a last statement is a value: not a `let`, a `fail`, a jump or an assignment.
+fn is_value(t: str) -> bool {
+    if t.starts_with("let ") || starts_word(t, "fail") || t == "break" || t == "continue" || t == "return" || starts_word(t, "return") { return false }
+    for op in [" = ", " += ", " -= ", " *= "] {
+        let at = t.find(op) ?? 0
+        if at > 0 && !t[0..at].clone().contains(" ") { return false }
+    }
+    true
+}
+
+/// Runs the `defer`s opened since `keep`, newest first, then continues in a state of its own.
+fn release(mut p: Plan, b: u64, open: Vec<str>, keep: u64) -> u64 {
+    if open.len() <= keep { return b }
+    let k = open.len()
+    while k > keep { k -= 1; p.states[b].lines.push(Line.Release { text: open[k].clone() }) }
+    let n = fresh(mut p)
+    p.states[n].cut = true
+    close(mut p, b, Next.Goto { to: n })
+    n
+}
+
+/// Waits in `text`'s leading `await call(..)`, and answers the rest with the result's name in its place.
+fn lift(mut p: Plan, mut b: u64, text: str, ty: str, whole: bool, line: u64) -> str fails { Bad } {
+    if !text.starts_with("await ") { return text.clone() }
+    let is = find_top(text, " is ", 0) ?? text.len()
+    let name = hidden(mut p, "got")
+    let w = call_of(text[6..is].clone(), name, ty, line)?
+    if whole && !w.tries { w.whole = true }
+    local(mut p, Param { name: name.clone(), ty: ty.clone(), guess: given(p, w), line })?
+    let n = fresh(mut p)
+    close(mut p, b, Next.Wait { wait: move w, to: n })
+    b = n
+    "move $name${tail(text, is)}"
+}
+
+/// `x is .Some(v)`: the condition as Blood spells it and the names it binds.
+fn condition(mut p: Plan, cond: str, line: u64) -> (str, Vec<str>) fails { Bad } {
+    if has(cond, "await") { fail Bad { line, why: "a condition can start with `await call(..)`, but not contain it further in" } }
+    let out = ""
+    let names: Vec<str> = []
+    let from: u64 = 0
+    while find_top(cond, " is ", from) is .Some(at) {
+        let end = std.num.min(find_top(cond, " && ", at) ?? cond.len(), find_top(cond, " || ", at) ?? cond.len())
+        let pat = pattern(cond[at + 4..end].clone(), line, borrows(cond[from..at].clone()))
+        out.push("${cond[from..at].clone()} is ${pat.text}")
+        let whole = type_of(p, cond[from..at].clone().trim())
+        for v in pat.names { names.push(v.name.clone()); local(mut p, v.told(opened(pat.text, v.name, whole)))? }
+        from = end
+    }
+    out.push(tail(cond, from))
+    (move out, move names)
+}
+
+/// Whether looking into `t` borrows from a named value, rather than taking a fresh or moved one.
+fn borrows(t: str) -> bool {
+    if t.contains("move ") { return false }
+    for i in 1..t.len() { if t.byte(i) == '(' && is_word(t.byte(i - 1)) { return false } }
+    true
+}
+
+struct Scope { open: Vec<str>, exits: Vec<Exits> }
+
+/// A nested block: its own `defer`s run where it ends.
+fn nested(f: AsyncFn, mut p: Plan, nodes: Vec<Node>, at: u64, sc: Scope, sink: Sink) -> u64 fails { Bad } {
+    let inner = Scope { open: sc.open.clone(), exits: sc.exits.clone() }
+    let end = lower(f, mut p, nodes, at, mut inner, sink)?
+    release(mut p, end, inner.open, sc.open.len())
+}
+
+/// Adds `nodes` from state `at` on, and answers the state the code after them continues in.
+fn lower(f: AsyncFn, mut p: Plan, nodes: Vec<Node>, at: u64, mut sc: Scope, sink: Sink) -> u64 fails { Bad } {
+    let b = at
+    let drop = Sink.Drop
+    for k in 0..nodes.len() {
+        let last = k + 1 == nodes.len()
+        let to = if last { sink } else { drop }
+        match nodes[k] {
+            .Raw { lines } => {
+                match to {
+                    .Drop => p.states[b].lines.push(Line.Raw { lines: lines.clone() })
+                    .Keep { name, ty } => {
+                        let l = lines.clone()
+                        l[0] = "let $name${if ty.is_empty() { "" } else { ": $ty" }} = ${lines[0]}"
+                        p.states[b].lines.push(Line.Raw { lines: move l })
+                    }
+                    .Return => { close(mut p, b, Next.Return { value: std.text.join(lines, "\n                ") }); return b }
+                }
+            }
+            .Stmt { text, line } => { b = stmt(f, mut p, text, line, b, mut sc, to)? }
+            .Bind { name, ty, value, line } => {
+                local(mut p, Param { name: name.clone(), ty: ty.clone(), line })?
+                b = lower(f, mut p, value, b, mut sc, Sink.Keep { name: name.clone(), ty: ty.clone() })?
+            }
+            .Branch { cond, yes, no, line } => {
+                let y = fresh(mut p)
+                let n = fresh(mut p)
+                let after = fresh(mut p)
+                test_on(f, mut p, b, cond, line, sc, y, n)?
+                let ye = nested(f, mut p, yes, y, sc, to)?
+                close(mut p, ye, Next.Goto { to: after })
+                let ne = nested(f, mut p, no, n, sc, to)?
+                close(mut p, ne, Next.Goto { to: after })
+                b = after
+            }
+            .Match { on, arms, line } => {
+                let result = false
+                for a in arms { if a.pat.starts_with(".Ok(") || a.pat.starts_with(".Err(") { result = true } }
+                let what = if is_call(on) { lift(mut p, mut b, on, "", result, line)? } else { flat(f, mut p, mut b, on, line, sc, .Whole, "")? }
+                let after = fresh(mut p)
+                let waits = false
+                for a in arms { if has(a.pat, "await") { waits = true } }
+                if waits { guarded(f, mut p, b, what, arms, line, sc, to, after)?; b = after; continue }
+                let ways: Vec<Way> = []
+                let whole = type_of(p, what)
+                for a in arms {
+                    let pat = pattern(a.pat, a.line, borrows(what))
+                    let names: Vec<str> = []
+                    for v in pat.names { names.push(v.name.clone()); local(mut p, v.told(opened(pat.text, v.name, whole)))? }
+                    let s = fresh(mut p)
+                    let end = nested(f, mut p, a.body, s, sc, to)?
+                    close(mut p, end, Next.Goto { to: after })
+                    ways.push(Way { pat: pat.text.clone(), names: move names, to: s })
+                }
+                close(mut p, b, Next.Match { on: move what, ways: move ways })
+                b = after
+            }
+            .Loop { cond, body, line } => {
+                let head = fresh(mut p)
+                let inner = fresh(mut p)
+                let after = fresh(mut p)
+                close(mut p, b, Next.Goto { to: head })
+                if cond == "true" { close(mut p, head, Next.Goto { to: inner }) } else {
+                    test_on(f, mut p, head, cond, line, sc, inner, after)?
+                }
+                around(f, mut p, body, inner, head, after, sc)?
+                b = after
+            }
+            .Else { left, value, fills, body, line } => {
+                let some = fresh(mut p)
+                let none = fresh(mut p)
+                if fills {
+                    let c = left.find(": ") ?? left.len()
+                    let name = left[0..c].clone()
+                    let ty = if c < left.len() { tail(left, c + 2) } else { "" }
+                    let on = maybe(f, mut p, mut b, value, line, sc)?
+                    local(mut p, Param { name: name.clone(), ty: ty.clone(), guess: type_of(p, "$on ?? "), line })?
+                    close(mut p, b, Next.Or { name: name.clone(), on: move on, some, none })
+                    let end = nested(f, mut p, body, none, sc, Sink.Keep { name: move name, ty: move ty })?
+                    b = fresh(mut p)
+                    close(mut p, some, Next.Goto { to: b })
+                    close(mut p, end, Next.Goto { to: b })
+                } else {
+                    test_on(f, mut p, b, "$value is $left", line, sc, some, none)?
+                    let _ = nested(f, mut p, body, none, sc, Sink.Drop)?
+                    b = some
+                }
+            }
+            .Each { name, ty, source, body, line } => { b = each(f, mut p, name, ty, source, body, line, b, sc)? }
+        }
+    }
+    b
+}
+fn around(f: AsyncFn, mut p: Plan, body: Vec<Node>, inner: u64, head: u64, after: u64, sc: Scope) fails { Bad } {
+    let s = Scope { open: sc.open.clone(), exits: sc.exits.clone() }
+    s.exits.push(Exits { after, again: head, open: sc.open.len() })
+    let end = nested(f, mut p, body, inner, s, Sink.Drop)?
+    close(mut p, end, Next.Goto { to: head })
+}
+
+/// `for` as a loop whose position is kept in the task.
+fn each(f: AsyncFn, mut p: Plan, name: str, wrote: str, given: str, body: Vec<Node>, line: u64, from: u64, sc: Scope) -> u64 fails { Bad } {
+    let b = from
+    let edits = given.starts_with("mut ")
+    let source = if edits { tail(given, 4) } else { given.clone() }
+    let ranged = find_top(source, "..", 0) is .Some(_)
+    if !ranged && !is_call(source) { source = flat(f, mut p, mut b, source, line, sc, .Whole, "")? }
+    let ty = wrote.clone()
+    let whole = type_of(p, source)
+    if ty.is_empty() && whole.starts_with("Vec<") { ty = whole[4..whole.len() - 1].clone() }
+    let head = fresh(mut p)
+    let inner = fresh(mut p)
+    let after = fresh(mut p)
+    let again = Scope { open: sc.open.clone(), exits: sc.exits.clone() }
+    if edits && (ty.is_empty() || source.contains("(")) { fail Bad { line, why: "write the element's type: `for $name: Type in mut list`" } }
+    if name.starts_with("(") || name.contains("{") { for v in pattern(name, line, false).names { local(mut p, v.clone())? } }
+    else { local(mut p, Param { name: name.clone(), ty: ty.clone(), line })? }
+    let at = hidden(mut p, "at")
+    if find_top(source, "..", 0) is .Some(dots) {
+        let whole = source.byte(dots + 2) == '='
+        let num = if ty.is_empty() { "u64" } else { ty.clone() }
+        let end = hidden(mut p, "end")
+        let low = flat(f, mut p, mut b, source[0..dots].clone(), line, sc, .Whole, num)?
+        say(mut p, b, "let $at: $num = $low")
+        let high = flat(f, mut p, mut b, tail(source, dots + (if whole { 3u64 } else { 2u64 })), line, sc, .Whole, num)?
+        say(mut p, b, "let $end: $num = $high")
+        for n in [at.clone(), end.clone(), name.clone()] { p.locals = p.locals.filter({ l => l.name != n }); local(mut p, Param { name: n.clone(), ty: num.clone(), line })? }
+        close(mut p, head, Next.If { cond: "$at ${if whole { "<=" } else { "<" }} $end", names: [], yes: inner, no: after })
+        say(mut p, inner, "let $name: $num = $at")
+        say(mut p, inner, "$at += 1")
+    } else {
+        local(mut p, Param { name: at.clone(), ty: "u64", line })?
+        let list = source.clone()
+        let owned = source.starts_with("move ")
+        if owned || source.contains("(") {
+            if ty.is_empty() { fail Bad { line, why: "write the element's type: `for $name: Type in ..`" } }
+            list = hidden(mut p, "list")
+            local(mut p, Param { name: list.clone(), ty: "Vec<$ty>", line })?
+            if source.starts_with("await ") {
+                let w = call_of(tail(source, 6), list, "Vec<$ty>", line)?
+                let n = fresh(mut p)
+                close(mut p, b, Next.Wait { wait: move w, to: n })
+                b = n
+            } else { say(mut p, b, "let $list: Vec<$ty> = $source") }
+        }
+        if owned {
+            say(mut p, b, "$list.reverse()")
+            let pick = Way { pat: ".Ok($name)", names: pattern(name, line, false).names.map({ v => v.name.clone() }), to: inner }
+            close(mut p, head, Next.Match { on: "try $list.pop()", ways: [move pick, Way { pat: ".Err(_)", names: [], to: after }] })
+        } else {
+            say(mut p, b, "let $at: u64 = 0")
+            close(mut p, head, Next.If { cond: "$at < $list.len()", names: [], yes: inner, no: after })
+            say(mut p, inner, "let $name${if ty.is_empty() { "" } else { ": $ty" }} = $list[$at]${if is_copy(ty) { "" } else { ".clone()" }}")
+            say(mut p, inner, "$at += 1")
+            if edits {
+                // Each turn edits its own copy, written back wherever the turn ends.
+                p.states[inner].lines.push(Line.Defer { text: "$list[$at - 1] = move $name" })
+                again.open.push("$list[$at - 1] = move $name")
+            }
+        }
+    }
+    close(mut p, b, Next.Goto { to: head })
+    let s = Scope { open: again.open.clone(), exits: sc.exits.clone() }
+    s.exits.push(Exits { after, again: head, open: sc.open.len() })
+    let end = lower(f, mut p, body, inner, mut s, Sink.Drop)?
+    let end = release(mut p, end, s.open, sc.open.len())
+    close(mut p, end, Next.Goto { to: head })
+    after
+}
+
+fn stmt(f: AsyncFn, mut p: Plan, text: str, line: u64, at: u64, mut sc: Scope, to: Sink) -> u64 fails { Bad } {
+    let b = at
+    if text.starts_with("defer ") {
+        if busy(text) { fail Bad { line, why: "a `defer` can't wait" } }
+        p.states[b].lines.push(Line.Defer { text: tail(text, 6) })
+        sc.open.push(tail(text, 6))
+        return b
+    }
+    if text == "break" || text == "continue" {
+        if sc.exits.is_empty() { fail Bad { line, why: "`$text` outside a loop" } }
+        let e = sc.exits[sc.exits.len() - 1]
+        b = release(mut p, b, sc.open, e.open)
+        close(mut p, b, Next.Goto { to: if text == "break" { e.after } else { e.again } })
+        return fresh(mut p)
+    }
+    if starts_word(text, "fail") {
+        let what = flat(f, mut p, mut b, tail(text, 5), line, sc, .Whole, "")?
+        say(mut p, b, "fail $what")
+        close(mut p, b, Next.Stop)
+        return fresh(mut p)
+    }
+    let value = text.clone()
+    let returns = to is .Return && is_value(text)
+    if text == "return" || starts_word(text, "return") { value = tail(text, 6).trim(); returns = true }
+    if returns {
+        if f.ret == "()" && value.is_empty() { value = "()" }
+        if is_call(value) {
+            let ret = f.ret.clone()
+            let got = lift(mut p, mut b, value, "", ret.starts_with("Result<"), line)?
+            value = move got
+        }
+        value = flat(f, mut p, mut b, value, line, sc, .Whole, f.ret)?
+        close(mut p, b, Next.Return { value: move value })
+        return if to is .Return { b } else { fresh(mut p) }
+    }
+    if to is .Keep { name, ty } {
+        if is_value(text) {
+            if is_call(text) {
+                let w = call_of(tail(text, 6), name, ty, line)?
+                let n = fresh(mut p)
+                close(mut p, b, Next.Wait { wait: move w, to: n })
+                return n
+            }
+            let v = flat(f, mut p, mut b, text, line, sc, .Whole, ty)?
+            say(mut p, b, "let $name${if ty.is_empty() { "" } else { ": $ty" }} = $v")
+            return b
+        }
+    }
+    let e = find_top(text, " = ", 0) ?? 0
+    let bound = text.starts_with("let ") && e > 0
+    let opens = bound && (text.byte(4) == '(' || text.byte(4) == '.' || text[4..e].clone().contains("{"))
+    if !opens && is_call(if bound { tail(text, e + 3) } else { text.clone() }) {
+        let w = wait_of(text, line)? ?? fail Bad { line, why: "write `await call(..)`" }
+        if !w.name.is_empty() {
+            local(mut p, Param { name: w.name.clone(), ty: w.ty.clone(), guess: given(p, w), line })?
+        }
+        let n = fresh(mut p)
+        close(mut p, b, Next.Wait { wait: move w, to: n })
+        return n
+    }
+    let code = text.clone()
+    if busy(code) {
+        let from: u64 = 0
+        let ty = ""
+        if bound {
+            from = e + 3
+            let left = code[4..e].clone()
+            if !opens && (try left.find(": ")) is .Ok(c) { ty = tail(left, c + 2) }
+        } else {
+            for op in [" = ", " += ", " -= ", " *= ", " /= "] { if find_top(code, op, 0) is .Some(o) { from = o + op.len() } }
+            if from > 0 && !quiet(code[0..from].clone(), tail(code, from)) { fail Bad { line, why: "the left side runs before the `await`: save the new value first" } }
+        }
+        let v = flat(f, mut p, mut b, tail(code, from), line, sc, .Whole, ty)?
+        if from == 0 && !v.contains("(") { return b }
+        code = "${code[0..from].clone()}$v"
+    }
+    if code.starts_with("let ") {
+        let e = find_top(code, " = ", 0) ?? code.len()
+        let left = code[4..e].clone()
+        if left.starts_with("(") || left.starts_with(".") || left.contains("{") {
+            let whole = type_of(p, tail(code, e + 3))
+            for v in pattern(left, line, false).names { local(mut p, v.told(opened(left, v.name, whole)))? }
+        } else {
+            let c = left.find(": ") ?? left.len()
+            local(mut p, Param { name: left[0..c].clone(), ty: if c < left.len() { tail(left, c + 2) } else { "" }, guess: type_of(p, tail(code, e + 3)), line })?
+        }
+    }
+    say(mut p, b, code.clone())
+    b
+}
+
+fn follow(n: Next) -> Vec<u64> {
+    match n {
+        .Goto { to } => [to]
+        .If { yes, no, .. } => [yes, no]
+        .Or { some, none, .. } => [some, none]
+        .Match { ways, .. } => ways.map({ w => w.to })
+        .Wait { to, .. } => [to]
+        .Return { .. } | .Stop | .Open => []
+    }
+}
+/// Marks reachable states and the `defer`s already active when each one starts.
+fn arm(mut p: Plan, i: u64, armed: Vec<str>) {
+    p.states[i].ways_in += 1
+    if p.states[i].reached { return }
+    p.states[i].reached = true
+    p.states[i].armed = armed.clone()
+    let after = armed_after(p.states[i])
+    for n in follow(p.states[i].next) { arm(mut p, n, after) }
+}
+pub fn armed_after(s: State) -> Vec<str> {
+    let out = s.armed.clone()
+    for l in s.lines {
+        match l {
+            .Defer { text } => out.push(text.clone())
+            .Release { .. } => { let _ = out.pop() ?? "" }
+            _ => {}
+        }
+    }
+    move out
+}
+
+/// Which names exist on every way into a state, so a name an inner block reuses isn't kept by mistake.
+fn meet(mut p: Plan, to: u64, have: Vec<str>, extra: Vec<str>) -> bool {
+    let all = have.clone()
+    add_all(mut all, extra)
+    let now = if p.states[to].met { common(p.states[to].known, all) } else { move all }
+    if p.states[to].met && now.len() == p.states[to].known.len() { return false }
+    p.states[to].met = true
+    p.states[to].known = move now
+    true
+}
+fn known(mut p: Plan, params: Vec<str>) {
+    let _ = meet(mut p, 0, params, [])
+    let changed = true
+    while changed {
+        changed = false
+        for i in 0..p.states.len() {
+            if !p.states[i].met { continue }
+            let have = p.states[i].known.clone()
+            for l in p.states[i].lines {
+                let t = match l { .Text { text } => text.clone(), .Raw { lines } => lines[0].clone(), _ => "" }
+                if !t.starts_with("let ") { continue }
+                let e = find_top(t, " = ", 0) ?? t.len()
+                if t.byte(4) == '(' || t.byte(4) == '.' || t[4..e].clone().contains("{") { for v in pattern(t[4..e].clone(), 0, false).names { add(mut have, v.name.clone()) } }
+                add(mut have, let_name(t))
+            }
+            let next = p.states[i].next.clone()
+            match next {
+                .Goto { to } => { if meet(mut p, to, have, []) { changed = true } }
+                .Wait { wait, to } => { if meet(mut p, to, have, [wait.name.clone()]) { changed = true } }
+                .If { names, yes, no, .. } => {
+                    if meet(mut p, yes, have, names) { changed = true }
+                    if meet(mut p, no, have, []) { changed = true }
+                }
+                .Or { name, some, none, .. } => {
+                    if meet(mut p, some, have, [name.clone()]) { changed = true }
+                    if meet(mut p, none, have, []) { changed = true }
+                }
+                .Match { ways, .. } => { for w in ways { if meet(mut p, w.to, have, w.names) { changed = true } } }
+                .Return { .. } | .Stop | .Open => {}
+            }
+        }
+    }
+}
+
+/// Which values each state needs, worked backwards until nothing changes.
+fn liveness(mut p: Plan, names: Vec<str>) {
+    let changed = true
+    while changed {
+        changed = false
+        for r in 0..p.states.len() {
+            let i = p.states.len() - 1 - r
+            if !p.states[i].reached { continue }
+            let live: Vec<str> = []
+            match p.states[i].next {
+                .Wait { wait, to } => { live = without(p.states[to].live, wait.name); add_all(mut live, words(wait.args)) }
+                .If { cond, names: bound, yes, no } => {
+                    add_all(mut live, p.states[yes].live)
+                    add_all(mut live, words(cond))
+                    for n in bound { live = without(live, n) }
+                    add_all(mut live, p.states[no].live)
+                }
+                .Or { name, on, some, none } => {
+                    live = without(p.states[some].live, name)
+                    add_all(mut live, p.states[none].live)
+                    add_all(mut live, words(on))
+                }
+                .Match { on, ways } => {
+                    for w in ways {
+                        let l = p.states[w.to].live.clone()
+                        add_all(mut l, words(w.pat))
+                        for n in w.names { l = without(l, n) }
+                        add_all(mut live, l)
+                    }
+                    add_all(mut live, words(on))
+                }
+                .Return { value } => add_all(mut live, words(value))
+                .Goto { to } => add_all(mut live, p.states[to].live)
+                .Stop | .Open => {}
+            }
+            let k = p.states[i].lines.len()
+            while k > 0 {
+                k -= 1
+                match p.states[i].lines[k] {
+                    .Defer { text } | .Release { text } => add_all(mut live, uses(text))
+                    .Raw { lines } => {
+                        if lines[0].starts_with("let ") { live = without(live, let_name(lines[0])) }
+                        for l in lines { add_all(mut live, words(l)) }
+                    }
+                    .Text { text } => {
+                        if text.starts_with("let ") {
+                            let e = find_top(text, " = ", 0) ?? text.len()
+                            if text.byte(4) == '(' || text.byte(4) == '.' { for v in pattern(text[4..e].clone(), 0, false).names { live = without(live, v.name) } }
+                            live = without(live, let_name(text))
+                            add_all(mut live, words(tail(text, e)))
+                        } else { add_all(mut live, words(text)) }
+                    }
+                }
+            }
+            for d in p.states[i].armed { add_all(mut live, uses(d)) }
+            let now = common(common(live, names), p.states[i].known)
+            if now != p.states[i].live { p.states[i].live = move now; changed = true }
+        }
+    }
+}
+/// What a `defer` reads; the name its own `for` binds doesn't count.
+fn uses(t: str) -> Vec<str> {
+    if !t.starts_with("for ") { return words(t) }
+    let k = t.find(" in ") ?? return words(t)
+    without(words(t), t[4..k].clone())
+}
+fn let_name(t: str) -> str {
+    let e = 4u64
+    while e < t.len() && is_word(t.byte(e)) { e += 1 }
+    t[4..e].clone()
+}
+
+/// Every value a state stores needs a type, and has to own its data.
+fn check_kept(p: Plan, names: Vec<str>) fails { Bad } {
+    for n in names {
+        for l in p.locals {
+            if l.name != n { continue }
+            if l.ty.is_empty() && n.starts_with("got_") { fail Bad { line: l.line, why: "a result in this expression is still needed after a later wait: give it its own line, `let name: Type = await ..`" } }
+            if l.ty.is_empty() { fail Bad { line: l.line, why: "`$n` is still used after a later wait or loop turn, so write its type: `$n: Type`" } }
+            if l.lent && !is_copy(l.ty) { fail Bad { line: l.line, why: "`$n` is borrowed here but used after a wait: match on `move ..` so the task owns it" } }
+        }
+    }
+}
+
+/// Turns `name = value` into a new `let` where that is the same, so that the old value isn't kept until
+/// then: `buf` was given away in `buf = (await read(c, move buf))?.buf`. Nothing after a line in a state sees
+/// what an inner block did, so a second `let` is safe unless a `defer` still means the first.
+fn renew(mut p: Plan) {
+    for i in 0..p.states.len() {
+        if !p.states[i].reached { continue }
+        let armed = p.states[i].armed.clone()
+        for k in 0..p.states[i].lines.len() {
+            let text = match p.states[i].lines[k] {
+                .Defer { text } => { armed.push(text.clone()); continue }
+                .Release { .. } => { let _ = armed.pop() ?? ""; continue }
+                .Raw { .. } => { continue }
+                .Text { text } => text.clone()
+            }
+            let e = word_end(text, 0)
+            if e == 0 || !tail(text, e).starts_with(" = ") { continue }
+            let name = text[0..e].clone()
+            let held = false
+            for d in armed { if uses(d).contains(name) { held = true } }
+            for l in p.locals {
+                if l.name == name && !held && !l.ty.is_empty() && !is_copy(l.ty) { p.states[i].lines[k] = Line.Text { text: "let $name: ${l.ty}${tail(text, e)}" } }
+            }
+        }
+    }
+}
+
+/// Works out what each wait stores and calls.
+fn resolve(mut p: Plan) fails { Bad } {
+    for i in 0..p.states.len() {
+        if !p.states[i].reached { continue }
+        let line = p.states[i].line
+        let (w, to) = match p.states[i].next { .Wait { wait, to } => (wait.clone(), to), _ => { continue } }
+        let ty = state_of(p, "${w.callee}(${w.args})")
+        if ty.is_empty() {
+            for c in ["timeout", "any", "all", "any_of", "all_of"] {
+                if w.callee == "cardio.$c" { fail Bad { line, why: "can't tell what `$c` waits for here: give its waits as calls or as names with a written type, and name the files that declare them after this one" } }
+            }
+            ty = type_name(w.callee)
+        }
+        let a = answer(p, ty)
+        if w.whole && a.fails.len() > 1 { fail Bad { line, why: "this wait can fail in ${a.fails.len()} ways (${std.text.join(a.fails, ", ")}), which one `Result` can't hold: use `?`, or `??` to treat them alike" } }
+        w.steps = handlers(mut p, ty, true, line)?
+        w.stops = handlers(mut p, ty, false, line)?
+        w.gives = a.ret.clone()
+        w.state = move ty
+        p.states[i].next = Next.Wait { wait: move w, to }
+    }
+}
+
+pub fn plan(f: AsyncFn, cx: str, sigs: Vec<Sig>) -> Plan fails { Bad } {
+    for a in f.params { if a.name == "cx" { fail Bad { line: a.line, why: "`cx` is always there: don't declare it" } } }
+    let p = Plan { name: f.name.clone(), cx: cx.clone(), states: [], locals: f.params.clone(), count: 0, sigs: sigs.clone(), helpers: [] }
+    let first = fresh(mut p)
+    let sc = Scope { open: [], exits: [] }
+    let end = lower(f, mut p, f.body, first, mut sc, if f.ret == "()" { Sink.Drop } else { Sink.Return })?
+    close(mut p, end, Next.Return { value: "()" })
+    arm(mut p, first, [])
+    for i in 0..p.locals.len() { if p.locals[i].ty.is_empty() && p.locals[i].guess != "?" { p.locals[i].ty = p.locals[i].guess.clone() } }
+    resolve(mut p)?
+    renew(mut p)
+    let names: Vec<str> = []
+    for l in p.locals { if l.name != "_" { add(mut names, l.name.clone()) } }
+    known(mut p, f.params.map({ a => a.name.clone() }))
+    liveness(mut p, names)
+    for i in 0..p.states.len() {
+        if !p.states[i].reached { continue }
+        p.states[i].inline = i > 0 && p.states[i].ways_in == 1 && !p.states[i].cut
+        if !p.states[i].inline { check_kept(p, p.states[i].live)? }
+        if p.states[i].next is .Wait { wait, to } { check_kept(p, without(p.states[to].live, wait.name))? }
+    }
+    move p
+}

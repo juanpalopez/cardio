@@ -1,0 +1,150 @@
+/// Waits of Cardio, alone and inside each other. `waits_tests.blood` runs them.
+namespace waits
+tasks Job -> str
+
+@derive(Copy, Eq, Show) pub enum Bad { Odd, Big }
+
+async fn ask(ms: u64) -> u64 needs { std.sys.Clock } fails { Bad } {
+    await cardio.sleep(std.time.millis(ms.to_i64()))
+    if ms == 7 { fail .Odd }
+    ms
+}
+async fn named(ms: u64) -> str needs { std.sys.Clock } {
+    await cardio.sleep(std.time.millis(ms.to_i64()))
+    "after $ms"
+}
+
+// timeout: its result, its failure, and what is left of both
+async fn limited(ms: u64) -> str needs { std.sys.Clock } fails { Bad, cardio.TimedOut } {
+    let n = await cardio.timeout(std.time.millis(50), ask(ms))?
+    await cardio.sleep(std.time.millis(1))
+    "in time: $n"
+}
+async fn limited_match(ms: u64) -> str needs { std.sys.Clock } {
+    match await cardio.timeout(std.time.millis(50), named(ms)) {
+        .Ok(text) => { await cardio.sleep(std.time.millis(1)); "in time: $text" }
+        .Err(_) => "too late"
+    }
+}
+async fn limited_default(ms: u64) -> str needs { std.sys.Clock } {
+    let n = await cardio.timeout(std.time.millis(50), ask(ms)) ?? 1000
+    let m = await cardio.timeout(std.time.millis(50), ask(n % 100)) ?? return "nothing after $n"
+    "$n and $m"
+}
+// any: two kinds of result
+async fn first(a: u64, b: u64) -> str needs { std.sys.Clock } fails { Bad } {
+    match await cardio.any(ask(a), named(b))? {
+        .First(n) => { await cardio.sleep(std.time.millis(1)); "number $n" }
+        .Second(text) => { await cardio.sleep(std.time.millis(1)); "text $text" }
+    }
+}
+// all, taken apart at once and later
+async fn both(a: u64, b: u64) -> str needs { std.sys.Clock } fails { Bad } {
+    let (n, text) = await cardio.all(ask(a), named(b))?
+    await cardio.sleep(std.time.millis(1))
+    let (_, m) = await cardio.all(cardio.sleep(std.time.millis(3)), ask(n + 1))?
+    "$n, $text, $m"
+}
+// lists
+async fn fastest(n: u64) -> str needs { std.sys.Clock } fails { Bad } {
+    let all: Vec<Ask> = Vec.new_linear<Ask>()
+    for i in 0..n { all.push_linear(ask(100 - i * 10)) }
+    let (place, ms) = await cardio.any_of(move all)?
+    await cardio.sleep(std.time.millis(1))
+    "$place took $ms"
+}
+async fn every(n: u64) -> str needs { std.sys.Clock } fails { Bad } {
+    let all: Vec<Ask> = Vec.new_linear<Ask>()
+    for i in 0..n { all.push_linear(ask(i)) }
+    let t: u64 = 0
+    for ms in await cardio.all_of(move all)? {
+        await cardio.sleep(std.time.millis(1))
+        t += ms
+    }
+    let pair: Vec<Ask> = [ask(1), ask(2)]
+    let two = await cardio.all_of(move pair)?
+    "$t ${two.len()}"
+}
+// one inside the other
+async fn nested(a: u64, b: u64, c: u64) -> str needs { std.sys.Clock } fails { Bad, cardio.TimedOut } {
+    match await cardio.timeout(std.time.millis(50), cardio.any(ask(a), cardio.all(ask(b), cardio.timeout(std.time.millis(20), named(c)))))? {
+        .First(n) => "first $n"
+        .Second((n, text)) => { await cardio.sleep(std.time.millis(1)); "second $n $text" }
+    }
+}
+// tasks
+async fn family(n: u64) -> str needs { std.sys.Clock } fails { cardio.Cancelled } {
+    let other = cx.spawn(.Named { w: named(1000) })
+    defer other.cancel(mut cx)
+    let one = cx.spawn(.Named { w: named(n) })
+    let two = cx.spawn(.Named { w: named(n + 5) })
+    let id: cardio.TaskId = two.id()
+    let (a, b) = await cardio.all(cardio.join(move one), cardio.join(move two))?
+    await cardio.sleep(std.time.millis(1))
+    let live = cx.is_live(id) || !cx.is_live(other.id())
+    "$a, $b, $live"
+}
+async fn joined(n: u64) -> str {
+    let waits: Vec<cardio.Join> = Vec.new_linear<cardio.Join>()
+    for i in 0..n { waits.push_linear(cardio.join(cx.spawn(.Named { w: named(i) }))) }
+    match await cardio.all_of(move waits) {
+        .Ok(texts) => std.text.join(texts, ", ")
+        .Err(_) => "cancelled"
+    }
+}
+// a wait that sits in a variable
+async fn kept(ms: u64) -> str needs { std.sys.Clock } fails { Bad } {
+    let slow = ask(ms)
+    let nap = cardio.sleep(std.time.millis(10))
+    match await cardio.any(move slow, move nap)? { .First(n) => "$n", .Second(_) => "slept" }
+}
+
+// network
+async fn serve(port: u16, clients: u64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let l: cardio.Listener = cardio.listen(std.sys.SocketAddr.localhost(port), mut cx)?
+    defer l.close(mut cx)
+    let port: u16 = l.port(cx)?
+    let asked: Vec<cardio.Join> = Vec.new_linear<cardio.Join>()
+    defer for j in move asked { cardio.join_cancel(move j, mut cx) }
+    for i in 0..clients { asked.push_linear(cardio.join(cx.spawn(.Client { w: client(port, i) }))) }
+    let served: u64 = 0
+    while served < clients {
+        let c: cardio.Conn = await cardio.accept(l)?
+        served += await echo(move c) ?? 0
+    }
+    let same: u64 = 0
+    while (try asked.pop()) is .Ok(j: cardio.Join) {
+        if (await cardio.any(move j, cardio.sleep(std.time.seconds(5))) ?? return "cancelled") is .First("same") { same += 1 }
+    }
+    "served $served, $same the same"
+}
+async fn echo(c: cardio.Conn) -> u64 needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    defer c.close(mut cx)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let got = await cardio.timeout(std.time.seconds(60), cardio.read(c, move buf, 4096))?
+        if got.n == 0 { return 1 }
+        buf = await cardio.write(c, move got.buf)?
+    }
+}
+async fn client(port: u16, i: u64) -> str needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let c: cardio.Conn = await cardio.connect(std.sys.SocketAddr.localhost(port))?
+    defer c.close(mut cx)
+    let sent: str = "hello from $i"
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    buf.push_str(sent)
+    buf = await cardio.write(c, move buf)?
+    while buf.len() < sent.len() {
+        let got = await cardio.read(c, move buf, 4096)?
+        if got.n == 0 { return "closed" }
+        buf = move got.buf
+    }
+    let back = buf.to_str() ?? "not text"
+    if back == sent { "same" } else { "different" }
+}
+// calls a wait written by hand in another file, for any program
+async fn by_hand(n: u64) -> str {
+    let a = await turns(n)
+    let (b, c) = await cardio.all(turns(n + 1), hold("x$n"))
+    "$a $b $c"
+}

@@ -1,0 +1,6 @@
+/// Translated code with every wait Cardio has.
+Package {
+    name: "waits"
+    caps: [.Clock, .Net]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net] }]
+}

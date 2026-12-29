@@ -1,0 +1,7 @@
+/// The echo server written with `await`. `handlers.blood` is what the translator makes of `handlers.ablood`.
+Package {
+    name: "awaiting"
+    entry: "awaiting.main"
+    caps: [.Clock, .Net, .Stdio, .Env]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net] }]
+}

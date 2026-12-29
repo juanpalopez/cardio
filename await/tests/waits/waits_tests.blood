@@ -1,0 +1,70 @@
+/// Runs `waits.ablood` on a simulated clock and network.
+namespace waits
+
+fn run(move j: Job) -> str needs { std.sys.Poll, std.sys.Clock, std.sys.Net } {
+    let out: Option<str> = try cardio.run(move j, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })
+    out ?? "the loop failed"
+}
+
+test "awaited timeouts give the result, the failure or the default" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert run(.Limited { w: limited(20) }) == "in time: 20"
+        assert run(.Limited { w: limited(7) }) == "failed"
+        assert run(.Limited { w: limited(80) }) == "failed"
+        assert run(.LimitedMatch { w: limited_match(20) }) == "in time: after 20"
+        assert run(.LimitedMatch { w: limited_match(80) }) == "too late"
+        assert run(.LimitedDefault { w: limited_default(20) }) == "20 and 20"
+        assert run(.LimitedDefault { w: limited_default(80) }) == "1000 and 0"
+        assert run(.LimitedDefault { w: limited_default(7) }) == "1000 and 0"
+    }
+}
+
+test "awaited any and all" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert run(.First { w: first(5, 10) }) == "number 5"
+        assert run(.First { w: first(15, 10) }) == "text after 10"
+        assert run(.First { w: first(7, 10) }) == "failed"
+        assert run(.Both { w: both(5, 10) }) == "5, after 10, 6"
+        assert run(.Both { w: both(6, 10) }) == "failed"
+        assert run(.Fastest { w: fastest(4) }) == "3 took 70"
+        assert run(.Every { w: every(5) }) == "10 2"
+        assert run(.Every { w: every(8) }) == "failed"
+        assert run(.Every { w: every(0) }) == "0 2"
+        assert run(.Kept { w: kept(4) }) == "4"
+        assert run(.Kept { w: kept(40) }) == "slept"
+    }
+}
+
+test "awaited waits inside each other" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert run(.Nested { w: nested(5, 10, 10) }) == "first 5"
+        assert run(.Nested { w: nested(40, 10, 15) }) == "second 10 after 15"
+        assert run(.Nested { w: nested(40, 10, 25) }) == "failed"
+        assert run(.Nested { w: nested(60, 55, 10) }) == "failed"
+    }
+}
+
+test "awaited tasks" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert run(.Family { w: family(5) }) == "after 5, after 10, false"
+        assert run(.Joined { w: joined(3) }) == "after 0, after 1, after 2"
+    }
+}
+
+test "awaited waits that were written by hand" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert run(.ByHand { w: by_hand(3) }) == "3 4 x3"
+    }
+}
+
+test "awaited sockets" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert run(.Serve { w: serve(0, 5) }) == "served 5, 5 the same"
+    }
+}
+
+test "awaited waits can be cancelled at any time" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        for what in 0..13 { for ms in [0i64, 1, 4, 5, 6, 10, 11, 12, 13, 31, 100] { assert run(.Begin { what, ms }) == "stopped" } }
+    }
+}

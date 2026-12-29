@@ -1,0 +1,1066 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Waits of Cardio, alone and inside each other. `waits_tests.blood` runs them.
+namespace waits
+@derive(Copy, Eq, Show) pub enum Bad { Odd, Big }
+// From line 7.
+pub linear enum Ask {
+    B0 { ms: u64 }
+    W0 { kept_: AskW0 }
+}
+pub linear struct AskW0 { ms: u64, call_: cardio.Sleep }
+fn ask(ms: u64) -> Ask { .B0 { ms } }
+
+fn ask_step(move state_: Ask, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Ask, u64> needs { std.sys.Clock } fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { ms } => {
+                let call_ = cardio.sleep(std.time.millis(ms.to_i64()))
+                st_ = .W0 { kept_: AskW0 { ms, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let AskW0 { ms, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: AskW0 { ms, call_: move call_ } }) }
+                    .Done(_) => {
+                        if ms == 7 { fail .Odd }
+                        let out_: u64 = ms
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ask_cancel(move state_: Ask, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let AskW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 12.
+pub linear enum Named {
+    B0 { ms: u64 }
+    W0 { kept_: NamedW0 }
+}
+pub linear struct NamedW0 { ms: u64, call_: cardio.Sleep }
+fn named(ms: u64) -> Named { .B0 { ms } }
+
+fn named_step(move state_: Named, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Named, str> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { ms } => {
+                let call_ = cardio.sleep(std.time.millis(ms.to_i64()))
+                st_ = .W0 { kept_: NamedW0 { ms, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let NamedW0 { ms, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: NamedW0 { ms, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "after $ms"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn named_cancel(move state_: Named, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let NamedW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 18.
+pub linear enum Limited {
+    B0 { ms: u64 }
+    W0 { call_: cardio.Timeout<Ask> }
+    W1 { kept_: LimitedW1 }
+}
+pub linear struct LimitedW1 { n: u64, call_: cardio.Sleep }
+fn limited(ms: u64) -> Limited { .B0 { ms } }
+
+fn limited_step(move state_: Limited, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Limited, str> needs { std.sys.Clock } fails { Bad, cardio.TimedOut } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { ms } => {
+                let call_ = cardio.timeout(std.time.millis(50), ask(ms))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.timeout_step(move call_, mut cx, ask_step, ask_cancel)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(n) => {
+                        let call_ = cardio.sleep(std.time.millis(1))
+                        st_ = .W1 { kept_: LimitedW1 { n, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let LimitedW1 { n, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: LimitedW1 { n, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "in time: $n"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn limited_cancel(move state_: Limited, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.timeout_cancel(move call_, mut cx, ask_cancel) }
+        .W1 { kept_ } => { let LimitedW1 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 23.
+pub linear enum LimitedMatch {
+    B0 { ms: u64 }
+    W0 { call_: cardio.Timeout<Named> }
+    W3 { kept_: LimitedMatchW3 }
+}
+pub linear struct LimitedMatchW3 { text: str, call_: cardio.Sleep }
+fn limited_match(ms: u64) -> LimitedMatch { .B0 { ms } }
+
+fn limited_match_step(move state_: LimitedMatch, mut cx: cardio.Cx<Job, str>) -> cardio.Step<LimitedMatch, str> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { ms } => {
+                let call_ = cardio.timeout(std.time.millis(50), named(ms))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try cardio.timeout_step(move call_, mut cx, named_step, named_cancel)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(text) => {
+                                let call_ = cardio.sleep(std.time.millis(1))
+                                st_ = .W3 { kept_: LimitedMatchW3 { text: move text, call_: move call_ } }
+                            }
+                            .Err(_) => {
+                                let out_: str = "too late"
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let LimitedMatchW3 { text, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: LimitedMatchW3 { text: move text, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "in time: $text"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn limited_match_cancel(move state_: LimitedMatch, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.timeout_cancel(move call_, mut cx, named_cancel) }
+        .W3 { kept_ } => { let LimitedMatchW3 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 29.
+pub linear enum LimitedDefault {
+    B0 { ms: u64 }
+    W0 { call_: cardio.Timeout<Ask> }
+    W1 { kept_: LimitedDefaultW1 }
+}
+pub linear struct LimitedDefaultW1 { n: u64, call_: cardio.Timeout<Ask> }
+fn limited_default(ms: u64) -> LimitedDefault { .B0 { ms } }
+
+fn limited_default_step(move state_: LimitedDefault, mut cx: cardio.Cx<Job, str>) -> cardio.Step<LimitedDefault, str> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { ms } => {
+                let call_ = cardio.timeout(std.time.millis(50), ask(ms))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                let tried_: Option<cardio.Step<cardio.Timeout<Ask>, u64>> = try cardio.timeout_step(move call_, mut cx, ask_step, ask_cancel)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let n = move got_1 ?? 1000
+                        let call_ = cardio.timeout(std.time.millis(50), ask(n % 100))
+                        st_ = .W1 { kept_: LimitedDefaultW1 { n, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let LimitedDefaultW1 { n, call_ } = move kept_
+                let tried_: Option<cardio.Step<cardio.Timeout<Ask>, u64>> = try cardio.timeout_step(move call_, mut cx, ask_step, ask_cancel)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: LimitedDefaultW1 { n, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let got_3: u64 = move got_2 ?? {
+                            let out_: str = "nothing after $n"
+                            return .Done(move out_)
+                        }
+                        let m = got_3
+                        let out_: str = "$n and $m"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn limited_default_cancel(move state_: LimitedDefault, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.timeout_cancel(move call_, mut cx, ask_cancel) }
+        .W1 { kept_ } => { let LimitedDefaultW1 { call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, ask_cancel) }
+    }
+}
+
+// From line 35.
+pub linear enum First {
+    B0 { kept_: FirstB0 }
+    W0 { call_: cardio.Any<Ask, Named> }
+    W3 { kept_: FirstW3 }
+    W5 { kept_: FirstW5 }
+}
+pub linear struct FirstB0 { a: u64, b: u64 }
+pub linear struct FirstW3 { n: u64, call_: cardio.Sleep }
+pub linear struct FirstW5 { text: str, call_: cardio.Sleep }
+fn first(a: u64, b: u64) -> First { .B0 { kept_: FirstB0 { a, b } } }
+
+fn first_step(move state_: First, mut cx: cardio.Cx<Job, str>) -> cardio.Step<First, str> needs { std.sys.Clock } fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let FirstB0 { a, b } = move kept_
+                let call_ = cardio.any(ask(a), named(b))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.any_step(move call_, mut cx, ask_step, ask_cancel, named_step, named_cancel)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .First(n) => {
+                                let call_ = cardio.sleep(std.time.millis(1))
+                                st_ = .W3 { kept_: FirstW3 { n, call_: move call_ } }
+                            }
+                            .Second(text) => {
+                                let call_ = cardio.sleep(std.time.millis(1))
+                                st_ = .W5 { kept_: FirstW5 { text: move text, call_: move call_ } }
+                            }
+                        }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let FirstW3 { n, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: FirstW3 { n, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "number $n"
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let FirstW5 { text, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: FirstW5 { text: move text, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "text $text"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn first_cancel(move state_: First, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { kept_ } => { let FirstB0 { .. } = move kept_ }
+        .W0 { call_ } => { cardio.any_cancel(move call_, mut cx, ask_cancel, named_cancel) }
+        .W3 { kept_ } => { let FirstW3 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+        .W5 { kept_ } => { let FirstW5 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 42.
+pub linear enum Both {
+    B0 { kept_: BothB0 }
+    W0 { call_: cardio.All<Ask, u64, Named, str> }
+    W1 { kept_: BothW1 }
+    W2 { kept_: BothW2 }
+}
+pub linear struct BothB0 { a: u64, b: u64 }
+pub linear struct BothW1 { n: u64, text: str, call_: cardio.Sleep }
+pub linear struct BothW2 { n: u64, text: str, call_: cardio.All<cardio.Sleep, (), Ask, u64> }
+fn both(a: u64, b: u64) -> Both { .B0 { kept_: BothB0 { a, b } } }
+
+fn both_step(move state_: Both, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Both, str> needs { std.sys.Clock } fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let BothB0 { a, b } = move kept_
+                let call_ = cardio.all(ask(a), named(b))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.all_step(move call_, mut cx, ask_step, ask_cancel, named_step, named_cancel)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let (n, text) = move got_1
+                        let call_ = cardio.sleep(std.time.millis(1))
+                        st_ = .W1 { kept_: BothW1 { n, text: move text, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let BothW1 { n, text, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: BothW1 { n, text: move text, call_: move call_ } }) }
+                    .Done(_) => {
+                        let call_ = cardio.all(cardio.sleep(std.time.millis(3)), ask(n + 1))
+                        st_ = .W2 { kept_: BothW2 { n, text: move text, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let BothW2 { n, text, call_ } = move kept_
+                match cardio.all_step(move call_, mut cx, cardio.sleep_step<Job, str>, cardio.sleep_cancel<Job, str>, ask_step, ask_cancel)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: BothW2 { n, text: move text, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let (_, m) = move got_2
+                        let out_: str = "$n, $text, $m"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn both_cancel(move state_: Both, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { kept_ } => { let BothB0 { .. } = move kept_ }
+        .W0 { call_ } => { cardio.all_cancel(move call_, mut cx, ask_cancel, named_cancel) }
+        .W1 { kept_ } => { let BothW1 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+        .W2 { kept_ } => { let BothW2 { call_, .. } = move kept_; cardio.all_cancel(move call_, mut cx, cardio.sleep_cancel<Job, str>, ask_cancel) }
+    }
+}
+
+// From line 49.
+pub linear enum Fastest {
+    B0 { n: u64 }
+    W0 { call_: cardio.AnyOf<Ask> }
+    W1 { kept_: FastestW1 }
+}
+pub linear struct FastestW1 { ms: u64, place: u64, call_: cardio.Sleep }
+fn fastest(n: u64) -> Fastest { .B0 { n } }
+
+fn fastest_step(move state_: Fastest, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Fastest, str> needs { std.sys.Clock } fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let all: Vec<Ask> = Vec.new_linear<Ask>()
+                for i in 0..n { all.push_linear(ask(100 - i * 10)) }
+                let call_ = cardio.any_of(move all)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.any_of_step(move call_, mut cx, ask_step, ask_cancel)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let (place, ms) = move got_1
+                        let call_ = cardio.sleep(std.time.millis(1))
+                        st_ = .W1 { kept_: FastestW1 { ms, place, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let FastestW1 { ms, place, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: FastestW1 { ms, place, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "$place took $ms"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn fastest_cancel(move state_: Fastest, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.any_of_cancel(move call_, mut cx, ask_cancel) }
+        .W1 { kept_ } => { let FastestW1 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 56.
+pub linear enum Every {
+    B0 { n: u64 }
+    W0 { kept_: EveryW0 }
+    B1 { kept_: EveryB1 }
+    W2 { kept_: EveryW2 }
+    W3 { kept_: EveryW3 }
+}
+pub linear struct EveryW0 { t: u64, call_: cardio.AllOf<Ask, u64> }
+pub linear struct EveryB1 { at_1: u64, list_2: Vec<u64>, t: u64 }
+pub linear struct EveryW2 { at_1: u64, list_2: Vec<u64>, ms: u64, t: u64, call_: cardio.Sleep }
+pub linear struct EveryW3 { t: u64, call_: cardio.AllOf<Ask, u64> }
+fn every(n: u64) -> Every { .B0 { n } }
+
+fn every_step(move state_: Every, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Every, str> needs { std.sys.Clock } fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let all: Vec<Ask> = Vec.new_linear<Ask>()
+                for i in 0..n { all.push_linear(ask(i)) }
+                let t: u64 = 0
+                let call_ = cardio.all_of(move all)
+                st_ = .W0 { kept_: EveryW0 { t, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let EveryW0 { t, call_ } = move kept_
+                match cardio.all_of_step(move call_, mut cx, ask_step, ask_cancel)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: EveryW0 { t, call_: move call_ } }) }
+                    .Done(list_2) => {
+                        let at_1: u64 = 0
+                        st_ = .B1 { kept_: EveryB1 { at_1, list_2: move list_2, t } }
+                    }
+                }
+            }
+            .B1 { kept_ } => {
+                let EveryB1 { at_1, list_2, t } = move kept_
+                if at_1 < list_2.len() {
+                    let ms: u64 = list_2[at_1]
+                    at_1 += 1
+                    let call_ = cardio.sleep(std.time.millis(1))
+                    st_ = .W2 { kept_: EveryW2 { at_1, list_2: move list_2, ms, t, call_: move call_ } }
+                } else {
+                    let pair: Vec<Ask> = [ask(1), ask(2)]
+                    let call_ = cardio.all_of(move pair)
+                    st_ = .W3 { kept_: EveryW3 { t, call_: move call_ } }
+                }
+            }
+            .W2 { kept_ } => {
+                let EveryW2 { at_1, list_2, ms, t, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: EveryW2 { at_1, list_2: move list_2, ms, t, call_: move call_ } }) }
+                    .Done(_) => {
+                        t += ms
+                        st_ = .B1 { kept_: EveryB1 { at_1, list_2: move list_2, t } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let EveryW3 { t, call_ } = move kept_
+                match cardio.all_of_step(move call_, mut cx, ask_step, ask_cancel)? {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: EveryW3 { t, call_: move call_ } }) }
+                    .Done(two) => {
+                        let out_: str = "$t ${two.len()}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn every_cancel(move state_: Every, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let EveryW0 { call_, .. } = move kept_; cardio.all_of_cancel(move call_, mut cx, ask_cancel) }
+        .B1 { kept_ } => { let EveryB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let EveryW2 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let EveryW3 { call_, .. } = move kept_; cardio.all_of_cancel(move call_, mut cx, ask_cancel) }
+    }
+}
+
+// From line 69.
+pub linear enum Nested {
+    B0 { kept_: NestedB0 }
+    W0 { call_: cardio.Timeout<cardio.Any<Ask, cardio.All<Ask, u64, cardio.Timeout<Named>, str>>> }
+    W4 { kept_: NestedW4 }
+}
+pub linear struct NestedB0 { a: u64, b: u64, c: u64 }
+pub linear struct NestedW4 { n: u64, text: str, call_: cardio.Sleep }
+fn nested(a: u64, b: u64, c: u64) -> Nested { .B0 { kept_: NestedB0 { a, b, c } } }
+
+fn nested_step(move state_: Nested, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Nested, str> needs { std.sys.Clock } fails { Bad, cardio.TimedOut } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let NestedB0 { a, b, c } = move kept_
+                let call_ = cardio.timeout(std.time.millis(50), cardio.any(ask(a), cardio.all(ask(b), cardio.timeout(std.time.millis(20), named(c)))))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.timeout_step(move call_, mut cx, nested_part1_step, nested_part1_cancel)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .First(n) => {
+                                let out_: str = "first $n"
+                                return .Done(move out_)
+                            }
+                            .Second((n, text)) => {
+                                let call_ = cardio.sleep(std.time.millis(1))
+                                st_ = .W4 { kept_: NestedW4 { n, text: move text, call_: move call_ } }
+                            }
+                        }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let NestedW4 { n, text, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: NestedW4 { n, text: move text, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "second $n $text"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn nested_cancel(move state_: Nested, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { kept_ } => { let NestedB0 { .. } = move kept_ }
+        .W0 { call_ } => { cardio.timeout_cancel(move call_, mut cx, nested_part1_cancel) }
+        .W4 { kept_ } => { let NestedW4 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+priv fn nested_part1_step(move w: cardio.Any<Ask, cardio.All<Ask, u64, cardio.Timeout<Named>, str>>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<cardio.Any<Ask, cardio.All<Ask, u64, cardio.Timeout<Named>, str>>, cardio.Either<u64, (u64, str)>> needs { std.sys.Clock } fails { Bad, cardio.TimedOut } { cardio.any_step(move w, mut cx, ask_step, ask_cancel, nested_part2_step, nested_part2_cancel)? }
+priv fn nested_part1_cancel(move w: cardio.Any<Ask, cardio.All<Ask, u64, cardio.Timeout<Named>, str>>, mut cx: cardio.Cx<Job, str>) { cardio.any_cancel(move w, mut cx, ask_cancel, nested_part2_cancel) }
+
+priv fn nested_part2_step(move w: cardio.All<Ask, u64, cardio.Timeout<Named>, str>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<cardio.All<Ask, u64, cardio.Timeout<Named>, str>, (u64, str)> needs { std.sys.Clock } fails { Bad, cardio.TimedOut } { cardio.all_step(move w, mut cx, ask_step, ask_cancel, nested_part3_step, nested_part3_cancel)? }
+priv fn nested_part2_cancel(move w: cardio.All<Ask, u64, cardio.Timeout<Named>, str>, mut cx: cardio.Cx<Job, str>) { cardio.all_cancel(move w, mut cx, ask_cancel, nested_part3_cancel) }
+
+priv fn nested_part3_step(move w: cardio.Timeout<Named>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<cardio.Timeout<Named>, str> needs { std.sys.Clock } fails { cardio.TimedOut } { cardio.timeout_step(move w, mut cx, named_step, named_cancel)? }
+priv fn nested_part3_cancel(move w: cardio.Timeout<Named>, mut cx: cardio.Cx<Job, str>) { cardio.timeout_cancel(move w, mut cx, named_cancel) }
+
+// From line 76.
+pub linear enum Family {
+    B0 { n: u64 }
+    W0 { kept_: FamilyW0 }
+    W1 { kept_: FamilyW1 }
+}
+pub linear struct FamilyW0 { id: cardio.TaskId, other: cardio.Handle, call_: cardio.All<cardio.Join, str, cardio.Join, str> }
+pub linear struct FamilyW1 { a: str, b: str, id: cardio.TaskId, other: cardio.Handle, call_: cardio.Sleep }
+fn family(n: u64) -> Family { .B0 { n } }
+
+fn family_step(move state_: Family, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Family, str> needs { std.sys.Clock } fails { cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let other = cx.spawn(.Named { w: named(1000) })
+                errdefer other.cancel(mut cx)
+                let one = cx.spawn(.Named { w: named(n) })
+                let two = cx.spawn(.Named { w: named(n + 5) })
+                let id: cardio.TaskId = two.id()
+                let call_ = cardio.all(cardio.join(move one), cardio.join(move two))
+                st_ = .W0 { kept_: FamilyW0 { id: move id, other: move other, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let FamilyW0 { id, other, call_ } = move kept_
+                errdefer other.cancel(mut cx)
+                match cardio.all_step(move call_, mut cx, cardio.join_step<Job, str>, cardio.join_cancel<Job, str>, cardio.join_step<Job, str>, cardio.join_cancel<Job, str>)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: FamilyW0 { id: move id, other: move other, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let (a, b) = move got_1
+                        let call_ = cardio.sleep(std.time.millis(1))
+                        st_ = .W1 { kept_: FamilyW1 { a: move a, b: move b, id: move id, other: move other, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let FamilyW1 { a, b, id, other, call_ } = move kept_
+                errdefer other.cancel(mut cx)
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: FamilyW1 { a: move a, b: move b, id: move id, other: move other, call_: move call_ } }) }
+                    .Done(_) => {
+                        let live = cx.is_live(id) || !cx.is_live(other.id())
+                        let out_: str = "$a, $b, $live"
+                        other.cancel(mut cx)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn family_cancel(move state_: Family, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let FamilyW0 { other, call_, .. } = move kept_; cardio.all_cancel(move call_, mut cx, cardio.join_cancel<Job, str>, cardio.join_cancel<Job, str>); other.cancel(mut cx) }
+        .W1 { kept_ } => { let FamilyW1 { other, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); other.cancel(mut cx) }
+    }
+}
+
+// From line 87.
+pub linear enum Joined {
+    B0 { n: u64 }
+    W0 { call_: cardio.AllOf<cardio.Join, str> }
+}
+fn joined(n: u64) -> Joined { .B0 { n } }
+
+fn joined_step(move state_: Joined, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Joined, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let waits: Vec<cardio.Join> = Vec.new_linear<cardio.Join>()
+                for i in 0..n { waits.push_linear(cardio.join(cx.spawn(.Named { w: named(i) }))) }
+                let call_ = cardio.all_of(move waits)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try cardio.all_of_step(move call_, mut cx, cardio.join_step<Job, str>, cardio.join_cancel<Job, str>)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(texts) => {
+                                let out_: str = std.text.join(texts, ", ")
+                                return .Done(move out_)
+                            }
+                            .Err(_) => {
+                                let out_: str = "cancelled"
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn joined_cancel(move state_: Joined, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.all_of_cancel(move call_, mut cx, cardio.join_cancel<Job, str>) }
+    }
+}
+
+// From line 96.
+pub linear enum Kept {
+    B0 { ms: u64 }
+    W0 { call_: cardio.Any<Ask, cardio.Sleep> }
+}
+fn kept(ms: u64) -> Kept { .B0 { ms } }
+
+fn kept_step(move state_: Kept, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Kept, str> needs { std.sys.Clock } fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { ms } => {
+                let slow = ask(ms)
+                let nap = cardio.sleep(std.time.millis(10))
+                let call_ = cardio.any(move slow, move nap)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.any_step(move call_, mut cx, ask_step, ask_cancel, cardio.sleep_step<Job, str>, cardio.sleep_cancel<Job, str>)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .First(n) => {
+                                let out_: str = "$n"
+                                return .Done(move out_)
+                            }
+                            .Second(_) => {
+                                let out_: str = "slept"
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn kept_cancel(move state_: Kept, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.any_cancel(move call_, mut cx, ask_cancel, cardio.sleep_cancel<Job, str>) }
+    }
+}
+
+// From line 103.
+pub linear enum Serve {
+    B0 { kept_: ServeB0 }
+    B1 { kept_: ServeB1 }
+    W2 { kept_: ServeW2 }
+    W4 { kept_: ServeW4 }
+    B6 { kept_: ServeB6 }
+    W7 { kept_: ServeW7 }
+    B11 { kept_: ServeB11 }
+}
+pub linear struct ServeB0 { clients: u64, port: u16 }
+pub linear struct ServeB1 { asked: Vec<cardio.Join>, clients: u64, l: cardio.Listener, served: u64 }
+pub linear struct ServeW2 { asked: Vec<cardio.Join>, clients: u64, l: cardio.Listener, served: u64, call_: cardio.Accept }
+pub linear struct ServeW4 { asked: Vec<cardio.Join>, clients: u64, l: cardio.Listener, served: u64, call_: Echo }
+pub linear struct ServeB6 { asked: Vec<cardio.Join>, l: cardio.Listener, same: u64, served: u64 }
+pub linear struct ServeW7 { asked: Vec<cardio.Join>, l: cardio.Listener, same: u64, served: u64, call_: cardio.Any<cardio.Join, cardio.Sleep> }
+pub linear struct ServeB11 { asked: Vec<cardio.Join>, l: cardio.Listener, same: u64, served: u64 }
+fn serve(port: u16, clients: u64) -> Serve { .B0 { kept_: ServeB0 { clients, port } } }
+
+fn serve_step(move state_: Serve, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Serve, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let ServeB0 { clients, port } = move kept_
+                let l: cardio.Listener = cardio.listen(std.sys.SocketAddr.localhost(port), mut cx)?
+                errdefer l.close(mut cx)
+                let port: u16 = l.port(cx)?
+                let asked: Vec<cardio.Join> = Vec.new_linear<cardio.Join>()
+                errdefer for j in move asked { cardio.join_cancel(move j, mut cx) }
+                for i in 0..clients { asked.push_linear(cardio.join(cx.spawn(.Client { w: client(port, i) }))) }
+                let served: u64 = 0
+                st_ = .B1 { kept_: ServeB1 { asked: move asked, clients, l: move l, served } }
+            }
+            .B1 { kept_ } => {
+                let ServeB1 { asked, clients, l, served } = move kept_
+                errdefer l.close(mut cx)
+                errdefer for j in move asked { cardio.join_cancel(move j, mut cx) }
+                if served < clients {
+                    let call_ = cardio.accept(l)
+                    st_ = .W2 { kept_: ServeW2 { asked: move asked, clients, l: move l, served, call_: move call_ } }
+                } else {
+                    let same: u64 = 0
+                    st_ = .B6 { kept_: ServeB6 { asked: move asked, l: move l, same, served } }
+                }
+            }
+            .W2 { kept_ } => {
+                let ServeW2 { asked, clients, l, served, call_ } = move kept_
+                errdefer l.close(mut cx)
+                errdefer for j in move asked { cardio.join_cancel(move j, mut cx) }
+                match cardio.accept_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ServeW2 { asked: move asked, clients, l: move l, served, call_: move call_ } }) }
+                    .Done(c) => {
+                        let call_ = echo(move c)
+                        st_ = .W4 { kept_: ServeW4 { asked: move asked, clients, l: move l, served, call_: move call_ } }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let ServeW4 { asked, clients, l, served, call_ } = move kept_
+                errdefer l.close(mut cx)
+                errdefer for j in move asked { cardio.join_cancel(move j, mut cx) }
+                let tried_: Option<cardio.Step<Echo, u64>> = try echo_step(move call_, mut cx)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: ServeW4 { asked: move asked, clients, l: move l, served, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        served += move got_1 ?? 0
+                        st_ = .B1 { kept_: ServeB1 { asked: move asked, clients, l: move l, served } }
+                    }
+                }
+            }
+            .B6 { kept_ } => {
+                let ServeB6 { asked, l, same, served } = move kept_
+                errdefer l.close(mut cx)
+                errdefer for j in move asked { cardio.join_cancel(move j, mut cx) }
+                if (try asked.pop()) is .Ok(j) {
+                    let call_ = cardio.any(move j, cardio.sleep(std.time.seconds(5)))
+                    st_ = .W7 { kept_: ServeW7 { asked: move asked, l: move l, same, served, call_: move call_ } }
+                } else {
+                    let out_: str = "served $served, $same the same"
+                    for j in move asked { cardio.join_cancel(move j, mut cx) }
+                    l.close(mut cx)
+                    return .Done(move out_)
+                }
+            }
+            .W7 { kept_ } => {
+                let ServeW7 { asked, l, same, served, call_ } = move kept_
+                errdefer l.close(mut cx)
+                errdefer for j in move asked { cardio.join_cancel(move j, mut cx) }
+                match cardio.settle(try cardio.any_step(move call_, mut cx, cardio.join_step<Job, str>, cardio.join_cancel<Job, str>, cardio.sleep_step<Job, str>, cardio.sleep_cancel<Job, str>)) {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: ServeW7 { asked: move asked, l: move l, same, served, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let got_3: cardio.Either<str, ()> = cardio.ok(move got_2) ?? {
+                            let out_: str = "cancelled"
+                            for j in move asked { cardio.join_cancel(move j, mut cx) }
+                            l.close(mut cx)
+                            return .Done(move out_)
+                        }
+                        if (move got_3) is .First("same") {
+                            same += 1
+                            st_ = .B11 { kept_: ServeB11 { asked: move asked, l: move l, same, served } }
+                        } else {
+                            st_ = .B11 { kept_: ServeB11 { asked: move asked, l: move l, same, served } }
+                        }
+                    }
+                }
+            }
+            .B11 { kept_ } => {
+                let ServeB11 { asked, l, same, served } = move kept_
+                errdefer l.close(mut cx)
+                errdefer for j in move asked { cardio.join_cancel(move j, mut cx) }
+                st_ = .B6 { kept_: ServeB6 { asked: move asked, l: move l, same, served } }
+            }
+        }
+    }
+}
+
+fn serve_cancel(move state_: Serve, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { kept_ } => { let ServeB0 { .. } = move kept_ }
+        .B1 { kept_ } => { let ServeB1 { asked, l, .. } = move kept_; for j in move asked { cardio.join_cancel(move j, mut cx) }; l.close(mut cx) }
+        .W2 { kept_ } => { let ServeW2 { asked, l, call_, .. } = move kept_; cardio.accept_cancel(move call_, mut cx); for j in move asked { cardio.join_cancel(move j, mut cx) }; l.close(mut cx) }
+        .W4 { kept_ } => { let ServeW4 { asked, l, call_, .. } = move kept_; echo_cancel(move call_, mut cx); for j in move asked { cardio.join_cancel(move j, mut cx) }; l.close(mut cx) }
+        .B6 { kept_ } => { let ServeB6 { asked, l, .. } = move kept_; for j in move asked { cardio.join_cancel(move j, mut cx) }; l.close(mut cx) }
+        .W7 { kept_ } => { let ServeW7 { asked, l, call_, .. } = move kept_; cardio.any_cancel(move call_, mut cx, cardio.join_cancel<Job, str>, cardio.sleep_cancel<Job, str>); for j in move asked { cardio.join_cancel(move j, mut cx) }; l.close(mut cx) }
+        .B11 { kept_ } => { let ServeB11 { asked, l, .. } = move kept_; for j in move asked { cardio.join_cancel(move j, mut cx) }; l.close(mut cx) }
+    }
+}
+
+// From line 121.
+pub linear enum Echo {
+    B0 { c: cardio.Conn }
+    B1 { kept_: EchoB1 }
+    W2 { kept_: EchoW2 }
+    W7 { kept_: EchoW7 }
+}
+pub linear struct EchoB1 { buf: std.bytes.Bytes, c: cardio.Conn }
+pub linear struct EchoW2 { c: cardio.Conn, call_: cardio.Timeout<cardio.Read> }
+pub linear struct EchoW7 { c: cardio.Conn, call_: cardio.Write }
+fn echo(move c: cardio.Conn) -> Echo { .B0 { c: move c } }
+
+fn echo_step(move state_: Echo, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Echo, u64> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { c } => {
+                errdefer c.close(mut cx)
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                st_ = .B1 { kept_: EchoB1 { buf: move buf, c: move c } }
+            }
+            .B1 { kept_ } => {
+                let EchoB1 { buf, c } = move kept_
+                errdefer c.close(mut cx)
+                let call_ = cardio.timeout(std.time.seconds(60), cardio.read(c, move buf, 4096))
+                st_ = .W2 { kept_: EchoW2 { c: move c, call_: move call_ } }
+            }
+            .W2 { kept_ } => {
+                let EchoW2 { c, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.timeout_step(move call_, mut cx, cardio.read_step<Job, str>, cardio.read_cancel<Job, str>)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: EchoW2 { c: move c, call_: move call_ } }) }
+                    .Done(got) => {
+                        if got.n == 0 {
+                            let out_: u64 = 1
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        } else {
+                            let call_ = cardio.write(c, move got.buf)
+                            st_ = .W7 { kept_: EchoW7 { c: move c, call_: move call_ } }
+                        }
+                    }
+                }
+            }
+            .W7 { kept_ } => {
+                let EchoW7 { c, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.write_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: EchoW7 { c: move c, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let buf: std.bytes.Bytes = move got_1
+                        st_ = .B1 { kept_: EchoB1 { buf: move buf, c: move c } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn echo_cancel(move state_: Echo, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { c } => { c.close(mut cx) }
+        .B1 { kept_ } => { let EchoB1 { c, .. } = move kept_; c.close(mut cx) }
+        .W2 { kept_ } => { let EchoW2 { c, call_ } = move kept_; cardio.timeout_cancel(move call_, mut cx, cardio.read_cancel<Job, str>); c.close(mut cx) }
+        .W7 { kept_ } => { let EchoW7 { c, call_ } = move kept_; cardio.write_cancel(move call_, mut cx); c.close(mut cx) }
+    }
+}
+
+// From line 130.
+pub linear enum Client {
+    B0 { kept_: ClientB0 }
+    W0 { kept_: ClientW0 }
+    W1 { kept_: ClientW1 }
+    B3 { kept_: ClientB3 }
+    W4 { kept_: ClientW4 }
+}
+pub linear struct ClientB0 { i: u64, port: u16 }
+pub linear struct ClientW0 { i: u64, call_: cardio.Connect }
+pub linear struct ClientW1 { c: cardio.Conn, sent: str, call_: cardio.Write }
+pub linear struct ClientB3 { buf: std.bytes.Bytes, c: cardio.Conn, sent: str }
+pub linear struct ClientW4 { c: cardio.Conn, sent: str, call_: cardio.Read }
+fn client(port: u16, i: u64) -> Client { .B0 { kept_: ClientB0 { i, port } } }
+
+fn client_step(move state_: Client, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Client, str> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let ClientB0 { i, port } = move kept_
+                let call_ = cardio.connect(std.sys.SocketAddr.localhost(port))
+                st_ = .W0 { kept_: ClientW0 { i, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let ClientW0 { i, call_ } = move kept_
+                match cardio.connect_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: ClientW0 { i, call_: move call_ } }) }
+                    .Done(c) => {
+                        errdefer c.close(mut cx)
+                        let sent: str = "hello from $i"
+                        let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                        buf.push_str(sent)
+                        let call_ = cardio.write(c, move buf)
+                        st_ = .W1 { kept_: ClientW1 { c: move c, sent: move sent, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let ClientW1 { c, sent, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.write_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: ClientW1 { c: move c, sent: move sent, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let buf: std.bytes.Bytes = move got_1
+                        st_ = .B3 { kept_: ClientB3 { buf: move buf, c: move c, sent: move sent } }
+                    }
+                }
+            }
+            .B3 { kept_ } => {
+                let ClientB3 { buf, c, sent } = move kept_
+                errdefer c.close(mut cx)
+                if buf.len() < sent.len() {
+                    let call_ = cardio.read(c, move buf, 4096)
+                    st_ = .W4 { kept_: ClientW4 { c: move c, sent: move sent, call_: move call_ } }
+                } else {
+                    let back = buf.to_str() ?? "not text"
+                    let out_: str = if back == sent { "same" } else { "different" }
+                    c.close(mut cx)
+                    return .Done(move out_)
+                }
+            }
+            .W4 { kept_ } => {
+                let ClientW4 { c, sent, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.read_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: ClientW4 { c: move c, sent: move sent, call_: move call_ } }) }
+                    .Done(got) => {
+                        if got.n == 0 {
+                            let out_: str = "closed"
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        } else {
+                            let buf: std.bytes.Bytes = move got.buf
+                            st_ = .B3 { kept_: ClientB3 { buf: move buf, c: move c, sent: move sent } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn client_cancel(move state_: Client, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { kept_ } => { let ClientB0 { .. } = move kept_ }
+        .W0 { kept_ } => { let ClientW0 { call_, .. } = move kept_; cardio.connect_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let ClientW1 { c, call_, .. } = move kept_; cardio.write_cancel(move call_, mut cx); c.close(mut cx) }
+        .B3 { kept_ } => { let ClientB3 { c, .. } = move kept_; c.close(mut cx) }
+        .W4 { kept_ } => { let ClientW4 { c, call_, .. } = move kept_; cardio.read_cancel(move call_, mut cx); c.close(mut cx) }
+    }
+}
+
+// From line 146.
+pub linear enum ByHand {
+    B0 { n: u64 }
+    W0 { kept_: ByHandW0 }
+    W1 { kept_: ByHandW1 }
+}
+pub linear struct ByHandW0 { n: u64, call_: Turns }
+pub linear struct ByHandW1 { a: u64, call_: cardio.All<Turns, u64, Hold<str>, str> }
+fn by_hand(n: u64) -> ByHand { .B0 { n } }
+
+fn by_hand_step(move state_: ByHand, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ByHand, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = turns(n)
+                st_ = .W0 { kept_: ByHandW0 { n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let ByHandW0 { n, call_ } = move kept_
+                match turns_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: ByHandW0 { n, call_: move call_ } }) }
+                    .Done(a) => {
+                        let call_ = cardio.all(turns(n + 1), hold("x$n"))
+                        st_ = .W1 { kept_: ByHandW1 { a, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let ByHandW1 { a, call_ } = move kept_
+                match cardio.all_step(move call_, mut cx, turns_step<Job, str>, turns_cancel<Job, str>, hold_step<str, Job, str>, hold_cancel<str, Job, str>) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: ByHandW1 { a, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let (b, c) = move got_1
+                        let out_: str = "$a $b $c"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn by_hand_cancel(move state_: ByHand, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let ByHandW0 { call_, .. } = move kept_; turns_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let ByHandW1 { call_, .. } = move kept_; cardio.all_cancel(move call_, mut cx, turns_cancel<Job, str>, hold_cancel<str, Job, str>) }
+    }
+}
+

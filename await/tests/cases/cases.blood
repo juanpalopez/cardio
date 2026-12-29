@@ -1,0 +1,4024 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Every shape of code the translator takes apart. `twin_tests.blood` has the same functions in plain
+/// Blood, and compares the answers.
+namespace cases
+@derive(Copy, Eq, Show) pub enum Bad { Odd, Big }
+pub enum Shape { Dot, Line { len: u64 }, Named { name: str, at: u64 } }
+fn shape(n: u64) -> Shape { if n % 3 == 0 { .Dot } else if n % 3 == 1 { .Line { len: n } } else { .Named { name: "s$n", at: n } } }
+fn names(n: u64) -> Vec<str> { let v: Vec<str> = []; for i in 0..n { v.push("n$i") }; move v }
+pub linear struct File { id: u64 }
+fn open(id: u64) -> File { File { id } }
+fn shut(move f: File) { let File { .. } = move f }
+struct Team { people: Vec<str>, size: u64 }
+// From line 15.
+pub linear enum Checked {
+    B0 { n: u64 }
+    W0 { call_: Tick }
+}
+fn checked(n: u64) -> Checked { .B0 { n } }
+
+fn checked_step(move state_: Checked, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Checked, u64> fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = tick(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(x) => {
+                        if x > 90 { fail .Big }
+                        if x % 2 == 1 { fail .Odd }
+                        let out_: u64 = x
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn checked_cancel(move state_: Checked, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 21.
+pub linear enum Maybe {
+    B0 { n: u64 }
+    W0 { call_: Tick }
+}
+fn maybe(n: u64) -> Maybe { .B0 { n } }
+
+fn maybe_step(move state_: Maybe, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Maybe, Option<str>> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = tick(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(x) => {
+                        let out_: Option<str> = if x == 0 { .None } else { .Some("v$x") }
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn maybe_cancel(move state_: Maybe, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 25.
+pub linear enum Listing {
+    B0 { n: u64 }
+    W0 { call_: Tick }
+}
+fn listing(n: u64) -> Listing { .B0 { n } }
+
+fn listing_step(move state_: Listing, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Listing, Vec<str>> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = tick(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(x) => {
+                        let out_: Vec<str> = names(x)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn listing_cancel(move state_: Listing, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 31.
+pub linear enum Ranges {
+    B0 { n: u64 }
+    B1 { kept_: RangesB1 }
+    B3 { t: u64 }
+    W10 { kept_: RangesW10 }
+    B13 { kept_: RangesB13 }
+    B15 { kept_: RangesB15 }
+    W18 { kept_: RangesW18 }
+}
+pub linear struct RangesB1 { at_1: u64, end_2: u64, t: u64 }
+pub linear struct RangesW10 { at_1: u64, end_2: u64, i: u64, t: u64, call_: Tick }
+pub linear struct RangesB13 { at_1: u64, at_3: u64, end_2: u64, end_4: u64, t: u64 }
+pub linear struct RangesB15 { at_1: u64, end_2: u64, t: u64 }
+pub linear struct RangesW18 { at_1: u64, at_3: u64, end_2: u64, end_4: u64, t: u64, call_: Tick }
+fn ranges(n: u64) -> Ranges { .B0 { n } }
+
+fn ranges_step(move state_: Ranges, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Ranges, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let t: u64 = 0
+                let at_1: u64 = 0
+                let end_2: u64 = n
+                st_ = .B1 { kept_: RangesB1 { at_1, end_2, t } }
+            }
+            .B1 { kept_ } => {
+                let RangesB1 { at_1, end_2, t } = move kept_
+                if at_1 < end_2 {
+                    let i: u64 = at_1
+                    at_1 += 1
+                    if i == 2 {
+                        st_ = .B1 { kept_: RangesB1 { at_1, end_2, t } }
+                    } else {
+                        if i == 6 {
+                            st_ = .B3 { t }
+                        } else {
+                            let call_ = tick(i)
+                            st_ = .W10 { kept_: RangesW10 { at_1, end_2, i, t, call_: move call_ } }
+                        }
+                    }
+                } else {
+                    st_ = .B3 { t }
+                }
+            }
+            .B3 { t } => {
+                let out_: u64 = t
+                return .Done(move out_)
+            }
+            .W10 { kept_ } => {
+                let RangesW10 { at_1, end_2, i, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W10 { kept_: RangesW10 { at_1, end_2, i, t, call_: move call_ } }) }
+                    .Done(x) => {
+                        t += x * 10
+                        let at_3: u64 = 1
+                        let end_4: u64 = i
+                        st_ = .B13 { kept_: RangesB13 { at_1, at_3, end_2, end_4, t } }
+                    }
+                }
+            }
+            .B13 { kept_ } => {
+                let RangesB13 { at_1, at_3, end_2, end_4, t } = move kept_
+                if at_3 <= end_4 {
+                    let j: u64 = at_3
+                    at_3 += 1
+                    if j == 4 {
+                        st_ = .B15 { kept_: RangesB15 { at_1, end_2, t } }
+                    } else {
+                        let call_ = tick(j)
+                        st_ = .W18 { kept_: RangesW18 { at_1, at_3, end_2, end_4, t, call_: move call_ } }
+                    }
+                } else {
+                    st_ = .B15 { kept_: RangesB15 { at_1, end_2, t } }
+                }
+            }
+            .B15 { kept_ } => {
+                let RangesB15 { at_1, end_2, t } = move kept_
+                st_ = .B1 { kept_: RangesB1 { at_1, end_2, t } }
+            }
+            .W18 { kept_ } => {
+                let RangesW18 { at_1, at_3, end_2, end_4, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W18 { kept_: RangesW18 { at_1, at_3, end_2, end_4, t, call_: move call_ } }) }
+                    .Done(y) => {
+                        t += y
+                        st_ = .B13 { kept_: RangesB13 { at_1, at_3, end_2, end_4, t } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ranges_cancel(move state_: Ranges, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let RangesB1 { .. } = move kept_ }
+        .B3 { .. } => {}
+        .W10 { kept_ } => { let RangesW10 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B13 { kept_ } => { let RangesB13 { .. } = move kept_ }
+        .B15 { kept_ } => { let RangesB15 { .. } = move kept_ }
+        .W18 { kept_ } => { let RangesW18 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 47.
+pub linear enum List {
+    B0 { n: u64 }
+    B1 { kept_: ListB1 }
+    W2 { kept_: ListW2 }
+}
+pub linear struct ListB1 { all: Vec<str>, at_1: u64, out: str }
+pub linear struct ListW2 { all: Vec<str>, at_1: u64, name: str, out: str, call_: Tick }
+fn list(n: u64) -> List { .B0 { n } }
+
+fn list_step(move state_: List, mut cx: cardio.Cx<Job, str>) -> cardio.Step<List, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let all: Vec<str> = names(n)
+                let out: str = ""
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: ListB1 { all: move all, at_1, out: move out } }
+            }
+            .B1 { kept_ } => {
+                let ListB1 { all, at_1, out } = move kept_
+                if at_1 < all.len() {
+                    let name: str = all[at_1].clone()
+                    at_1 += 1
+                    let call_ = tick(name.len())
+                    st_ = .W2 { kept_: ListW2 { all: move all, at_1, name: move name, out: move out, call_: move call_ } }
+                } else {
+                    let out_: str = "$out${all.len()}"
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let ListW2 { all, at_1, name, out, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ListW2 { all: move all, at_1, name: move name, out: move out, call_: move call_ } }) }
+                    .Done(k) => {
+                        out.push("$name:$k ")
+                        st_ = .B1 { kept_: ListB1 { all: move all, at_1, out: move out } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn list_cancel(move state_: List, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let ListB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let ListW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 57.
+pub linear enum ListUntyped {
+    B0 { n: u64 }
+    B1 { kept_: ListUntypedB1 }
+    W2 { kept_: ListUntypedW2 }
+}
+pub linear struct ListUntypedB1 { at_1: u64, t: u64, team: Team }
+pub linear struct ListUntypedW2 { at_1: u64, t: u64, team: Team, call_: Tick }
+fn list_untyped(n: u64) -> ListUntyped { .B0 { n } }
+
+fn list_untyped_step(move state_: ListUntyped, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ListUntyped, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let team: Team = Team { people: names(n), size: n }
+                let t: u64 = 0
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: ListUntypedB1 { at_1, t, team: move team } }
+            }
+            .B1 { kept_ } => {
+                let ListUntypedB1 { at_1, t, team } = move kept_
+                if at_1 < team.people.len() {
+                    let p = team.people[at_1].clone()
+                    at_1 += 1
+                    t += await_len(p)
+                    let call_ = tick(p.len())
+                    st_ = .W2 { kept_: ListUntypedW2 { at_1, t, team: move team, call_: move call_ } }
+                } else {
+                    let out_: u64 = t + team.size
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let ListUntypedW2 { at_1, t, team, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ListUntypedW2 { at_1, t, team: move team, call_: move call_ } }) }
+                    .Done(k) => {
+                        t += k
+                        st_ = .B1 { kept_: ListUntypedB1 { at_1, t, team: move team } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn list_untyped_cancel(move state_: ListUntyped, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let ListUntypedB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let ListUntypedW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+fn await_len(s: str) -> u64 { s.len() }
+// From line 68.
+pub linear enum ListMoved {
+    B0 { n: u64 }
+    B1 { kept_: ListMovedB1 }
+    W2 { kept_: ListMovedW2 }
+    B3 { out: str }
+}
+pub linear struct ListMovedB1 { list_2: Vec<str>, out: str }
+pub linear struct ListMovedW2 { list_2: Vec<str>, name: str, out: str, call_: Tick }
+fn list_moved(n: u64) -> ListMoved { .B0 { n } }
+
+fn list_moved_step(move state_: ListMoved, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ListMoved, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let all: Vec<str> = names(n)
+                let out: str = ""
+                let list_2: Vec<str> = move all
+                list_2.reverse()
+                st_ = .B1 { kept_: ListMovedB1 { list_2: move list_2, out: move out } }
+            }
+            .B1 { kept_ } => {
+                let ListMovedB1 { list_2, out } = move kept_
+                match try list_2.pop() {
+                    .Ok(name) => {
+                        let call_ = tick(1)
+                        st_ = .W2 { kept_: ListMovedW2 { list_2: move list_2, name: move name, out: move out, call_: move call_ } }
+                    }
+                    .Err(_) => {
+                        st_ = .B3 { out: move out }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let ListMovedW2 { list_2, name, out, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ListMovedW2 { list_2: move list_2, name: move name, out: move out, call_: move call_ } }) }
+                    .Done(k) => {
+                        if name == "n3" {
+                            st_ = .B3 { out: move out }
+                        } else {
+                            out.push("$name$k")
+                            st_ = .B1 { kept_: ListMovedB1 { list_2: move list_2, out: move out } }
+                        }
+                    }
+                }
+            }
+            .B3 { out } => {
+                let out_: str = out
+                return .Done(move out_)
+            }
+        }
+    }
+}
+
+fn list_moved_cancel(move state_: ListMoved, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let ListMovedB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let ListMovedW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B3 { .. } => {}
+    }
+}
+
+// From line 78.
+pub linear enum ListAwaited {
+    B0 { n: u64 }
+    W0 { kept_: ListAwaitedW0 }
+    B1 { kept_: ListAwaitedB1 }
+    W2 { kept_: ListAwaitedW2 }
+}
+pub linear struct ListAwaitedW0 { out: str, call_: Listing }
+pub linear struct ListAwaitedB1 { at_1: u64, list_2: Vec<str>, out: str }
+pub linear struct ListAwaitedW2 { at_1: u64, list_2: Vec<str>, name: str, out: str, call_: Tick }
+fn list_awaited(n: u64) -> ListAwaited { .B0 { n } }
+
+fn list_awaited_step(move state_: ListAwaited, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ListAwaited, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let out: str = ""
+                let call_ = listing(n)
+                st_ = .W0 { kept_: ListAwaitedW0 { out: move out, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let ListAwaitedW0 { out, call_ } = move kept_
+                match listing_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: ListAwaitedW0 { out: move out, call_: move call_ } }) }
+                    .Done(list_2) => {
+                        let at_1: u64 = 0
+                        st_ = .B1 { kept_: ListAwaitedB1 { at_1, list_2: move list_2, out: move out } }
+                    }
+                }
+            }
+            .B1 { kept_ } => {
+                let ListAwaitedB1 { at_1, list_2, out } = move kept_
+                if at_1 < list_2.len() {
+                    let name: str = list_2[at_1].clone()
+                    at_1 += 1
+                    let call_ = tick(1)
+                    st_ = .W2 { kept_: ListAwaitedW2 { at_1, list_2: move list_2, name: move name, out: move out, call_: move call_ } }
+                } else {
+                    let out_: str = out
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let ListAwaitedW2 { at_1, list_2, name, out, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ListAwaitedW2 { at_1, list_2: move list_2, name: move name, out: move out, call_: move call_ } }) }
+                    .Done(_) => {
+                        out.push(name)
+                        st_ = .B1 { kept_: ListAwaitedB1 { at_1, list_2: move list_2, out: move out } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn list_awaited_cancel(move state_: ListAwaited, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let ListAwaitedW0 { call_, .. } = move kept_; listing_cancel(move call_, mut cx) }
+        .B1 { kept_ } => { let ListAwaitedB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let ListAwaitedW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 86.
+pub linear enum ListCalled {
+    B0 { n: u64 }
+    B1 { kept_: ListCalledB1 }
+    W2 { kept_: ListCalledW2 }
+}
+pub linear struct ListCalledB1 { at_1: u64, list_2: Vec<str>, out: str }
+pub linear struct ListCalledW2 { at_1: u64, list_2: Vec<str>, name: str, out: str, call_: Tick }
+fn list_called(n: u64) -> ListCalled { .B0 { n } }
+
+fn list_called_step(move state_: ListCalled, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ListCalled, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let out: str = ""
+                let list_2: Vec<str> = names(n)
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: ListCalledB1 { at_1, list_2: move list_2, out: move out } }
+            }
+            .B1 { kept_ } => {
+                let ListCalledB1 { at_1, list_2, out } = move kept_
+                if at_1 < list_2.len() {
+                    let name: str = list_2[at_1].clone()
+                    at_1 += 1
+                    let call_ = tick(1)
+                    st_ = .W2 { kept_: ListCalledW2 { at_1, list_2: move list_2, name: move name, out: move out, call_: move call_ } }
+                } else {
+                    let out_: str = out
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let ListCalledW2 { at_1, list_2, name, out, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ListCalledW2 { at_1, list_2: move list_2, name: move name, out: move out, call_: move call_ } }) }
+                    .Done(_) => {
+                        out.push(name)
+                        st_ = .B1 { kept_: ListCalledB1 { at_1, list_2: move list_2, out: move out } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn list_called_cancel(move state_: ListCalled, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let ListCalledB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let ListCalledW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 95.
+pub linear enum Shapes {
+    B0 { n: u64 }
+    W3 { call_: Tick }
+    W5 { kept_: ShapesW5 }
+    W7 { call_: Tick }
+}
+pub linear struct ShapesW5 { len: u64, call_: Tick }
+fn shapes(n: u64) -> Shapes { .B0 { n } }
+
+fn shapes_step(move state_: Shapes, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Shapes, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let s: Shape = shape(n)
+                match s {
+                    .Dot => {
+                        let out_: str = "dot ${n}"
+                        return .Done(move out_)
+                    }
+                    .Line { len } if len > 5 => {
+                        let call_ = tick(len)
+                        st_ = .W3 { call_: move call_ }
+                    }
+                    .Line { len } => {
+                        let call_ = tick(1)
+                        st_ = .W5 { kept_: ShapesW5 { len, call_: move call_ } }
+                    }
+                    .Named { name, at } => {
+                        let call_ = tick(name.len() + at)
+                        st_ = .W7 { call_: move call_ }
+                    }
+                }
+            }
+            .W3 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: str = "long $k"
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let ShapesW5 { len, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: ShapesW5 { len, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: str = "line ${len + k}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W7 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W7 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: str = "named $k"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shapes_cancel(move state_: Shapes, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W3 { call_ } => { tick_cancel(move call_, mut cx) }
+        .W5 { kept_ } => { let ShapesW5 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W7 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 113.
+pub linear enum ShapesMoved {
+    B0 { n: u64 }
+    B1 { text: str }
+    W2 { kept_: ShapesMovedW2 }
+    W4 { call_: Label }
+}
+pub linear struct ShapesMovedW2 { name: str, call_: Tick }
+fn shapes_moved(n: u64) -> ShapesMoved { .B0 { n } }
+
+fn shapes_moved_step(move state_: ShapesMoved, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ShapesMoved, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let s: Shape = shape(n)
+                match move s {
+                    .Named { name, at: at } => {
+                        let call_ = tick(at)
+                        st_ = .W2 { kept_: ShapesMovedW2 { name: move name, call_: move call_ } }
+                    }
+                    .Line { .. } => {
+                        let call_ = label(n)
+                        st_ = .W4 { call_: move call_ }
+                    }
+                    .Dot => {
+                        let text: str = "dot"
+                        st_ = .B1 { text: move text }
+                    }
+                }
+            }
+            .B1 { text } => {
+                let out_: str = "<$text>"
+                return .Done(move out_)
+            }
+            .W2 { kept_ } => {
+                let ShapesMovedW2 { name, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ShapesMovedW2 { name: move name, call_: move call_ } }) }
+                    .Done(k) => {
+                        let text: str = "$name/$k"
+                        st_ = .B1 { text: move text }
+                    }
+                }
+            }
+            .W4 { call_ } => {
+                match label_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { call_: move call_ }) }
+                    .Done(text) => {
+                        st_ = .B1 { text: move text }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn shapes_moved_cancel(move state_: ShapesMoved, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { .. } => {}
+        .W2 { kept_ } => { let ShapesMovedW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W4 { call_ } => { label_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 125.
+pub linear enum Label {
+    B0 { n: u64 }
+    W0 { call_: Tick }
+}
+fn label(n: u64) -> Label { .B0 { n } }
+
+fn label_step(move state_: Label, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Label, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = tick(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: str = "label$k"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn label_cancel(move state_: Label, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 129.
+pub linear enum Results {
+    B0 { n: u64 }
+    W0 { call_: Checked }
+    W3 { kept_: ResultsW3 }
+    W6 { call_: Tick }
+}
+pub linear struct ResultsW3 { x: u64, call_: Tick }
+fn results(n: u64) -> Results { .B0 { n } }
+
+fn results_step(move state_: Results, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Results, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = checked(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try checked_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(x) => {
+                                let call_ = tick(1)
+                                st_ = .W3 { kept_: ResultsW3 { x, call_: move call_ } }
+                            }
+                            .Err(.Odd) => {
+                                let out_: str = "odd"
+                                return .Done(move out_)
+                            }
+                            .Err(e) => {
+                                let call_ = tick(7)
+                                st_ = .W6 { call_: move call_ }
+                            }
+                        }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let ResultsW3 { x, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: ResultsW3 { x, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: str = "ok ${x + k}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W6 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: str = "err $k"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn results_cancel(move state_: Results, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { checked_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let ResultsW3 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W6 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 139.
+pub linear enum Options {
+    B0 { n: u64 }
+    W0 { call_: Maybe }
+    W3 { kept_: OptionsW3 }
+}
+pub linear struct OptionsW3 { v: str, call_: Tick }
+fn options(n: u64) -> Options { .B0 { n } }
+
+fn options_step(move state_: Options, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Options, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = maybe(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Some(v) => {
+                                let call_ = tick(3)
+                                st_ = .W3 { kept_: OptionsW3 { v: move v, call_: move call_ } }
+                            }
+                            .None => {
+                                let out_: str = "none"
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let OptionsW3 { v, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: OptionsW3 { v: move v, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: str = "$v+$k"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn options_cancel(move state_: Options, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { maybe_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let OptionsW3 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 145.
+pub linear enum IfIs {
+    B0 { n: u64 }
+    W0 { kept_: IfIsW0 }
+    W1 { kept_: IfIsW1 }
+    B3 { out: str }
+    W6 { call_: Tick }
+    B8 { out: str }
+}
+pub linear struct IfIsW0 { n: u64, out: str, call_: Maybe }
+pub linear struct IfIsW1 { v: str, call_: Tick }
+fn if_is(n: u64) -> IfIs { .B0 { n } }
+
+fn if_is_step(move state_: IfIs, mut cx: cardio.Cx<Job, str>) -> cardio.Step<IfIs, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let out: str = "-"
+                let call_ = maybe(n)
+                st_ = .W0 { kept_: IfIsW0 { n, out: move out, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let IfIsW0 { n, out, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: IfIsW0 { n, out: move out, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        if move got_1 is .Some(v) {
+                            let call_ = tick(2)
+                            st_ = .W1 { kept_: IfIsW1 { v: move v, call_: move call_ } }
+                        } else {
+                            if n == 0 {
+                                let call_ = tick(9)
+                                st_ = .W6 { call_: move call_ }
+                            } else {
+                                st_ = .B8 { out: move out }
+                            }
+                        }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let IfIsW1 { v, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: IfIsW1 { v: move v, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out: str = "$v$k"
+                        st_ = .B3 { out: move out }
+                    }
+                }
+            }
+            .B3 { out } => {
+                let out_: str = out
+                return .Done(move out_)
+            }
+            .W6 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out: str = "zero$k"
+                        st_ = .B8 { out: move out }
+                    }
+                }
+            }
+            .B8 { out } => {
+                st_ = .B3 { out: move out }
+            }
+        }
+    }
+}
+
+fn if_is_cancel(move state_: IfIs, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let IfIsW0 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let IfIsW1 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B3 { .. } => {}
+        .W6 { call_ } => { tick_cancel(move call_, mut cx) }
+        .B8 { .. } => {}
+    }
+}
+
+// From line 156.
+pub linear enum WhileIs {
+    B0 { n: u64 }
+    B1 { kept_: WhileIsB1 }
+    W1 { kept_: WhileIsW1 }
+    B3 { t: u64 }
+    W5 { kept_: WhileIsW5 }
+}
+pub linear struct WhileIsB1 { left: u64, t: u64 }
+pub linear struct WhileIsW1 { left: u64, t: u64, call_: Maybe }
+pub linear struct WhileIsW5 { left: u64, t: u64, call_: Tick }
+fn while_is(n: u64) -> WhileIs { .B0 { n } }
+
+fn while_is_step(move state_: WhileIs, mut cx: cardio.Cx<Job, str>) -> cardio.Step<WhileIs, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let left: u64 = n
+                let t: u64 = 0
+                st_ = .B1 { kept_: WhileIsB1 { left, t } }
+            }
+            .B1 { kept_ } => {
+                let WhileIsB1 { left, t } = move kept_
+                let call_ = maybe(left)
+                st_ = .W1 { kept_: WhileIsW1 { left, t, call_: move call_ } }
+            }
+            .W1 { kept_ } => {
+                let WhileIsW1 { left, t, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: WhileIsW1 { left, t, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        if move got_1 is .Some(v) {
+                            t += v.len()
+                            left -= 1
+                            if left == 3 {
+                                let call_ = tick(100)
+                                st_ = .W5 { kept_: WhileIsW5 { left, t, call_: move call_ } }
+                            } else {
+                                if t > 160 {
+                                    st_ = .B3 { t }
+                                } else {
+                                    st_ = .B1 { kept_: WhileIsB1 { left, t } }
+                                }
+                            }
+                        } else {
+                            st_ = .B3 { t }
+                        }
+                    }
+                }
+            }
+            .B3 { t } => {
+                let out_: u64 = t
+                return .Done(move out_)
+            }
+            .W5 { kept_ } => {
+                let WhileIsW5 { left, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: WhileIsW5 { left, t, call_: move call_ } }) }
+                    .Done(k) => {
+                        t += k
+                        st_ = .B1 { kept_: WhileIsB1 { left, t } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn while_is_cancel(move state_: WhileIs, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let WhileIsB1 { .. } = move kept_ }
+        .W1 { kept_ } => { let WhileIsW1 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+        .B3 { .. } => {}
+        .W5 { kept_ } => { let WhileIsW5 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 168.
+pub linear enum Mixed {
+    B0 { n: u64 }
+    B1 { kept_: MixedB1 }
+    B4 { kept_: MixedB4 }
+    W5 { kept_: MixedW5 }
+    W10 { kept_: MixedW10 }
+    B16 { kept_: MixedB16 }
+    W17 { kept_: MixedW17 }
+    W20 { kept_: MixedW20 }
+    B22 { kept_: MixedB22 }
+}
+pub linear struct MixedB1 { at_1: u64, end_2: u64, n: u64, t: u64 }
+pub linear struct MixedB4 { at_1: u64, end_2: u64, n: u64, t: u64 }
+pub linear struct MixedW5 { at_1: u64, end_2: u64, n: u64, t: u64, call_: Checked }
+pub linear struct MixedW10 { at_1: u64, end_2: u64, n: u64, t: u64, call_: Tick }
+pub linear struct MixedB16 { at_1: u64, end_2: u64, i: u64, n: u64, t: u64 }
+pub linear struct MixedW17 { at_1: u64, end_2: u64, i: u64, n: u64, t: u64, call_: Tick }
+pub linear struct MixedW20 { at_1: u64, end_2: u64, n: u64, t: u64, call_: Checked }
+pub linear struct MixedB22 { at_1: u64, end_2: u64, n: u64, t: u64 }
+fn mixed(n: u64) -> Mixed { .B0 { n } }
+
+fn mixed_step(move state_: Mixed, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Mixed, u64> fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let t: u64 = 0
+                let at_1: u64 = 0
+                let end_2: u64 = n
+                st_ = .B1 { kept_: MixedB1 { at_1, end_2, n, t } }
+            }
+            .B1 { kept_ } => {
+                let MixedB1 { at_1, end_2, n, t } = move kept_
+                if at_1 < end_2 {
+                    let i: u64 = at_1
+                    at_1 += 1
+                    match i % 4 {
+                        0 => {
+                            let call_ = checked(i)
+                            st_ = .W5 { kept_: MixedW5 { at_1, end_2, n, t, call_: move call_ } }
+                        }
+                        1 => {
+                            if n == 7 {
+                                let out_: u64 = t
+                                return .Done(move out_)
+                            } else {
+                                let call_ = tick(1)
+                                st_ = .W10 { kept_: MixedW10 { at_1, end_2, n, t, call_: move call_ } }
+                            }
+                        }
+                        2 => {
+                            st_ = .B1 { kept_: MixedB1 { at_1, end_2, n, t } }
+                        }
+                        _ => {
+                            match shape(i) {
+                                .Dot => {
+                                    let call_ = tick(5)
+                                    st_ = .W17 { kept_: MixedW17 { at_1, end_2, i, n, t, call_: move call_ } }
+                                }
+                                _ => {
+                                    st_ = .B16 { kept_: MixedB16 { at_1, end_2, i, n, t } }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    let out_: u64 = t
+                    return .Done(move out_)
+                }
+            }
+            .B4 { kept_ } => {
+                let MixedB4 { at_1, end_2, n, t } = move kept_
+                t += 1000
+                st_ = .B1 { kept_: MixedB1 { at_1, end_2, n, t } }
+            }
+            .W5 { kept_ } => {
+                let MixedW5 { at_1, end_2, n, t, call_ } = move kept_
+                match checked_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: MixedW5 { at_1, end_2, n, t, call_: move call_ } }) }
+                    .Done(x) => {
+                        t += x
+                        st_ = .B4 { kept_: MixedB4 { at_1, end_2, n, t } }
+                    }
+                }
+            }
+            .W10 { kept_ } => {
+                let MixedW10 { at_1, end_2, n, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W10 { kept_: MixedW10 { at_1, end_2, n, t, call_: move call_ } }) }
+                    .Done(_) => {
+                        t += 1
+                        st_ = .B4 { kept_: MixedB4 { at_1, end_2, n, t } }
+                    }
+                }
+            }
+            .B16 { kept_ } => {
+                let MixedB16 { at_1, end_2, i, n, t } = move kept_
+                if i == 11 {
+                    let call_ = checked(i)
+                    st_ = .W20 { kept_: MixedW20 { at_1, end_2, n, t, call_: move call_ } }
+                } else {
+                    st_ = .B22 { kept_: MixedB22 { at_1, end_2, n, t } }
+                }
+            }
+            .W17 { kept_ } => {
+                let MixedW17 { at_1, end_2, i, n, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W17 { kept_: MixedW17 { at_1, end_2, i, n, t, call_: move call_ } }) }
+                    .Done(k) => {
+                        t += k
+                        st_ = .B16 { kept_: MixedB16 { at_1, end_2, i, n, t } }
+                    }
+                }
+            }
+            .W20 { kept_ } => {
+                let MixedW20 { at_1, end_2, n, t, call_ } = move kept_
+                match checked_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W20 { kept_: MixedW20 { at_1, end_2, n, t, call_: move call_ } }) }
+                    .Done(y) => {
+                        t += y
+                        st_ = .B22 { kept_: MixedB22 { at_1, end_2, n, t } }
+                    }
+                }
+            }
+            .B22 { kept_ } => {
+                let MixedB22 { at_1, end_2, n, t } = move kept_
+                st_ = .B4 { kept_: MixedB4 { at_1, end_2, n, t } }
+            }
+        }
+    }
+}
+
+fn mixed_cancel(move state_: Mixed, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let MixedB1 { .. } = move kept_ }
+        .B4 { kept_ } => { let MixedB4 { .. } = move kept_ }
+        .W5 { kept_ } => { let MixedW5 { call_, .. } = move kept_; checked_cancel(move call_, mut cx) }
+        .W10 { kept_ } => { let MixedW10 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B16 { kept_ } => { let MixedB16 { .. } = move kept_ }
+        .W17 { kept_ } => { let MixedW17 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W20 { kept_ } => { let MixedW20 { call_, .. } = move kept_; checked_cancel(move call_, mut cx) }
+        .B22 { kept_ } => { let MixedB22 { .. } = move kept_ }
+    }
+}
+
+// From line 187.
+pub linear enum ValueIf {
+    B0 { n: u64 }
+    W1 { call_: Tick }
+    B3 { x: u64 }
+    W7 { call_: Tick }
+}
+fn value_if(n: u64) -> ValueIf { .B0 { n } }
+
+fn value_if_step(move state_: ValueIf, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ValueIf, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                if n > 3 {
+                    let call_ = tick(n)
+                    st_ = .W1 { call_: move call_ }
+                } else {
+                    let x: u64 = n * 100
+                    st_ = .B3 { x }
+                }
+            }
+            .W1 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { call_: move call_ }) }
+                    .Done(x) => {
+                        st_ = .B3 { x }
+                    }
+                }
+            }
+            .B3 { x } => {
+                if x > 400 {
+                    let out_: u64 = 1
+                    return .Done(move out_)
+                } else {
+                    let call_ = tick(x + 1)
+                    st_ = .W7 { call_: move call_ }
+                }
+            }
+            .W7 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W7 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let out_: u64 = move got_1
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn value_if_cancel(move state_: ValueIf, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W1 { call_ } => { tick_cancel(move call_, mut cx) }
+        .B3 { .. } => {}
+        .W7 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 192.
+pub linear enum Forever {
+    B0 { n: u64 }
+    B1 { kept_: ForeverB1 }
+    W2 { kept_: ForeverW2 }
+}
+pub linear struct ForeverB1 { i: u64, n: u64 }
+pub linear struct ForeverW2 { i: u64, n: u64, call_: Tick }
+fn forever(n: u64) -> Forever { .B0 { n } }
+
+fn forever_step(move state_: Forever, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Forever, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let i: u64 = 0
+                st_ = .B1 { kept_: ForeverB1 { i, n } }
+            }
+            .B1 { kept_ } => {
+                let ForeverB1 { i, n } = move kept_
+                i += 1
+                let call_ = tick(i)
+                st_ = .W2 { kept_: ForeverW2 { i, n, call_: move call_ } }
+            }
+            .W2 { kept_ } => {
+                let ForeverW2 { i, n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ForeverW2 { i, n, call_: move call_ } }) }
+                    .Done(k) => {
+                        if k > n {
+                            let out_: u64 = k
+                            return .Done(move out_)
+                        } else {
+                            st_ = .B1 { kept_: ForeverB1 { i, n } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn forever_cancel(move state_: Forever, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let ForeverB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let ForeverW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 201.
+pub linear enum Plain {
+    B0 { n: u64 }
+    W0 { call_: Tick }
+}
+fn plain(n: u64) -> Plain { .B0 { n } }
+
+fn plain_step(move state_: Plain, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Plain, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let t: u64 = 0
+                for i in 0..n {
+                    match i {
+                        0 => {}
+                        3 => break
+                        _ => { t += i }
+                    }
+                }
+                let call_ = tick(t)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: u64 = k
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn plain_cancel(move state_: Plain, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 214.
+pub linear enum Files {
+    B0 { n: u64 }
+    B1 { kept_: FilesB1 }
+    W2 { kept_: FilesW2 }
+    B3 { t: u64 }
+    B8 { kept_: FilesB8 }
+    W10 { kept_: FilesW10 }
+    B12 { kept_: FilesB12 }
+    B16 { kept_: FilesB16 }
+    B20 { t: u64 }
+    B26 { kept_: FilesB26 }
+    W27 { kept_: FilesW27 }
+    B29 { kept_: FilesB29 }
+    B31 { kept_: FilesB31 }
+}
+pub linear struct FilesB1 { at_1: u64, end_2: u64, n: u64, t: u64 }
+pub linear struct FilesW2 { at_1: u64, end_2: u64, f: File, n: u64, t: u64, call_: Tick }
+pub linear struct FilesB8 { at_1: u64, end_2: u64, n: u64, t: u64 }
+pub linear struct FilesW10 { at_1: u64, end_2: u64, f: File, k: u64, n: u64, t: u64, call_: Checked }
+pub linear struct FilesB12 { at_1: u64, end_2: u64, f: File, k: u64, n: u64, t: u64 }
+pub linear struct FilesB16 { at_1: u64, end_2: u64, f: File, k: u64, n: u64, t: u64 }
+pub linear struct FilesB26 { at_1: u64, end_2: u64, f: File, k: u64, n: u64, t: u64 }
+pub linear struct FilesW27 { at_1: u64, end_2: u64, f: File, g: File, k: u64, n: u64, t: u64, call_: Tick }
+pub linear struct FilesB29 { at_1: u64, end_2: u64, f: File, k: u64, n: u64, t: u64 }
+pub linear struct FilesB31 { at_1: u64, end_2: u64, n: u64, t: u64 }
+fn files(n: u64) -> Files { .B0 { n } }
+
+fn files_step(move state_: Files, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Files, u64> fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let t: u64 = 0
+                let at_1: u64 = 0
+                let end_2: u64 = n
+                st_ = .B1 { kept_: FilesB1 { at_1, end_2, n, t } }
+            }
+            .B1 { kept_ } => {
+                let FilesB1 { at_1, end_2, n, t } = move kept_
+                if at_1 < end_2 {
+                    let i: u64 = at_1
+                    at_1 += 1
+                    let f: File = open(i)
+                    errdefer shut(move f)
+                    let call_ = tick(f.id)
+                    st_ = .W2 { kept_: FilesW2 { at_1, end_2, f: move f, n, t, call_: move call_ } }
+                } else {
+                    st_ = .B3 { t }
+                }
+            }
+            .W2 { kept_ } => {
+                let FilesW2 { at_1, end_2, f, n, t, call_ } = move kept_
+                errdefer shut(move f)
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: FilesW2 { at_1, end_2, f: move f, n, t, call_: move call_ } }) }
+                    .Done(k) => {
+                        if k == 2 {
+                            shut(move f)
+                            st_ = .B8 { kept_: FilesB8 { at_1, end_2, n, t } }
+                        } else {
+                            if k == 9 {
+                                let call_ = checked(9)
+                                st_ = .W10 { kept_: FilesW10 { at_1, end_2, f: move f, k, n, t, call_: move call_ } }
+                            } else {
+                                st_ = .B12 { kept_: FilesB12 { at_1, end_2, f: move f, k, n, t } }
+                            }
+                        }
+                    }
+                }
+            }
+            .B3 { t } => {
+                let out_: u64 = t
+                return .Done(move out_)
+            }
+            .B8 { kept_ } => {
+                let FilesB8 { at_1, end_2, n, t } = move kept_
+                st_ = .B1 { kept_: FilesB1 { at_1, end_2, n, t } }
+            }
+            .W10 { kept_ } => {
+                let FilesW10 { at_1, end_2, f, k, n, t, call_ } = move kept_
+                errdefer shut(move f)
+                match checked_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W10 { kept_: FilesW10 { at_1, end_2, f: move f, k, n, t, call_: move call_ } }) }
+                    .Done(_) => {
+                        t += 1
+                        st_ = .B12 { kept_: FilesB12 { at_1, end_2, f: move f, k, n, t } }
+                    }
+                }
+            }
+            .B12 { kept_ } => {
+                let FilesB12 { at_1, end_2, f, k, n, t } = move kept_
+                errdefer shut(move f)
+                if n == 13 {
+                    if k == 5 {
+                        shut(move f)
+                        st_ = .B20 { t }
+                    } else {
+                        st_ = .B16 { kept_: FilesB16 { at_1, end_2, f: move f, k, n, t } }
+                    }
+                } else {
+                    st_ = .B16 { kept_: FilesB16 { at_1, end_2, f: move f, k, n, t } }
+                }
+            }
+            .B16 { kept_ } => {
+                let FilesB16 { at_1, end_2, f, k, n, t } = move kept_
+                errdefer shut(move f)
+                if n == 14 && k == 5 {
+                    let out_: u64 = t
+                    shut(move f)
+                    return .Done(move out_)
+                } else {
+                    match k {
+                        4 => {
+                            let g: File = open(100)
+                            errdefer shut(move g)
+                            let call_ = tick(1)
+                            st_ = .W27 { kept_: FilesW27 { at_1, end_2, f: move f, g: move g, k, n, t, call_: move call_ } }
+                        }
+                        _ => {
+                            st_ = .B26 { kept_: FilesB26 { at_1, end_2, f: move f, k, n, t } }
+                        }
+                    }
+                }
+            }
+            .B20 { t } => {
+                st_ = .B3 { t }
+            }
+            .B26 { kept_ } => {
+                let FilesB26 { at_1, end_2, f, k, n, t } = move kept_
+                errdefer shut(move f)
+                t += k
+                shut(move f)
+                st_ = .B31 { kept_: FilesB31 { at_1, end_2, n, t } }
+            }
+            .W27 { kept_ } => {
+                let FilesW27 { at_1, end_2, f, g, k, n, t, call_ } = move kept_
+                errdefer shut(move f)
+                errdefer shut(move g)
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W27 { kept_: FilesW27 { at_1, end_2, f: move f, g: move g, k, n, t, call_: move call_ } }) }
+                    .Done(z) => {
+                        t += z + g.id
+                        shut(move g)
+                        st_ = .B29 { kept_: FilesB29 { at_1, end_2, f: move f, k, n, t } }
+                    }
+                }
+            }
+            .B29 { kept_ } => {
+                let FilesB29 { at_1, end_2, f, k, n, t } = move kept_
+                errdefer shut(move f)
+                st_ = .B26 { kept_: FilesB26 { at_1, end_2, f: move f, k, n, t } }
+            }
+            .B31 { kept_ } => {
+                let FilesB31 { at_1, end_2, n, t } = move kept_
+                st_ = .B1 { kept_: FilesB1 { at_1, end_2, n, t } }
+            }
+        }
+    }
+}
+
+fn files_cancel(move state_: Files, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let FilesB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let FilesW2 { f, call_, .. } = move kept_; tick_cancel(move call_, mut cx); shut(move f) }
+        .B3 { .. } => {}
+        .B8 { kept_ } => { let FilesB8 { .. } = move kept_ }
+        .W10 { kept_ } => { let FilesW10 { f, call_, .. } = move kept_; checked_cancel(move call_, mut cx); shut(move f) }
+        .B12 { kept_ } => { let FilesB12 { f, .. } = move kept_; shut(move f) }
+        .B16 { kept_ } => { let FilesB16 { f, .. } = move kept_; shut(move f) }
+        .B20 { .. } => {}
+        .B26 { kept_ } => { let FilesB26 { f, .. } = move kept_; shut(move f) }
+        .W27 { kept_ } => { let FilesW27 { f, g, call_, .. } = move kept_; tick_cancel(move call_, mut cx); shut(move g); shut(move f) }
+        .B29 { kept_ } => { let FilesB29 { f, .. } = move kept_; shut(move f) }
+        .B31 { kept_ } => { let FilesB31 { .. } = move kept_ }
+    }
+}
+
+// From line 238.
+pub linear enum Handed {
+    B0 { n: u64 }
+    W2 { call_: UseFile }
+}
+fn handed(n: u64) -> Handed { .B0 { n } }
+
+fn handed_step(move state_: Handed, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Handed, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                match shape(n) {
+                    .Dot => {
+                        let f: File = open(n)
+                        let call_ = use_file(move f)
+                        st_ = .W2 { call_: move call_ }
+                    }
+                    _ => {
+                        let out_: u64 = 0
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W2 { call_ } => {
+                match use_file_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: u64 = k
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn handed_cancel(move state_: Handed, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W2 { call_ } => { use_file_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 248.
+pub linear enum UseFile {
+    B0 { f: File }
+    W0 { kept_: UseFileW0 }
+}
+pub linear struct UseFileW0 { f: File, call_: Tick }
+fn use_file(move f: File) -> UseFile { .B0 { f: move f } }
+
+fn use_file_step(move state_: UseFile, mut cx: cardio.Cx<Job, str>) -> cardio.Step<UseFile, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { f } => {
+                let call_ = tick(1)
+                st_ = .W0 { kept_: UseFileW0 { f: move f, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let UseFileW0 { f, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: UseFileW0 { f: move f, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: u64 = k + f.id
+                        shut(move f)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn use_file_cancel(move state_: UseFile, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { f } => { shut(move f) }
+        .W0 { kept_ } => { let UseFileW0 { f, call_ } = move kept_; tick_cancel(move call_, mut cx); shut(move f) }
+    }
+}
+
+// From line 253.
+pub linear enum Recursive {
+    B0 { n: u64 }
+    W3 { call_: Recursive }
+}
+fn recursive(n: u64) -> Recursive { .B0 { n } }
+
+fn recursive_step(move state_: Recursive, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Recursive, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                if n == 0 {
+                    let out_: u64 = 0
+                    return .Done(move out_)
+                } else {
+                    let call_ = recursive(n - 1)
+                    st_ = .W3 { call_: move call_ }
+                }
+            }
+            .W3 { call_ } => {
+                match recursive_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: u64 = k + 1
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn recursive_cancel(move state_: Recursive, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W3 { call_ } => { recursive_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 258.
+pub linear enum Assigned {
+    B0 { n: u64 }
+    B1 { t: u64 }
+    W2 { kept_: AssignedW2 }
+    W4 { kept_: AssignedW4 }
+    B7 { kept_: AssignedB7 }
+    W8 { kept_: AssignedW8 }
+}
+pub linear struct AssignedW2 { t: u64, call_: Tick }
+pub linear struct AssignedW4 { t: u64, call_: Tick }
+pub linear struct AssignedB7 { at_3: u64, end_4: u64, t: u64 }
+pub linear struct AssignedW8 { at_3: u64, end_4: u64, t: u64, call_: Tick }
+fn assigned(n: u64) -> Assigned { .B0 { n } }
+
+fn assigned_step(move state_: Assigned, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Assigned, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let t: u64 = 0
+                match n {
+                    0 | 1 => {
+                        let call_ = tick(5)
+                        st_ = .W2 { kept_: AssignedW2 { t, call_: move call_ } }
+                    }
+                    x if x > 9 => {
+                        let call_ = tick(x)
+                        st_ = .W4 { kept_: AssignedW4 { t, call_: move call_ } }
+                    }
+                    _ => {
+                        let at_3: u64 = 1
+                        let end_4: u64 = 3
+                        st_ = .B7 { kept_: AssignedB7 { at_3, end_4, t } }
+                    }
+                }
+            }
+            .B1 { t } => {
+                let out_: u64 = t
+                return .Done(move out_)
+            }
+            .W2 { kept_ } => {
+                let AssignedW2 { t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: AssignedW2 { t, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        t = got_1
+                        st_ = .B1 { t }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let AssignedW4 { t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: AssignedW4 { t, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        t += got_2
+                        st_ = .B1 { t }
+                    }
+                }
+            }
+            .B7 { kept_ } => {
+                let AssignedB7 { at_3, end_4, t } = move kept_
+                if at_3 < end_4 {
+                    let i: u64 = at_3
+                    at_3 += 1
+                    let call_ = tick(i)
+                    st_ = .W8 { kept_: AssignedW8 { at_3, end_4, t, call_: move call_ } }
+                } else {
+                    st_ = .B1 { t }
+                }
+            }
+            .W8 { kept_ } => {
+                let AssignedW8 { at_3, end_4, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W8 { kept_: AssignedW8 { at_3, end_4, t, call_: move call_ } }) }
+                    .Done(got_5) => {
+                        t += got_5
+                        st_ = .B7 { kept_: AssignedB7 { at_3, end_4, t } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn assigned_cancel(move state_: Assigned, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { .. } => {}
+        .W2 { kept_ } => { let AssignedW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W4 { kept_ } => { let AssignedW4 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B7 { kept_ } => { let AssignedB7 { .. } = move kept_ }
+        .W8 { kept_ } => { let AssignedW8 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 269.
+pub linear enum Failing {
+    B0 { n: u64 }
+    W0 { call_: Checked }
+    W3 { call_: Tick }
+    W7 { kept_: FailingW7 }
+}
+pub linear struct FailingW7 { e: Bad, call_: Tick }
+fn failing(n: u64) -> Failing { .B0 { n } }
+
+fn failing_step(move state_: Failing, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Failing, str> fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = checked(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try checked_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(x) if x == 4 => {
+                                let call_ = tick(1)
+                                st_ = .W3 { call_: move call_ }
+                            }
+                            .Ok(x) => {
+                                let out_: str = "fine $x"
+                                return .Done(move out_)
+                            }
+                            .Err(e) => {
+                                let call_ = tick(1)
+                                st_ = .W7 { kept_: FailingW7 { e: move e, call_: move call_ } }
+                            }
+                        }
+                    }
+                }
+            }
+            .W3 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { call_: move call_ }) }
+                    .Done(_) => {
+                        fail .Big
+                    }
+                }
+            }
+            .W7 { kept_ } => {
+                let FailingW7 { e, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: FailingW7 { e: move e, call_: move call_ } }) }
+                    .Done(_) => {
+                        fail e
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn failing_cancel(move state_: Failing, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { checked_cancel(move call_, mut cx) }
+        .W3 { call_ } => { tick_cancel(move call_, mut cx) }
+        .W7 { kept_ } => { let FailingW7 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+fn twice(n: u64) -> u64 { n * 2 }
+fn glue(a: str, move b: str) -> str { "$a|$b" }
+fn note(mut log: Vec<str>, what: str, n: u64) -> u64 { log.push("$what$n"); n }
+struct Pair { a: u64, b: str }
+// From line 287.
+pub linear enum Text {
+    B0 { n: u64 }
+    W0 { call_: Tick }
+}
+fn text(n: u64) -> Text { .B0 { n } }
+
+fn text_step(move state_: Text, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Text, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = tick(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(k) => {
+                        let out_: str = "t$k"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn text_cancel(move state_: Text, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 291.
+pub linear enum Yes {
+    B0 { kept_: YesB0 }
+    W0 { kept_: YesW0 }
+}
+pub linear struct YesB0 { n: u64, rest: u64 }
+pub linear struct YesW0 { rest: u64, call_: Tick }
+fn yes(rest: u64, n: u64) -> Yes { .B0 { kept_: YesB0 { n, rest } } }
+
+fn yes_step(move state_: Yes, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Yes, bool> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let YesB0 { n, rest } = move kept_
+                let call_ = tick(n)
+                st_ = .W0 { kept_: YesW0 { rest, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let YesW0 { rest, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: YesW0 { rest, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: bool = k % 2 == rest
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn yes_cancel(move state_: Yes, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { kept_ } => { let YesB0 { .. } = move kept_ }
+        .W0 { kept_ } => { let YesW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 295.
+pub linear enum Sums {
+    B0 { n: u64 }
+    W0 { kept_: SumsW0 }
+    W1 { kept_: SumsW1 }
+    W2 { kept_: SumsW2 }
+    W3 { kept_: SumsW3 }
+    W4 { kept_: SumsW4 }
+    W5 { kept_: SumsW5 }
+}
+pub linear struct SumsW0 { n: u64, call_: Tick }
+pub linear struct SumsW1 { n: u64, x: u64, call_: Tick }
+pub linear struct SumsW2 { got_2: u64, n: u64, x: u64, call_: Tick }
+pub linear struct SumsW3 { got_2: u64, got_3: u64, n: u64, x: u64, call_: Tick }
+pub linear struct SumsW4 { got_5: u64, y: u64, call_: Tick }
+pub linear struct SumsW5 { got_5: u64, y: u64, call_: Tick }
+fn sums(n: u64) -> Sums { .B0 { n } }
+
+fn sums_step(move state_: Sums, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Sums, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = tick(n)
+                st_ = .W0 { kept_: SumsW0 { n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let SumsW0 { n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: SumsW0 { n, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let x: u64 = 1 + got_1 * 2
+                        let call_ = tick(x)
+                        st_ = .W1 { kept_: SumsW1 { n, x, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let SumsW1 { n, x, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: SumsW1 { n, x, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let call_ = tick(n + 1)
+                        st_ = .W2 { kept_: SumsW2 { got_2, n, x, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let SumsW2 { got_2, n, x, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: SumsW2 { got_2, n, x, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let call_ = tick(3)
+                        st_ = .W3 { kept_: SumsW3 { got_2, got_3, n, x, call_: move call_ } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let SumsW3 { got_2, got_3, n, x, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: SumsW3 { got_2, got_3, n, x, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let y = got_2 + got_3 + twice(got_4)
+                        let got_5: u64 = twice(x)
+                        let call_ = tick(n)
+                        st_ = .W4 { kept_: SumsW4 { got_5, y, call_: move call_ } }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let SumsW4 { got_5, y, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: SumsW4 { got_5, y, call_: move call_ } }) }
+                    .Done(got_6) => {
+                        let call_ = tick(twice(got_6))
+                        st_ = .W5 { kept_: SumsW5 { got_5, y, call_: move call_ } }
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let SumsW5 { got_5, y, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: SumsW5 { got_5, y, call_: move call_ } }) }
+                    .Done(got_7) => {
+                        let out_: u64 = y + got_5 + got_7
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sums_cancel(move state_: Sums, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let SumsW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let SumsW1 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W2 { kept_ } => { let SumsW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let SumsW3 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W4 { kept_ } => { let SumsW4 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W5 { kept_ } => { let SumsW5 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 300.
+pub linear enum Order {
+    B0 { n: u64 }
+    W0 { kept_: OrderW0 }
+    W1 { kept_: OrderW1 }
+    W2 { kept_: OrderW2 }
+    W3 { kept_: OrderW3 }
+    W4 { kept_: OrderW4 }
+    W5 { kept_: OrderW5 }
+    W6 { kept_: OrderW6 }
+}
+pub linear struct OrderW0 { got_1: u64, log: Vec<str>, n: u64, call_: Tick }
+pub linear struct OrderW1 { got_1: u64, got_2: u64, got_3: u64, log: Vec<str>, n: u64, call_: Tick }
+pub linear struct OrderW2 { got_5: u64, log: Vec<str>, n: u64, t: u64, call_: Tick }
+pub linear struct OrderW3 { log: Vec<str>, t: u64, u: u64, call_: Text }
+pub linear struct OrderW4 { log: Vec<str>, t: u64, u: u64, call_: Text }
+pub linear struct OrderW5 { got_8: str, log: Vec<str>, t: u64, u: u64, call_: Text }
+pub linear struct OrderW6 { got_10: u64, log: Vec<str>, t: u64, u: u64, call_: Tick }
+fn order(n: u64) -> Order { .B0 { n } }
+
+fn order_step(move state_: Order, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Order, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let log: Vec<str> = []
+                let got_1: u64 = note(mut log, "a", n)
+                let call_ = tick(note(mut log, "b", 2))
+                st_ = .W0 { kept_: OrderW0 { got_1, log: move log, n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let OrderW0 { got_1, log, n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: OrderW0 { got_1, log: move log, n, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let got_3: u64 = note(mut log, "c", 3)
+                        let call_ = tick(note(mut log, "d", 4))
+                        st_ = .W1 { kept_: OrderW1 { got_1, got_2, got_3, log: move log, n, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let OrderW1 { got_1, got_2, got_3, log, n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: OrderW1 { got_1, got_2, got_3, log: move log, n, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let t: u64 = got_1 + got_2 + got_3 * got_4
+                        let got_5: u64 = twice(note(mut log, "e", t))
+                        let call_ = tick(note(mut log, "f", 1))
+                        st_ = .W2 { kept_: OrderW2 { got_5, log: move log, n, t, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let OrderW2 { got_5, log, n, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: OrderW2 { got_5, log: move log, n, t, call_: move call_ } }) }
+                    .Done(got_6) => {
+                        let u: u64 = got_5 + twice(got_6)
+                        let call_ = text(n)
+                        st_ = .W3 { kept_: OrderW3 { log: move log, t, u, call_: move call_ } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let OrderW3 { log, t, u, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: OrderW3 { log: move log, t, u, call_: move call_ } }) }
+                    .Done(got_7) => {
+                        log.push(cardio.own(move got_7))
+                        let call_ = text(1)
+                        st_ = .W4 { kept_: OrderW4 { log: move log, t, u, call_: move call_ } }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let OrderW4 { log, t, u, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: OrderW4 { log: move log, t, u, call_: move call_ } }) }
+                    .Done(got_8) => {
+                        let call_ = text(2)
+                        st_ = .W5 { kept_: OrderW5 { got_8: move got_8, log: move log, t, u, call_: move call_ } }
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let OrderW5 { got_8, log, t, u, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: OrderW5 { got_8: move got_8, log: move log, t, u, call_: move call_ } }) }
+                    .Done(got_9) => {
+                        log.push(glue(cardio.own(move got_8), cardio.own(move got_9)))
+                        let got_10: u64 = log.len()
+                        let call_ = tick(note(mut log, "g", 9))
+                        st_ = .W6 { kept_: OrderW6 { got_10, log: move log, t, u, call_: move call_ } }
+                    }
+                }
+            }
+            .W6 { kept_ } => {
+                let OrderW6 { got_10, log, t, u, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { kept_: OrderW6 { got_10, log: move log, t, u, call_: move call_ } }) }
+                    .Done(got_11) => {
+                        let len = got_10 + got_11
+                        let out_: str = "$t $u $len ${std.text.join(log, ",")}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn order_cancel(move state_: Order, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let OrderW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let OrderW1 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W2 { kept_ } => { let OrderW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let OrderW3 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W4 { kept_ } => { let OrderW4 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W5 { kept_ } => { let OrderW5 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W6 { kept_ } => { let OrderW6 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 309.
+pub linear enum Strings {
+    B0 { n: u64 }
+    W0 { kept_: StringsW0 }
+    W1 { kept_: StringsW1 }
+    W2 { kept_: StringsW2 }
+}
+pub linear struct StringsW0 { a: str, got_1: u64, n: u64, call_: Tick }
+pub linear struct StringsW1 { a: str, got_1: u64, got_2: u64, call_: Text }
+pub linear struct StringsW2 { a: str, got_1: u64, got_2: u64, got_3: str, call_: Tick }
+fn strings(n: u64) -> Strings { .B0 { n } }
+
+fn strings_step(move state_: Strings, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Strings, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let a = "x"
+                let got_1: u64 = twice(n)
+                let call_ = tick(n)
+                st_ = .W0 { kept_: StringsW0 { a: move a, got_1, n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let StringsW0 { a, got_1, n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: StringsW0 { a: move a, got_1, n, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let call_ = text(n + 1)
+                        st_ = .W1 { kept_: StringsW1 { a: move a, got_1, got_2, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let StringsW1 { a, got_1, got_2, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: StringsW1 { a: move a, got_1, got_2, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let call_ = tick(2)
+                        st_ = .W2 { kept_: StringsW2 { a: move a, got_1, got_2, got_3: move got_3, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let StringsW2 { a, got_1, got_2, got_3, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: StringsW2 { a: move a, got_1, got_2, got_3: move got_3, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let out_: str = "$a ${got_1} ${got_2} {} ${got_3} ${twice(got_4)}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn strings_cancel(move state_: Strings, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let StringsW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let StringsW1 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W2 { kept_ } => { let StringsW2 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 313.
+pub linear enum Built {
+    B0 { n: u64 }
+    W0 { kept_: BuiltW0 }
+    W1 { kept_: BuiltW1 }
+    W2 { kept_: BuiltW2 }
+    W3 { kept_: BuiltW3 }
+    W4 { kept_: BuiltW4 }
+    W5 { kept_: BuiltW5 }
+}
+pub linear struct BuiltW0 { n: u64, call_: Tick }
+pub linear struct BuiltW1 { got_1: u64, n: u64, call_: Text }
+pub linear struct BuiltW2 { n: u64, p: Pair, call_: Text }
+pub linear struct BuiltW3 { got_3: str, n: u64, p: Pair, call_: Text }
+pub linear struct BuiltW4 { n: u64, p: Pair, v: Vec<str>, call_: Text }
+pub linear struct BuiltW5 { o: Option<str>, p: Pair, v: Vec<str>, call_: Text }
+fn built(n: u64) -> Built { .B0 { n } }
+
+fn built_step(move state_: Built, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Built, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = tick(n)
+                st_ = .W0 { kept_: BuiltW0 { n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let BuiltW0 { n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: BuiltW0 { n, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let call_ = text(n)
+                        st_ = .W1 { kept_: BuiltW1 { got_1, n, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let BuiltW1 { got_1, n, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: BuiltW1 { got_1, n, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let p: Pair = Pair { a: got_1, b: move got_2 }
+                        let call_ = text(1)
+                        st_ = .W2 { kept_: BuiltW2 { n, p: move p, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let BuiltW2 { n, p, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: BuiltW2 { n, p: move p, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let call_ = text(2)
+                        st_ = .W3 { kept_: BuiltW3 { got_3: move got_3, n, p: move p, call_: move call_ } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let BuiltW3 { got_3, n, p, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: BuiltW3 { got_3: move got_3, n, p: move p, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let v: Vec<str> = [move got_3, "m", move got_4]
+                        let call_ = text(p.a)
+                        st_ = .W4 { kept_: BuiltW4 { n, p: move p, v: move v, call_: move call_ } }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let BuiltW4 { n, p, v, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: BuiltW4 { n, p: move p, v: move v, call_: move call_ } }) }
+                    .Done(got_5) => {
+                        let o: Option<str> = .Some(move got_5)
+                        let call_ = text(n)
+                        st_ = .W5 { kept_: BuiltW5 { o: move o, p: move p, v: move v, call_: move call_ } }
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let BuiltW5 { o, p, v, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: BuiltW5 { o: move o, p: move p, v: move v, call_: move call_ } }) }
+                    .Done(got_6) => {
+                        let last = got_6.len()
+                        let out_: str = "${p.a}${p.b}${std.text.join(v, "-")}${o ?? "none"}$last"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn built_cancel(move state_: Built, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let BuiltW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let BuiltW1 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W2 { kept_ } => { let BuiltW2 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let BuiltW3 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W4 { kept_ } => { let BuiltW4 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .W5 { kept_ } => { let BuiltW5 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 321.
+pub linear enum Skips {
+    B0 { n: u64 }
+    B1 { kept_: SkipsB1 }
+    B2 { kept_: SkipsB2 }
+    W2 { kept_: SkipsW2 }
+    B3 { kept_: SkipsB3 }
+    B4 { kept_: SkipsB4 }
+    W5 { kept_: SkipsW5 }
+    W7 { kept_: SkipsW7 }
+    B10 { kept_: SkipsB10 }
+    B11 { kept_: SkipsB11 }
+    B12 { kept_: SkipsB12 }
+    W12 { kept_: SkipsW12 }
+    B17 { kept_: SkipsB17 }
+    B18 { kept_: SkipsB18 }
+    W19 { kept_: SkipsW19 }
+    B21 { kept_: SkipsB21 }
+    B23 { kept_: SkipsB23 }
+    W24 { kept_: SkipsW24 }
+    B26 { kept_: SkipsB26 }
+    B28 { kept_: SkipsB28 }
+    W29 { kept_: SkipsW29 }
+}
+pub linear struct SkipsB1 { log: Vec<str>, n: u64 }
+pub linear struct SkipsB2 { log: Vec<str>, n: u64 }
+pub linear struct SkipsW2 { log: Vec<str>, n: u64, call_: Yes }
+pub linear struct SkipsB3 { log: Vec<str>, n: u64 }
+pub linear struct SkipsB4 { log: Vec<str>, n: u64 }
+pub linear struct SkipsW5 { log: Vec<str>, n: u64, call_: Yes }
+pub linear struct SkipsW7 { log: Vec<str>, n: u64, call_: Yes }
+pub linear struct SkipsB10 { log: Vec<str>, n: u64 }
+pub linear struct SkipsB11 { log: Vec<str>, n: u64 }
+pub linear struct SkipsB12 { log: Vec<str>, n: u64 }
+pub linear struct SkipsW12 { log: Vec<str>, n: u64, call_: Tick }
+pub linear struct SkipsB17 { log: Vec<str>, n: u64 }
+pub linear struct SkipsB18 { got_5: bool, log: Vec<str>, n: u64 }
+pub linear struct SkipsW19 { log: Vec<str>, n: u64, call_: Yes }
+pub linear struct SkipsB21 { b: bool, log: Vec<str>, n: u64 }
+pub linear struct SkipsB23 { b: bool, got_7: bool, log: Vec<str>, n: u64 }
+pub linear struct SkipsW24 { b: bool, log: Vec<str>, n: u64, call_: Yes }
+pub linear struct SkipsB26 { b: bool, c: bool, k: u64, log: Vec<str>, n: u64 }
+pub linear struct SkipsB28 { b: bool, c: bool, k: u64, log: Vec<str> }
+pub linear struct SkipsW29 { b: bool, c: bool, k: u64, log: Vec<str>, n: u64, call_: Tick }
+fn skips(n: u64) -> Skips { .B0 { n } }
+
+fn skips_step(move state_: Skips, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Skips, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let log: Vec<str> = []
+                if n > 3 {
+                    let call_ = yes(note(mut log, "p", 1), n)
+                    st_ = .W5 { kept_: SkipsW5 { log: move log, n, call_: move call_ } }
+                } else {
+                    st_ = .B4 { kept_: SkipsB4 { log: move log, n } }
+                }
+            }
+            .B1 { kept_ } => {
+                let SkipsB1 { log, n } = move kept_
+                log.push("in")
+                st_ = .B3 { kept_: SkipsB3 { log: move log, n } }
+            }
+            .B2 { kept_ } => {
+                let SkipsB2 { log, n } = move kept_
+                let call_ = yes(0, n)
+                st_ = .W2 { kept_: SkipsW2 { log: move log, n, call_: move call_ } }
+            }
+            .W2 { kept_ } => {
+                let SkipsW2 { log, n, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: SkipsW2 { log: move log, n, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        if got_3 {
+                            st_ = .B12 { kept_: SkipsB12 { log: move log, n } }
+                        } else {
+                            if n == 1 {
+                                st_ = .B12 { kept_: SkipsB12 { log: move log, n } }
+                            } else {
+                                st_ = .B10 { kept_: SkipsB10 { log: move log, n } }
+                            }
+                        }
+                    }
+                }
+            }
+            .B3 { kept_ } => {
+                let SkipsB3 { log, n } = move kept_
+                if n > 5 {
+                    let call_ = yes(1, note(mut log, "r", n))
+                    st_ = .W19 { kept_: SkipsW19 { log: move log, n, call_: move call_ } }
+                } else {
+                    st_ = .B17 { kept_: SkipsB17 { log: move log, n } }
+                }
+            }
+            .B4 { kept_ } => {
+                let SkipsB4 { log, n } = move kept_
+                if n == 2 {
+                    let call_ = yes(note(mut log, "q", 0), 1)
+                    st_ = .W7 { kept_: SkipsW7 { log: move log, n, call_: move call_ } }
+                } else {
+                    st_ = .B2 { kept_: SkipsB2 { log: move log, n } }
+                }
+            }
+            .W5 { kept_ } => {
+                let SkipsW5 { log, n, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: SkipsW5 { log: move log, n, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        if got_1 {
+                            st_ = .B1 { kept_: SkipsB1 { log: move log, n } }
+                        } else {
+                            st_ = .B4 { kept_: SkipsB4 { log: move log, n } }
+                        }
+                    }
+                }
+            }
+            .W7 { kept_ } => {
+                let SkipsW7 { log, n, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: SkipsW7 { log: move log, n, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        if !got_2 {
+                            st_ = .B1 { kept_: SkipsB1 { log: move log, n } }
+                        } else {
+                            st_ = .B2 { kept_: SkipsB2 { log: move log, n } }
+                        }
+                    }
+                }
+            }
+            .B10 { kept_ } => {
+                let SkipsB10 { log, n } = move kept_
+                st_ = .B11 { kept_: SkipsB11 { log: move log, n } }
+            }
+            .B11 { kept_ } => {
+                let SkipsB11 { log, n } = move kept_
+                st_ = .B3 { kept_: SkipsB3 { log: move log, n } }
+            }
+            .B12 { kept_ } => {
+                let SkipsB12 { log, n } = move kept_
+                let call_ = tick(n)
+                st_ = .W12 { kept_: SkipsW12 { log: move log, n, call_: move call_ } }
+            }
+            .W12 { kept_ } => {
+                let SkipsW12 { log, n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W12 { kept_: SkipsW12 { log: move log, n, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        if got_4 < 3 {
+                            log.push("else")
+                            st_ = .B11 { kept_: SkipsB11 { log: move log, n } }
+                        } else {
+                            st_ = .B10 { kept_: SkipsB10 { log: move log, n } }
+                        }
+                    }
+                }
+            }
+            .B17 { kept_ } => {
+                let SkipsB17 { log, n } = move kept_
+                let got_5: bool = false
+                st_ = .B18 { kept_: SkipsB18 { got_5, log: move log, n } }
+            }
+            .B18 { kept_ } => {
+                let SkipsB18 { got_5, log, n } = move kept_
+                let b: bool = got_5
+                if n < 5 {
+                    st_ = .B21 { kept_: SkipsB21 { b, log: move log, n } }
+                } else {
+                    let call_ = yes(0, note(mut log, "s", n))
+                    st_ = .W24 { kept_: SkipsW24 { b, log: move log, n, call_: move call_ } }
+                }
+            }
+            .W19 { kept_ } => {
+                let SkipsW19 { log, n, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W19 { kept_: SkipsW19 { log: move log, n, call_: move call_ } }) }
+                    .Done(got_6) => {
+                        if got_6 && n < 12 {
+                            let got_5: bool = true
+                            st_ = .B18 { kept_: SkipsB18 { got_5, log: move log, n } }
+                        } else {
+                            st_ = .B17 { kept_: SkipsB17 { log: move log, n } }
+                        }
+                    }
+                }
+            }
+            .B21 { kept_ } => {
+                let SkipsB21 { b, log, n } = move kept_
+                let got_7: bool = true
+                st_ = .B23 { kept_: SkipsB23 { b, got_7, log: move log, n } }
+            }
+            .B23 { kept_ } => {
+                let SkipsB23 { b, got_7, log, n } = move kept_
+                let c = got_7
+                let k: u64 = 0
+                st_ = .B26 { kept_: SkipsB26 { b, c, k, log: move log, n } }
+            }
+            .W24 { kept_ } => {
+                let SkipsW24 { b, log, n, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W24 { kept_: SkipsW24 { b, log: move log, n, call_: move call_ } }) }
+                    .Done(got_8) => {
+                        if got_8 {
+                            st_ = .B21 { kept_: SkipsB21 { b, log: move log, n } }
+                        } else {
+                            let got_7: bool = false
+                            st_ = .B23 { kept_: SkipsB23 { b, got_7, log: move log, n } }
+                        }
+                    }
+                }
+            }
+            .B26 { kept_ } => {
+                let SkipsB26 { b, c, k, log, n } = move kept_
+                if k < 3 {
+                    let call_ = tick(note(mut log, "w", k))
+                    st_ = .W29 { kept_: SkipsW29 { b, c, k, log: move log, n, call_: move call_ } }
+                } else {
+                    st_ = .B28 { kept_: SkipsB28 { b, c, k, log: move log } }
+                }
+            }
+            .B28 { kept_ } => {
+                let SkipsB28 { b, c, k, log } = move kept_
+                let out_: str = "$b $c $k ${std.text.join(log, ",")}"
+                return .Done(move out_)
+            }
+            .W29 { kept_ } => {
+                let SkipsW29 { b, c, k, log, n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W29 { kept_: SkipsW29 { b, c, k, log: move log, n, call_: move call_ } }) }
+                    .Done(got_9) => {
+                        if got_9 != n {
+                            k += 1
+                            st_ = .B26 { kept_: SkipsB26 { b, c, k, log: move log, n } }
+                        } else {
+                            st_ = .B28 { kept_: SkipsB28 { b, c, k, log: move log } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn skips_cancel(move state_: Skips, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let SkipsB1 { .. } = move kept_ }
+        .B2 { kept_ } => { let SkipsB2 { .. } = move kept_ }
+        .W2 { kept_ } => { let SkipsW2 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .B3 { kept_ } => { let SkipsB3 { .. } = move kept_ }
+        .B4 { kept_ } => { let SkipsB4 { .. } = move kept_ }
+        .W5 { kept_ } => { let SkipsW5 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .W7 { kept_ } => { let SkipsW7 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .B10 { kept_ } => { let SkipsB10 { .. } = move kept_ }
+        .B11 { kept_ } => { let SkipsB11 { .. } = move kept_ }
+        .B12 { kept_ } => { let SkipsB12 { .. } = move kept_ }
+        .W12 { kept_ } => { let SkipsW12 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B17 { kept_ } => { let SkipsB17 { .. } = move kept_ }
+        .B18 { kept_ } => { let SkipsB18 { .. } = move kept_ }
+        .W19 { kept_ } => { let SkipsW19 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .B21 { kept_ } => { let SkipsB21 { .. } = move kept_ }
+        .B23 { kept_ } => { let SkipsB23 { .. } = move kept_ }
+        .W24 { kept_ } => { let SkipsW24 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .B26 { kept_ } => { let SkipsB26 { .. } = move kept_ }
+        .B28 { kept_ } => { let SkipsB28 { .. } = move kept_ }
+        .W29 { kept_ } => { let SkipsW29 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 334.
+pub linear enum Defaults {
+    B0 { n: u64 }
+    W0 { kept_: DefaultsW0 }
+    W3 { kept_: DefaultsW3 }
+    B5 { kept_: DefaultsB5 }
+    W5 { kept_: DefaultsW5 }
+    W6 { kept_: DefaultsW6 }
+    W9 { kept_: DefaultsW9 }
+    B11 { kept_: DefaultsB11 }
+    W11 { kept_: DefaultsW11 }
+}
+pub linear struct DefaultsW0 { log: Vec<str>, n: u64, call_: Maybe }
+pub linear struct DefaultsW3 { a: str, log: Vec<str>, n: u64, call_: Tick }
+pub linear struct DefaultsB5 { a: str, got_2: u64, log: Vec<str>, n: u64 }
+pub linear struct DefaultsW5 { a: str, b: u64, log: Vec<str>, n: u64, call_: Checked }
+pub linear struct DefaultsW6 { a: str, b: u64, c: u64, log: Vec<str>, n: u64, call_: Maybe }
+pub linear struct DefaultsW9 { a: str, b: u64, c: u64, log: Vec<str>, n: u64, call_: Text }
+pub linear struct DefaultsB11 { a: str, b: u64, c: u64, got_6: str, log: Vec<str>, n: u64 }
+pub linear struct DefaultsW11 { a: str, b: u64, c: u64, d: str, log: Vec<str>, call_: Maybe }
+fn defaults(n: u64) -> Defaults { .B0 { n } }
+
+fn defaults_step(move state_: Defaults, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Defaults, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let log: Vec<str> = []
+                let call_ = maybe(n)
+                st_ = .W0 { kept_: DefaultsW0 { log: move log, n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let DefaultsW0 { log, n, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: DefaultsW0 { log: move log, n, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let a: str = move got_1 ?? "zero"
+                        let first: Option<u64> = if n % 2 == 0 { .Some(n) } else { .None }
+                        let got_2: u64 = first ?? {
+                            let call_ = tick(note(mut log, "b", 50))
+                            st_ = .W3 { kept_: DefaultsW3 { a: move a, log: move log, n, call_: move call_ } }
+                            continue
+                        }
+                        st_ = .B5 { kept_: DefaultsB5 { a: move a, got_2, log: move log, n } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let DefaultsW3 { a, log, n, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: DefaultsW3 { a: move a, log: move log, n, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let got_2 = got_3
+                        st_ = .B5 { kept_: DefaultsB5 { a: move a, got_2, log: move log, n } }
+                    }
+                }
+            }
+            .B5 { kept_ } => {
+                let DefaultsB5 { a, got_2, log, n } = move kept_
+                let b: u64 = got_2
+                let call_ = checked(n)
+                st_ = .W5 { kept_: DefaultsW5 { a: move a, b, log: move log, n, call_: move call_ } }
+            }
+            .W5 { kept_ } => {
+                let DefaultsW5 { a, b, log, n, call_ } = move kept_
+                match cardio.settle(try checked_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: DefaultsW5 { a: move a, b, log: move log, n, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let c = cardio.ok(move got_4) ?? 77
+                        let call_ = maybe(0)
+                        st_ = .W6 { kept_: DefaultsW6 { a: move a, b, c, log: move log, n, call_: move call_ } }
+                    }
+                }
+            }
+            .W6 { kept_ } => {
+                let DefaultsW6 { a, b, c, log, n, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { kept_: DefaultsW6 { a: move a, b, c, log: move log, n, call_: move call_ } }) }
+                    .Done(got_5) => {
+                        let got_6: str = move got_5 ?? {
+                            let call_ = text(note(mut log, "d", n))
+                            st_ = .W9 { kept_: DefaultsW9 { a: move a, b, c, log: move log, n, call_: move call_ } }
+                            continue
+                        }
+                        st_ = .B11 { kept_: DefaultsB11 { a: move a, b, c, got_6: move got_6, log: move log, n } }
+                    }
+                }
+            }
+            .W9 { kept_ } => {
+                let DefaultsW9 { a, b, c, log, n, call_ } = move kept_
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W9 { kept_: DefaultsW9 { a: move a, b, c, log: move log, n, call_: move call_ } }) }
+                    .Done(got_7) => {
+                        let got_6 = move got_7
+                        st_ = .B11 { kept_: DefaultsB11 { a: move a, b, c, got_6: move got_6, log: move log, n } }
+                    }
+                }
+            }
+            .B11 { kept_ } => {
+                let DefaultsB11 { a, b, c, got_6, log, n } = move kept_
+                let d: str = move got_6
+                let call_ = maybe(n)
+                st_ = .W11 { kept_: DefaultsW11 { a: move a, b, c, d: move d, log: move log, call_: move call_ } }
+            }
+            .W11 { kept_ } => {
+                let DefaultsW11 { a, b, c, d, log, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W11 { kept_: DefaultsW11 { a: move a, b, c, d: move d, log: move log, call_: move call_ } }) }
+                    .Done(got_8) => {
+                        let bound = got_8 is .Some(v) && v.len() > 2
+                        let out_: str = "$a $b $c $d $bound ${std.text.join(log, ",")}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn defaults_cancel(move state_: Defaults, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let DefaultsW0 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let DefaultsW3 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B5 { kept_ } => { let DefaultsB5 { .. } = move kept_ }
+        .W5 { kept_ } => { let DefaultsW5 { call_, .. } = move kept_; checked_cancel(move call_, mut cx) }
+        .W6 { kept_ } => { let DefaultsW6 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+        .W9 { kept_ } => { let DefaultsW9 { call_, .. } = move kept_; text_cancel(move call_, mut cx) }
+        .B11 { kept_ } => { let DefaultsB11 { .. } = move kept_ }
+        .W11 { kept_ } => { let DefaultsW11 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 344.
+pub linear enum Bound {
+    B0 { n: u64 }
+    W0 { call_: Maybe }
+    B2
+    W4 { kept_: BoundW4 }
+}
+pub linear struct BoundW4 { v: str, call_: Tick }
+fn bound(n: u64) -> Bound { .B0 { n } }
+
+fn bound_step(move state_: Bound, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Bound, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = maybe(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        if move got_1 is .Some(v) {
+                            let call_ = tick(v.len())
+                            st_ = .W4 { kept_: BoundW4 { v: move v, call_: move call_ } }
+                        } else {
+                            st_ = .B2
+                        }
+                    }
+                }
+            }
+            .B2 => {
+                let out_: str = "no"
+                return .Done(move out_)
+            }
+            .W4 { kept_ } => {
+                let BoundW4 { v, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: BoundW4 { v: move v, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        if got_2 == 2 {
+                            let out_: str = "$v two"
+                            return .Done(move out_)
+                        } else {
+                            st_ = .B2
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn bound_cancel(move state_: Bound, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { maybe_cancel(move call_, mut cx) }
+        .B2 => {}
+        .W4 { kept_ } => { let BoundW4 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 349.
+pub linear enum Leaving {
+    B0 { n: u64 }
+    B4 { kept_: LeavingB4 }
+    W5 { kept_: LeavingW5 }
+    B6 { kept_: LeavingB6 }
+    W6 { kept_: LeavingW6 }
+    W11 { kept_: LeavingW11 }
+    W15 { kept_: LeavingW15 }
+    W20 { kept_: LeavingW20 }
+    B23 { kept_: LeavingB23 }
+    W23 { kept_: LeavingW23 }
+    W25 { kept_: LeavingW25 }
+}
+pub linear struct LeavingB4 { at_2: u64, end_3: u64, n: u64, t: u64, x: u64 }
+pub linear struct LeavingW5 { at_2: u64, end_3: u64, i: u64, n: u64, t: u64, x: u64, call_: Maybe }
+pub linear struct LeavingB6 { n: u64, t: u64 }
+pub linear struct LeavingW6 { n: u64, t: u64, call_: Maybe }
+pub linear struct LeavingW11 { at_2: u64, end_3: u64, n: u64, t: u64, x: u64, call_: Tick }
+pub linear struct LeavingW15 { t: u64, w: str, call_: Checked }
+pub linear struct LeavingW20 { t: u64, w: str, call_: Tick }
+pub linear struct LeavingB23 { t: u64, w: str, z: u64 }
+pub linear struct LeavingW23 { t: u64, w: str, call_: Maybe }
+pub linear struct LeavingW25 { t: u64, call_: Tick }
+fn leaving(n: u64) -> Leaving { .B0 { n } }
+
+fn leaving_step(move state_: Leaving, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Leaving, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let half: Option<u64> = if n % 3 == 0 { .None } else { .Some(n) }
+                let got_1: u64 = half ?? {
+                    let out_: u64 = 4
+                    return .Done(move out_)
+                }
+                let x = got_1
+                let t: u64 = 0
+                let at_2: u64 = 0
+                let end_3: u64 = n
+                st_ = .B4 { kept_: LeavingB4 { at_2, end_3, n, t, x } }
+            }
+            .B4 { kept_ } => {
+                let LeavingB4 { at_2, end_3, n, t, x } = move kept_
+                if at_2 < end_3 {
+                    let i: u64 = at_2
+                    at_2 += 1
+                    let call_ = maybe(i)
+                    st_ = .W5 { kept_: LeavingW5 { at_2, end_3, i, n, t, x, call_: move call_ } }
+                } else {
+                    st_ = .B6 { kept_: LeavingB6 { n, t } }
+                }
+            }
+            .W5 { kept_ } => {
+                let LeavingW5 { at_2, end_3, i, n, t, x, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: LeavingW5 { at_2, end_3, i, n, t, x, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let got_5: str = move got_4 ?? {
+                            st_ = .B4 { kept_: LeavingB4 { at_2, end_3, n, t, x } }
+                            continue
+                        }
+                        let s = move got_5
+                        t += s.len() + x
+                        let small: Option<u64> = if i < 8 { .Some(i) } else { .None }
+                        let got_6: u64 = small ?? {
+                            st_ = .B6 { kept_: LeavingB6 { n, t } }
+                            continue
+                        }
+                        let y: u64 = got_6
+                        let call_ = tick(y)
+                        st_ = .W11 { kept_: LeavingW11 { at_2, end_3, n, t, x, call_: move call_ } }
+                    }
+                }
+            }
+            .B6 { kept_ } => {
+                let LeavingB6 { n, t } = move kept_
+                let call_ = maybe(t % 5)
+                st_ = .W6 { kept_: LeavingW6 { n, t, call_: move call_ } }
+            }
+            .W6 { kept_ } => {
+                let LeavingW6 { n, t, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { kept_: LeavingW6 { n, t, call_: move call_ } }) }
+                    .Done(got_8) => {
+                        if move got_8 is .Some(w) {
+                            let call_ = checked(n)
+                            st_ = .W15 { kept_: LeavingW15 { t, w: move w, call_: move call_ } }
+                        } else {
+                            let out_: u64 = t * 1000
+                            return .Done(move out_)
+                        }
+                    }
+                }
+            }
+            .W11 { kept_ } => {
+                let LeavingW11 { at_2, end_3, n, t, x, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W11 { kept_: LeavingW11 { at_2, end_3, n, t, x, call_: move call_ } }) }
+                    .Done(got_7) => {
+                        t += got_7
+                        st_ = .B4 { kept_: LeavingB4 { at_2, end_3, n, t, x } }
+                    }
+                }
+            }
+            .W15 { kept_ } => {
+                let LeavingW15 { t, w, call_ } = move kept_
+                match cardio.settle(try checked_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W15 { kept_: LeavingW15 { t, w: move w, call_: move call_ } }) }
+                    .Done(got_9) => {
+                        let z: u64 = cardio.ok(move got_9) ?? {
+                            let call_ = tick(3)
+                            st_ = .W20 { kept_: LeavingW20 { t, w: move w, call_: move call_ } }
+                            continue
+                        }
+                        st_ = .B23 { kept_: LeavingB23 { t, w: move w, z } }
+                    }
+                }
+            }
+            .W20 { kept_ } => {
+                let LeavingW20 { t, w, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W20 { kept_: LeavingW20 { t, w: move w, call_: move call_ } }) }
+                    .Done(k) => {
+                        let z: u64 = k + 1
+                        st_ = .B23 { kept_: LeavingB23 { t, w: move w, z } }
+                    }
+                }
+            }
+            .B23 { kept_ } => {
+                let LeavingB23 { t, w, z } = move kept_
+                let call_ = maybe(z)
+                st_ = .W23 { kept_: LeavingW23 { t, w: move w, call_: move call_ } }
+            }
+            .W23 { kept_ } => {
+                let LeavingW23 { t, w, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W23 { kept_: LeavingW23 { t, w: move w, call_: move call_ } }) }
+                    .Done(got_10) => {
+                        if move got_10 is .Some(v) {
+                            let out_: u64 = t + w.len() + v.len()
+                            return .Done(move out_)
+                        } else {
+                            let call_ = tick(1)
+                            st_ = .W25 { kept_: LeavingW25 { t, call_: move call_ } }
+                        }
+                    }
+                }
+            }
+            .W25 { kept_ } => {
+                let LeavingW25 { t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W25 { kept_: LeavingW25 { t, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: u64 = k + t
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn leaving_cancel(move state_: Leaving, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B4 { kept_ } => { let LeavingB4 { .. } = move kept_ }
+        .W5 { kept_ } => { let LeavingW5 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+        .B6 { kept_ } => { let LeavingB6 { .. } = move kept_ }
+        .W6 { kept_ } => { let LeavingW6 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+        .W11 { kept_ } => { let LeavingW11 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W15 { kept_ } => { let LeavingW15 { call_, .. } = move kept_; checked_cancel(move call_, mut cx) }
+        .W20 { kept_ } => { let LeavingW20 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B23 { kept_ } => { let LeavingB23 { .. } = move kept_ }
+        .W23 { kept_ } => { let LeavingW23 { call_, .. } = move kept_; maybe_cancel(move call_, mut cx) }
+        .W25 { kept_ } => { let LeavingW25 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 372.
+pub linear enum Guards {
+    B0 { n: u64 }
+    W7 { kept_: GuardsW7 }
+    W16 { call_: Text }
+    W21 { kept_: GuardsW21 }
+    B22 { kept_: GuardsB22 }
+    B25 { kept_: GuardsB25 }
+    W26 { kept_: GuardsW26 }
+    B29 { kept_: GuardsB29 }
+    W30 { kept_: GuardsW30 }
+}
+pub linear struct GuardsW7 { len: u64, call_: Tick }
+pub linear struct GuardsW21 { n: u64, s: Shape, call_: Yes }
+pub linear struct GuardsB22 { n: u64, s: Shape }
+pub linear struct GuardsB25 { n: u64, s: Shape }
+pub linear struct GuardsW26 { n: u64, s: Shape, call_: Tick }
+pub linear struct GuardsB29 { n: u64, s: Shape }
+pub linear struct GuardsW30 { n: u64, s: Shape, call_: Yes }
+fn guards(n: u64) -> Guards { .B0 { n } }
+
+fn guards_step(move state_: Guards, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Guards, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let s: Shape = shape(n)
+                match s {
+                    .Dot if n == 3 => {
+                        let out_: str = "three"
+                        return .Done(move out_)
+                    }
+                    .Line { len } if true => {
+                        let call_ = yes(0, len)
+                        st_ = .W21 { kept_: GuardsW21 { n, s: move s, call_: move call_ } }
+                    }
+                    _ => {
+                        st_ = .B22 { kept_: GuardsB22 { n, s: move s } }
+                    }
+                }
+            }
+            .W7 { kept_ } => {
+                let GuardsW7 { len, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: GuardsW7 { len, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: str = "big ${len + k}"
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W16 { call_ } => {
+                match text_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W16 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let out_: str = move got_1
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W21 { kept_ } => {
+                let GuardsW21 { n, s, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W21 { kept_: GuardsW21 { n, s: move s, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        if got_2 {
+                            match s {
+                                .Line { len } if true => {
+                                    let out_: str = "even $len"
+                                    return .Done(move out_)
+                                }
+                                _ => {
+                                    let out_: str = cardio.lost<str>()
+                                    return .Done(move out_)
+                                }
+                            }
+                        } else {
+                            st_ = .B22 { kept_: GuardsB22 { n, s: move s } }
+                        }
+                    }
+                }
+            }
+            .B22 { kept_ } => {
+                let GuardsB22 { n, s } = move kept_
+                match s {
+                    .Line { len } if true => {
+                        if len > 6 {
+                            let call_ = tick(len)
+                            st_ = .W26 { kept_: GuardsW26 { n, s: move s, call_: move call_ } }
+                        } else {
+                            st_ = .B25 { kept_: GuardsB25 { n, s: move s } }
+                        }
+                    }
+                    _ => {
+                        st_ = .B25 { kept_: GuardsB25 { n, s: move s } }
+                    }
+                }
+            }
+            .B25 { kept_ } => {
+                let GuardsB25 { n, s } = move kept_
+                match s {
+                    .Named { name, at } if true => {
+                        if at > 4 {
+                            let call_ = yes(1, name.len())
+                            st_ = .W30 { kept_: GuardsW30 { n, s: move s, call_: move call_ } }
+                        } else {
+                            st_ = .B29 { kept_: GuardsB29 { n, s: move s } }
+                        }
+                    }
+                    _ => {
+                        st_ = .B29 { kept_: GuardsB29 { n, s: move s } }
+                    }
+                }
+            }
+            .W26 { kept_ } => {
+                let GuardsW26 { n, s, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W26 { kept_: GuardsW26 { n, s: move s, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        if got_3 != 13 {
+                            match s {
+                                .Line { len } if true => {
+                                    let call_ = tick(1)
+                                    st_ = .W7 { kept_: GuardsW7 { len, call_: move call_ } }
+                                }
+                                _ => {
+                                    let out_: str = cardio.lost<str>()
+                                    return .Done(move out_)
+                                }
+                            }
+                        } else {
+                            st_ = .B25 { kept_: GuardsB25 { n, s: move s } }
+                        }
+                    }
+                }
+            }
+            .B29 { kept_ } => {
+                let GuardsB29 { n, s } = move kept_
+                match s {
+                    .Line { len } => {
+                        match s {
+                            .Line { len } if true => {
+                                let out_: str = "line $len"
+                                return .Done(move out_)
+                            }
+                            _ => {
+                                let out_: str = cardio.lost<str>()
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                    .Dot => {
+                        let call_ = text(n)
+                        st_ = .W16 { call_: move call_ }
+                    }
+                    .Named { at, .. } => {
+                        match s {
+                            .Named { at, .. } if true => {
+                                let out_: str = "at $at"
+                                return .Done(move out_)
+                            }
+                            _ => {
+                                let out_: str = cardio.lost<str>()
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+            .W30 { kept_ } => {
+                let GuardsW30 { n, s, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W30 { kept_: GuardsW30 { n, s: move s, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        if got_4 {
+                            match s {
+                                .Named { name, at } if true => {
+                                    let out_: str = "named $name"
+                                    return .Done(move out_)
+                                }
+                                _ => {
+                                    let out_: str = cardio.lost<str>()
+                                    return .Done(move out_)
+                                }
+                            }
+                        } else {
+                            st_ = .B29 { kept_: GuardsB29 { n, s: move s } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn guards_cancel(move state_: Guards, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W7 { kept_ } => { let GuardsW7 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W16 { call_ } => { text_cancel(move call_, mut cx) }
+        .W21 { kept_ } => { let GuardsW21 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .B22 { kept_ } => { let GuardsB22 { .. } = move kept_ }
+        .B25 { kept_ } => { let GuardsB25 { .. } = move kept_ }
+        .W26 { kept_ } => { let GuardsW26 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B29 { kept_ } => { let GuardsB29 { .. } = move kept_ }
+        .W30 { kept_ } => { let GuardsW30 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 384.
+pub linear enum GuardsMoved {
+    B0 { n: u64 }
+    B1 { got: str }
+    W3 { kept_: GuardsMovedW3 }
+    W8 { kept_: GuardsMovedW8 }
+    W12 { kept_: GuardsMovedW12 }
+    B13 { kept_: GuardsMovedB13 }
+    W15 { kept_: GuardsMovedW15 }
+    B16 { got_1: Shape }
+}
+pub linear struct GuardsMovedW3 { name: str, call_: Tick }
+pub linear struct GuardsMovedW8 { name: str, call_: Tick }
+pub linear struct GuardsMovedW12 { got_1: Shape, n: u64, call_: Yes }
+pub linear struct GuardsMovedB13 { got_1: Shape, n: u64 }
+pub linear struct GuardsMovedW15 { got_1: Shape, call_: Yes }
+fn guards_moved(n: u64) -> GuardsMoved { .B0 { n } }
+
+fn guards_moved_step(move state_: GuardsMoved, mut cx: cardio.Cx<Job, str>) -> cardio.Step<GuardsMoved, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let got_1: Shape = shape(n)
+                match got_1 {
+                    .Named { name, at } if true => {
+                        let call_ = yes(0, at)
+                        st_ = .W12 { kept_: GuardsMovedW12 { got_1: move got_1, n, call_: move call_ } }
+                    }
+                    _ => {
+                        st_ = .B13 { kept_: GuardsMovedB13 { got_1: move got_1, n } }
+                    }
+                }
+            }
+            .B1 { got } => {
+                let out_: str = "<$got>"
+                return .Done(move out_)
+            }
+            .W3 { kept_ } => {
+                let GuardsMovedW3 { name, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: GuardsMovedW3 { name: move name, call_: move call_ } }) }
+                    .Done(k) => {
+                        let got: str = "$name$k"
+                        st_ = .B1 { got: move got }
+                    }
+                }
+            }
+            .W8 { kept_ } => {
+                let GuardsMovedW8 { name, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W8 { kept_: GuardsMovedW8 { name: move name, call_: move call_ } }) }
+                    .Done(k) => {
+                        let got: str = "$name:$k"
+                        st_ = .B1 { got: move got }
+                    }
+                }
+            }
+            .W12 { kept_ } => {
+                let GuardsMovedW12 { got_1, n, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W12 { kept_: GuardsMovedW12 { got_1: move got_1, n, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        if got_2 {
+                            match move got_1 {
+                                .Named { name, at } if true => {
+                                    let call_ = tick(1)
+                                    st_ = .W3 { kept_: GuardsMovedW3 { name: move name, call_: move call_ } }
+                                }
+                                _ => {
+                                    let out_: str = cardio.lost<str>()
+                                    return .Done(move out_)
+                                }
+                            }
+                        } else {
+                            st_ = .B13 { kept_: GuardsMovedB13 { got_1: move got_1, n } }
+                        }
+                    }
+                }
+            }
+            .B13 { kept_ } => {
+                let GuardsMovedB13 { got_1, n } = move kept_
+                match got_1 {
+                    .Line { .. } if true => {
+                        let call_ = yes(1, n)
+                        st_ = .W15 { kept_: GuardsMovedW15 { got_1: move got_1, call_: move call_ } }
+                    }
+                    _ => {
+                        st_ = .B16 { got_1: move got_1 }
+                    }
+                }
+            }
+            .W15 { kept_ } => {
+                let GuardsMovedW15 { got_1, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W15 { kept_: GuardsMovedW15 { got_1: move got_1, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        if got_3 {
+                            let got: str = "odd line"
+                            st_ = .B1 { got: move got }
+                        } else {
+                            st_ = .B16 { got_1: move got_1 }
+                        }
+                    }
+                }
+            }
+            .B16 { got_1 } => {
+                match got_1 {
+                    .Named { name, .. } => {
+                        match move got_1 {
+                            .Named { name, .. } if true => {
+                                let call_ = tick(2)
+                                st_ = .W8 { kept_: GuardsMovedW8 { name: move name, call_: move call_ } }
+                            }
+                            _ => {
+                                let out_: str = cardio.lost<str>()
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                    _ => {
+                        let got: str = "other"
+                        st_ = .B1 { got: move got }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn guards_moved_cancel(move state_: GuardsMoved, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { .. } => {}
+        .W3 { kept_ } => { let GuardsMovedW3 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W8 { kept_ } => { let GuardsMovedW8 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W12 { kept_ } => { let GuardsMovedW12 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .B13 { kept_ } => { let GuardsMovedB13 { .. } = move kept_ }
+        .W15 { kept_ } => { let GuardsMovedW15 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+        .B16 { .. } => {}
+    }
+}
+
+// From line 393.
+pub linear enum GuardsWaited {
+    B0 { n: u64 }
+    W0 { call_: Maybe }
+    W10 { kept_: GuardsWaitedW10 }
+    B11 { got_1: Option<str> }
+}
+pub linear struct GuardsWaitedW10 { got_1: Option<str>, call_: Checked }
+fn guards_waited(n: u64) -> GuardsWaited { .B0 { n } }
+
+fn guards_waited_step(move state_: GuardsWaited, mut cx: cardio.Cx<Job, str>) -> cardio.Step<GuardsWaited, u64> fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = maybe(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match got_1 {
+                            .Some(v) if true => {
+                                let call_ = checked(v.len())
+                                st_ = .W10 { kept_: GuardsWaitedW10 { got_1: move got_1, call_: move call_ } }
+                            }
+                            _ => {
+                                st_ = .B11 { got_1: move got_1 }
+                            }
+                        }
+                    }
+                }
+            }
+            .W10 { kept_ } => {
+                let GuardsWaitedW10 { got_1, call_ } = move kept_
+                match checked_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W10 { kept_: GuardsWaitedW10 { got_1: move got_1, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        if got_2 == 2 {
+                            match move got_1 {
+                                .Some(v) if true => {
+                                    let out_: u64 = v.len() * 100
+                                    return .Done(move out_)
+                                }
+                                _ => {
+                                    let out_: u64 = cardio.lost<u64>()
+                                    return .Done(move out_)
+                                }
+                            }
+                        } else {
+                            st_ = .B11 { got_1: move got_1 }
+                        }
+                    }
+                }
+            }
+            .B11 { got_1 } => {
+                match got_1 {
+                    .None => {
+                        let out_: u64 = 1
+                        return .Done(move out_)
+                    }
+                    .Some(v) => {
+                        match move got_1 {
+                            .Some(v) if true => {
+                                let out_: u64 = v.len()
+                                return .Done(move out_)
+                            }
+                            _ => {
+                                let out_: u64 = cardio.lost<u64>()
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn guards_waited_cancel(move state_: GuardsWaited, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { maybe_cancel(move call_, mut cx) }
+        .W10 { kept_ } => { let GuardsWaitedW10 { call_, .. } = move kept_; checked_cancel(move call_, mut cx) }
+        .B11 { .. } => {}
+    }
+}
+
+// From line 400.
+pub linear enum GuardsOpen {
+    B0 { n: u64 }
+    W0 { kept_: GuardsOpenW0 }
+    W4 { kept_: GuardsOpenW4 }
+    W11 { kept_: GuardsOpenW11 }
+    B12 { kept_: GuardsOpenB12 }
+}
+pub linear struct GuardsOpenW0 { f: File, call_: Maybe }
+pub linear struct GuardsOpenW4 { f: File, v: str, call_: Tick }
+pub linear struct GuardsOpenW11 { f: File, got_1: Option<str>, call_: Checked }
+pub linear struct GuardsOpenB12 { f: File, got_1: Option<str> }
+fn guards_open(n: u64) -> GuardsOpen { .B0 { n } }
+
+fn guards_open_step(move state_: GuardsOpen, mut cx: cardio.Cx<Job, str>) -> cardio.Step<GuardsOpen, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let f: File = open(n)
+                let call_ = maybe(n)
+                st_ = .W0 { kept_: GuardsOpenW0 { f: move f, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let GuardsOpenW0 { f, call_ } = move kept_
+                match maybe_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: GuardsOpenW0 { f: move f, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        match got_1 {
+                            .Some(v) if true => {
+                                let call_ = checked(v.len() + f.id)
+                                st_ = .W11 { kept_: GuardsOpenW11 { f: move f, got_1: move got_1, call_: move call_ } }
+                            }
+                            _ => {
+                                st_ = .B12 { kept_: GuardsOpenB12 { f: move f, got_1: move got_1 } }
+                            }
+                        }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let GuardsOpenW4 { f, v, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: GuardsOpenW4 { f: move f, v: move v, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: str = "$v $k"
+                        shut(move f)
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W11 { kept_ } => {
+                let GuardsOpenW11 { f, got_1, call_ } = move kept_
+                match cardio.settle(try checked_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W11 { kept_: GuardsOpenW11 { f: move f, got_1: move got_1, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        if (cardio.ok(move got_2) ?? 9) > 6 {
+                            match move got_1 {
+                                .Some(v) if true => {
+                                    let call_ = tick(f.id)
+                                    st_ = .W4 { kept_: GuardsOpenW4 { f: move f, v: move v, call_: move call_ } }
+                                }
+                                _ => {
+                                    let out_: str = cardio.lost<str>()
+                                    shut(move f)
+                                    return .Done(move out_)
+                                }
+                            }
+                        } else {
+                            st_ = .B12 { kept_: GuardsOpenB12 { f: move f, got_1: move got_1 } }
+                        }
+                    }
+                }
+            }
+            .B12 { kept_ } => {
+                let GuardsOpenB12 { f, got_1 } = move kept_
+                match got_1 {
+                    .Some(v) => {
+                        match move got_1 {
+                            .Some(v) if true => {
+                                let out_: str = v.clone()
+                                shut(move f)
+                                return .Done(move out_)
+                            }
+                            _ => {
+                                let out_: str = cardio.lost<str>()
+                                shut(move f)
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                    .None => {
+                        let out_: str = "none"
+                        shut(move f)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn guards_open_cancel(move state_: GuardsOpen, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let GuardsOpenW0 { f, call_ } = move kept_; maybe_cancel(move call_, mut cx); shut(move f) }
+        .W4 { kept_ } => { let GuardsOpenW4 { f, call_, .. } = move kept_; tick_cancel(move call_, mut cx); shut(move f) }
+        .W11 { kept_ } => { let GuardsOpenW11 { f, call_, .. } = move kept_; checked_cancel(move call_, mut cx); shut(move f) }
+        .B12 { kept_ } => { let GuardsOpenB12 { f, .. } = move kept_; shut(move f) }
+    }
+}
+
+// From line 409.
+pub linear enum GuardsResult {
+    B0 { n: u64 }
+    W0 { call_: Checked }
+    B3
+    B12 { got_1: Result<u64, Bad> }
+    W13 { kept_: GuardsResultW13 }
+}
+pub linear struct GuardsResultW13 { got_1: Result<u64, Bad>, call_: Yes }
+fn guards_result(n: u64) -> GuardsResult { .B0 { n } }
+
+fn guards_result_step(move state_: GuardsResult, mut cx: cardio.Cx<Job, str>) -> cardio.Step<GuardsResult, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = checked(n)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try checked_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match got_1 {
+                            .Ok(0) => {
+                                st_ = .B3
+                            }
+                            .Ok(x) if true => {
+                                if x > 4 {
+                                    let call_ = yes(0, x / 2)
+                                    st_ = .W13 { kept_: GuardsResultW13 { got_1: move got_1, call_: move call_ } }
+                                } else {
+                                    st_ = .B12 { got_1: move got_1 }
+                                }
+                            }
+                            _ => {
+                                st_ = .B12 { got_1: move got_1 }
+                            }
+                        }
+                    }
+                }
+            }
+            .B3 => {
+                let out_: u64 = 1000
+                return .Done(move out_)
+            }
+            .B12 { got_1 } => {
+                match got_1 {
+                    .Ok(0) => {
+                        st_ = .B3
+                    }
+                    .Ok(x) => {
+                        match move got_1 {
+                            .Ok(x) if true => {
+                                let out_: u64 = x
+                                return .Done(move out_)
+                            }
+                            _ => {
+                                let out_: u64 = cardio.lost<u64>()
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                    .Err(_) => {
+                        let out_: u64 = 7
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W13 { kept_ } => {
+                let GuardsResultW13 { got_1, call_ } = move kept_
+                match yes_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W13 { kept_: GuardsResultW13 { got_1: move got_1, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        if got_2 {
+                            match move got_1 {
+                                .Ok(x) if true => {
+                                    let out_: u64 = x * 10
+                                    return .Done(move out_)
+                                }
+                                _ => {
+                                    let out_: u64 = cardio.lost<u64>()
+                                    return .Done(move out_)
+                                }
+                            }
+                        } else {
+                            st_ = .B12 { got_1: move got_1 }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn guards_result_cancel(move state_: GuardsResult, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { checked_cancel(move call_, mut cx) }
+        .B3 => {}
+        .B12 { .. } => {}
+        .W13 { kept_ } => { let GuardsResultW13 { call_, .. } = move kept_; yes_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 418.
+pub linear enum Edits {
+    B0 { n: u64 }
+    B1 { kept_: EditsB1 }
+    B3 { all: Vec<str> }
+    W6 { kept_: EditsW6 }
+    B7 { kept_: EditsB7 }
+    B13 { all: Vec<str> }
+    B15 { kept_: EditsB15 }
+}
+pub linear struct EditsB1 { all: Vec<str>, at_1: u64 }
+pub linear struct EditsW6 { all: Vec<str>, at_1: u64, s: str, call_: Tick }
+pub linear struct EditsB7 { all: Vec<str>, at_1: u64 }
+pub linear struct EditsB15 { all: Vec<str>, at_1: u64 }
+fn edits(n: u64) -> Edits { .B0 { n } }
+
+fn edits_step(move state_: Edits, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Edits, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let all: Vec<str> = names(n)
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: EditsB1 { all: move all, at_1 } }
+            }
+            .B1 { kept_ } => {
+                let EditsB1 { all, at_1 } = move kept_
+                if at_1 < all.len() {
+                    let s: str = all[at_1].clone()
+                    at_1 += 1
+                    if s == "n2" {
+                        all[at_1 - 1] = move s
+                        st_ = .B7 { kept_: EditsB7 { all: move all, at_1 } }
+                    } else {
+                        s.push("+")
+                        let call_ = tick(s.len())
+                        st_ = .W6 { kept_: EditsW6 { all: move all, at_1, s: move s, call_: move call_ } }
+                    }
+                } else {
+                    st_ = .B3 { all: move all }
+                }
+            }
+            .B3 { all } => {
+                let out_: str = std.text.join(all, " ")
+                return .Done(move out_)
+            }
+            .W6 { kept_ } => {
+                let EditsW6 { all, at_1, s, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { kept_: EditsW6 { all: move all, at_1, s: move s, call_: move call_ } }) }
+                    .Done(k) => {
+                        s.push("$k")
+                        if s == "n4+3" {
+                            all[at_1 - 1] = move s
+                            st_ = .B13 { all: move all }
+                        } else {
+                            all[at_1 - 1] = move s
+                            st_ = .B15 { kept_: EditsB15 { all: move all, at_1 } }
+                        }
+                    }
+                }
+            }
+            .B7 { kept_ } => {
+                let EditsB7 { all, at_1 } = move kept_
+                st_ = .B1 { kept_: EditsB1 { all: move all, at_1 } }
+            }
+            .B13 { all } => {
+                st_ = .B3 { all: move all }
+            }
+            .B15 { kept_ } => {
+                let EditsB15 { all, at_1 } = move kept_
+                st_ = .B1 { kept_: EditsB1 { all: move all, at_1 } }
+            }
+        }
+    }
+}
+
+fn edits_cancel(move state_: Edits, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let EditsB1 { .. } = move kept_ }
+        .B3 { .. } => {}
+        .W6 { kept_ } => { let EditsW6 { all, at_1, s, call_ } = move kept_; tick_cancel(move call_, mut cx); all[at_1 - 1] = move s }
+        .B7 { kept_ } => { let EditsB7 { .. } = move kept_ }
+        .B13 { .. } => {}
+        .B15 { kept_ } => { let EditsB15 { .. } = move kept_ }
+    }
+}
+
+// From line 429.
+pub linear enum Spans {
+    B0 { n: u64 }
+    W0 { kept_: SpansW0 }
+    B1 { kept_: SpansB1 }
+    W3 { kept_: SpansW3 }
+    W4 { kept_: SpansW4 }
+    B6 { kept_: SpansB6 }
+    W7 { kept_: SpansW7 }
+    W9 { kept_: SpansW9 }
+}
+pub linear struct SpansW0 { n: u64, t: u64, call_: Tick }
+pub linear struct SpansB1 { at_1: u64, end_2: u64, n: u64, t: u64 }
+pub linear struct SpansW3 { n: u64, t: u64, call_: Tick }
+pub linear struct SpansW4 { at_1: u64, n: u64, t: u64, call_: Tick }
+pub linear struct SpansB6 { at_5: u64, end_6: u64, t: u64 }
+pub linear struct SpansW7 { at_5: u64, end_6: u64, t: u64, call_: Tick }
+pub linear struct SpansW9 { at_5: u64, t: u64, call_: Tick }
+fn spans(n: u64) -> Spans { .B0 { n } }
+
+fn spans_step(move state_: Spans, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Spans, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let t: u64 = 0
+                let call_ = tick(1)
+                st_ = .W0 { kept_: SpansW0 { n, t, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let SpansW0 { n, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: SpansW0 { n, t, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let at_1: u64 = got_3
+                        let call_ = tick(n)
+                        st_ = .W4 { kept_: SpansW4 { at_1, n, t, call_: move call_ } }
+                    }
+                }
+            }
+            .B1 { kept_ } => {
+                let SpansB1 { at_1, end_2, n, t } = move kept_
+                if at_1 < end_2 {
+                    let i: u64 = at_1
+                    at_1 += 1
+                    t += i
+                    st_ = .B1 { kept_: SpansB1 { at_1, end_2, n, t } }
+                } else {
+                    let call_ = tick(1)
+                    st_ = .W3 { kept_: SpansW3 { n, t, call_: move call_ } }
+                }
+            }
+            .W3 { kept_ } => {
+                let SpansW3 { n, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: SpansW3 { n, t, call_: move call_ } }) }
+                    .Done(got_7) => {
+                        let at_5: u64 = got_7
+                        let call_ = tick(n)
+                        st_ = .W9 { kept_: SpansW9 { at_5, t, call_: move call_ } }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let SpansW4 { at_1, n, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: SpansW4 { at_1, n, t, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let end_2: u64 = twice(got_4)
+                        st_ = .B1 { kept_: SpansB1 { at_1, end_2, n, t } }
+                    }
+                }
+            }
+            .B6 { kept_ } => {
+                let SpansB6 { at_5, end_6, t } = move kept_
+                if at_5 <= end_6 {
+                    let i: u64 = at_5
+                    at_5 += 1
+                    let call_ = tick(i)
+                    st_ = .W7 { kept_: SpansW7 { at_5, end_6, t, call_: move call_ } }
+                } else {
+                    let out_: u64 = t
+                    return .Done(move out_)
+                }
+            }
+            .W7 { kept_ } => {
+                let SpansW7 { at_5, end_6, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: SpansW7 { at_5, end_6, t, call_: move call_ } }) }
+                    .Done(got_9) => {
+                        t += got_9
+                        st_ = .B6 { kept_: SpansB6 { at_5, end_6, t } }
+                    }
+                }
+            }
+            .W9 { kept_ } => {
+                let SpansW9 { at_5, t, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W9 { kept_: SpansW9 { at_5, t, call_: move call_ } }) }
+                    .Done(got_8) => {
+                        let end_6: u64 = got_8
+                        st_ = .B6 { kept_: SpansB6 { at_5, end_6, t } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn spans_cancel(move state_: Spans, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let SpansW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B1 { kept_ } => { let SpansB1 { .. } = move kept_ }
+        .W3 { kept_ } => { let SpansW3 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W4 { kept_ } => { let SpansW4 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B6 { kept_ } => { let SpansB6 { .. } = move kept_ }
+        .W7 { kept_ } => { let SpansW7 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .W9 { kept_ } => { let SpansW9 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 436.
+pub linear enum ManyFiles {
+    B0 { n: u64 }
+    B1 { kept_: ManyFilesB1 }
+    W2 { kept_: ManyFilesW2 }
+    B8 { kept_: ManyFilesB8 }
+    W14 { kept_: ManyFilesW14 }
+    B16 { kept_: ManyFilesB16 }
+    B18 { kept_: ManyFilesB18 }
+}
+pub linear struct ManyFilesB1 { n: u64, open_files: Vec<File>, t: u64 }
+pub linear struct ManyFilesW2 { f: File, n: u64, open_files: Vec<File>, t: u64, call_: Tick }
+pub linear struct ManyFilesB8 { n: u64, open_files: Vec<File>, t: u64 }
+pub linear struct ManyFilesW14 { f: File, k: u64, n: u64, open_files: Vec<File>, t: u64, call_: Checked }
+pub linear struct ManyFilesB16 { f: File, k: u64, n: u64, open_files: Vec<File>, t: u64 }
+pub linear struct ManyFilesB18 { n: u64, open_files: Vec<File>, t: u64 }
+fn many_files(n: u64) -> ManyFiles { .B0 { n } }
+
+fn many_files_step(move state_: ManyFiles, mut cx: cardio.Cx<Job, str>) -> cardio.Step<ManyFiles, u64> fails { Bad } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let open_files: Vec<File> = some_files(n)
+                errdefer for f in move open_files { shut(move f) }
+                let t: u64 = 0
+                st_ = .B1 { kept_: ManyFilesB1 { n, open_files: move open_files, t } }
+            }
+            .B1 { kept_ } => {
+                let ManyFilesB1 { n, open_files, t } = move kept_
+                errdefer for f in move open_files { shut(move f) }
+                if (try open_files.pop()) is .Ok(f) {
+                    errdefer shut(move f)
+                    let call_ = tick(f.id)
+                    st_ = .W2 { kept_: ManyFilesW2 { f: move f, n, open_files: move open_files, t, call_: move call_ } }
+                } else {
+                    let out_: u64 = t
+                    for f in move open_files { shut(move f) }
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let ManyFilesW2 { f, n, open_files, t, call_ } = move kept_
+                errdefer for f in move open_files { shut(move f) }
+                errdefer shut(move f)
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ManyFilesW2 { f: move f, n, open_files: move open_files, t, call_: move call_ } }) }
+                    .Done(k) => {
+                        if k == 6 {
+                            shut(move f)
+                            st_ = .B8 { kept_: ManyFilesB8 { n, open_files: move open_files, t } }
+                        } else {
+                            if n == 9 && k == 5 {
+                                let out_: u64 = t
+                                shut(move f)
+                                for f in move open_files { shut(move f) }
+                                return .Done(move out_)
+                            } else {
+                                if n == 11 {
+                                    let call_ = checked(k)
+                                    st_ = .W14 { kept_: ManyFilesW14 { f: move f, k, n, open_files: move open_files, t, call_: move call_ } }
+                                } else {
+                                    st_ = .B16 { kept_: ManyFilesB16 { f: move f, k, n, open_files: move open_files, t } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            .B8 { kept_ } => {
+                let ManyFilesB8 { n, open_files, t } = move kept_
+                errdefer for f in move open_files { shut(move f) }
+                st_ = .B1 { kept_: ManyFilesB1 { n, open_files: move open_files, t } }
+            }
+            .W14 { kept_ } => {
+                let ManyFilesW14 { f, k, n, open_files, t, call_ } = move kept_
+                errdefer for f in move open_files { shut(move f) }
+                errdefer shut(move f)
+                match checked_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W14 { kept_: ManyFilesW14 { f: move f, k, n, open_files: move open_files, t, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        t += got_1
+                        st_ = .B16 { kept_: ManyFilesB16 { f: move f, k, n, open_files: move open_files, t } }
+                    }
+                }
+            }
+            .B16 { kept_ } => {
+                let ManyFilesB16 { f, k, n, open_files, t } = move kept_
+                errdefer for f in move open_files { shut(move f) }
+                errdefer shut(move f)
+                t += k
+                shut(move f)
+                st_ = .B18 { kept_: ManyFilesB18 { n, open_files: move open_files, t } }
+            }
+            .B18 { kept_ } => {
+                let ManyFilesB18 { n, open_files, t } = move kept_
+                errdefer for f in move open_files { shut(move f) }
+                st_ = .B1 { kept_: ManyFilesB1 { n, open_files: move open_files, t } }
+            }
+        }
+    }
+}
+
+fn many_files_cancel(move state_: ManyFiles, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let ManyFilesB1 { open_files, .. } = move kept_; for f in move open_files { shut(move f) } }
+        .W2 { kept_ } => { let ManyFilesW2 { f, open_files, call_, .. } = move kept_; tick_cancel(move call_, mut cx); shut(move f); for f in move open_files { shut(move f) } }
+        .B8 { kept_ } => { let ManyFilesB8 { open_files, .. } = move kept_; for f in move open_files { shut(move f) } }
+        .W14 { kept_ } => { let ManyFilesW14 { f, open_files, call_, .. } = move kept_; checked_cancel(move call_, mut cx); shut(move f); for f in move open_files { shut(move f) } }
+        .B16 { kept_ } => { let ManyFilesB16 { f, open_files, .. } = move kept_; shut(move f); for f in move open_files { shut(move f) } }
+        .B18 { kept_ } => { let ManyFilesB18 { open_files, .. } = move kept_; for f in move open_files { shut(move f) } }
+    }
+}
+
+fn some_files(n: u64) -> Vec<File> {
+    let v: Vec<File> = Vec.new_linear<File>()
+    for i in 0..n { v.push_linear(open(i)) }
+    move v
+}
+// From line 456.
+pub linear enum Renewed {
+    B0 { n: u64 }
+    B1 { kept_: RenewedB1 }
+    W2 { kept_: RenewedW2 }
+    W5 { kept_: RenewedW5 }
+    B7 { kept_: RenewedB7 }
+}
+pub linear struct RenewedB1 { a: str, at_1: u64, b: str, end_2: u64 }
+pub linear struct RenewedW2 { at_1: u64, b: str, end_2: u64, i: u64, call_: Longer }
+pub linear struct RenewedW5 { a: str, at_1: u64, b: str, end_2: u64, call_: Tick }
+pub linear struct RenewedB7 { a: str, at_1: u64, b: str, end_2: u64 }
+fn renewed(n: u64) -> Renewed { .B0 { n } }
+
+fn renewed_step(move state_: Renewed, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Renewed, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let a: str = "a"
+                let b: str = "b"
+                let at_1: u64 = 0
+                let end_2: u64 = n
+                st_ = .B1 { kept_: RenewedB1 { a: move a, at_1, b: move b, end_2 } }
+            }
+            .B1 { kept_ } => {
+                let RenewedB1 { a, at_1, b, end_2 } = move kept_
+                if at_1 < end_2 {
+                    let i: u64 = at_1
+                    at_1 += 1
+                    let call_ = longer(move a, i)
+                    st_ = .W2 { kept_: RenewedW2 { at_1, b: move b, end_2, i, call_: move call_ } }
+                } else {
+                    let out_: str = "$a $b"
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let RenewedW2 { at_1, b, end_2, i, call_ } = move kept_
+                match longer_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: RenewedW2 { at_1, b: move b, end_2, i, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let a: str = move got_3
+                        if i == 3 { b = "c" } else { b.push("$i") }
+                        if i % 2 == 0 {
+                            let call_ = tick(i)
+                            st_ = .W5 { kept_: RenewedW5 { a: move a, at_1, b: move b, end_2, call_: move call_ } }
+                        } else {
+                            st_ = .B7 { kept_: RenewedB7 { a: move a, at_1, b: move b, end_2 } }
+                        }
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let RenewedW5 { a, at_1, b, end_2, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: RenewedW5 { a: move a, at_1, b: move b, end_2, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let a: str = "$a${got_4}"
+                        st_ = .B7 { kept_: RenewedB7 { a: move a, at_1, b: move b, end_2 } }
+                    }
+                }
+            }
+            .B7 { kept_ } => {
+                let RenewedB7 { a, at_1, b, end_2 } = move kept_
+                st_ = .B1 { kept_: RenewedB1 { a: move a, at_1, b: move b, end_2 } }
+            }
+        }
+    }
+}
+
+fn renewed_cancel(move state_: Renewed, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let RenewedB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let RenewedW2 { call_, .. } = move kept_; longer_cancel(move call_, mut cx) }
+        .W5 { kept_ } => { let RenewedW5 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+        .B7 { kept_ } => { let RenewedB7 { .. } = move kept_ }
+    }
+}
+
+// From line 466.
+pub linear enum Longer {
+    B0 { kept_: LongerB0 }
+    W0 { kept_: LongerW0 }
+}
+pub linear struct LongerB0 { n: u64, s: str }
+pub linear struct LongerW0 { s: str, call_: Tick }
+fn longer(move s: str, n: u64) -> Longer { .B0 { kept_: LongerB0 { n, s: move s } } }
+
+fn longer_step(move state_: Longer, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Longer, str> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let LongerB0 { n, s } = move kept_
+                let call_ = tick(n)
+                st_ = .W0 { kept_: LongerW0 { s: move s, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let LongerW0 { s, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: LongerW0 { s: move s, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: str = "$s$k"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn longer_cancel(move state_: Longer, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { kept_ } => { let LongerB0 { .. } = move kept_ }
+        .W0 { kept_ } => { let LongerW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 470.
+pub linear enum Counted {
+    B0 { kept_: CountedB0 }
+    W0 { kept_: CountedW0 }
+}
+pub linear struct CountedB0 { more: Map<str, u64>, n: u64 }
+pub linear struct CountedW0 { more: Map<str, u64>, call_: Tick }
+fn counted(n: u64, move more: Map<str, u64>) -> Counted { .B0 { kept_: CountedB0 { more: move more, n } } }
+
+fn counted_step(move state_: Counted, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Counted, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let CountedB0 { more, n } = move kept_
+                let call_ = tick(n)
+                st_ = .W0 { kept_: CountedW0 { more: move more, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let CountedW0 { more, call_ } = move kept_
+                match tick_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: CountedW0 { more: move more, call_: move call_ } }) }
+                    .Done(k) => {
+                        let out_: u64 = k + more.len()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn counted_cancel(move state_: Counted, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { kept_ } => { let CountedB0 { .. } = move kept_ }
+        .W0 { kept_ } => { let CountedW0 { call_, .. } = move kept_; tick_cancel(move call_, mut cx) }
+    }
+}
+

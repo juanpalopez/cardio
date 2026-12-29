@@ -1,0 +1,505 @@
+/// The programs of `cases.ablood` as plain Blood, and a check that both give the same answers.
+namespace cases
+
+fn now(n: u64) -> u64 { n }
+fn s_checked(n: u64) -> u64 fails { Bad } {
+    let x = now(n)
+    if x > 90 { fail .Big }
+    if x % 2 == 1 { fail .Odd }
+    x
+}
+fn s_maybe(n: u64) -> Option<str> {
+    let x = now(n)
+    if x == 0 { .None } else { .Some("v$x") }
+}
+fn s_listing(n: u64) -> Vec<str> {
+    let x = now(n)
+    names(x)
+}
+
+// for over a range, with break, continue and nesting
+fn s_ranges(n: u64) -> u64 {
+    let t: u64 = 0
+    for i in 0..n {
+        if i == 2 { continue }
+        if i == 6 { break }
+        let x = now(i)
+        t += x * 10
+        for j in 1..=i {
+            if j == 4 { break }
+            let y = now(j)
+            t += y
+        }
+    }
+    t
+}
+// for over a borrowed list, still used afterwards
+fn s_list(n: u64) -> str {
+    let all: Vec<str> = names(n)
+    let out: str = ""
+    for name: str in all {
+        let k = now(name.len())
+        out.push("$name:$k ")
+    }
+    "$out${all.len()}"
+}
+// the element is only used before the wait, so it needs no type
+fn s_list_untyped(n: u64) -> u64 {
+    let team: Team = Team { people: names(n), size: n }
+    let t: u64 = 0
+    for p in team.people {
+        t += await_len(p)
+        let k = now(p.len())
+        t += k
+    }
+    t + team.size
+}
+fn s_list_moved(n: u64) -> str {
+    let all: Vec<str> = names(n)
+    let out: str = ""
+    for name: str in move all {
+        let k = now(1)
+        if name == "n3" { break }
+        out.push("$name$k")
+    }
+    out
+}
+fn s_list_awaited(n: u64) -> str {
+    let out: str = ""
+    for name: str in s_listing(n) {
+        let _ = now(1)
+        out.push(name)
+    }
+    out
+}
+fn s_list_called(n: u64) -> str {
+    let out: str = ""
+    for name: str in names(n) {
+        let _ = now(1)
+        out.push(name)
+    }
+    out
+}
+// match: waits in arms, bound values, guards, a value, one-line arms
+fn s_shapes(n: u64) -> str {
+    let s: Shape = shape(n)
+    match s {
+        .Dot => "dot ${n}"
+        .Line { len } if len > 5 => {
+            let k = now(len)
+            "long $k"
+        }
+        .Line { len } => {
+            let k = now(1)
+            "line ${len + k}"
+        }
+        .Named { name, at } => {
+            let k = now(name.len() + at)
+            "named $k"
+        }
+    }
+}
+fn s_shapes_moved(n: u64) -> str {
+    let s: Shape = shape(n)
+    let text: str = match move s {
+        .Named { name, at: at } => {
+            let k = now(at)
+            "$name/$k"
+        }
+        .Line { .. } => s_label(n)
+        .Dot => "dot"
+    }
+    "<$text>"
+}
+fn s_label(n: u64) -> str {
+    let k = now(n)
+    "label$k"
+}
+fn s_results(n: u64) -> str {
+    match try s_checked(n) {
+        .Ok(x) => {
+            let k = now(1)
+            "ok ${x + k}"
+        }
+        .Err(.Odd) => "odd"
+        .Err(e) => { let k = now(7); "err $k" }
+    }
+}
+fn s_options(n: u64) -> str {
+    match s_maybe(n) {
+        .Some(v) => { let k = now(3); "$v+$k" }
+        .None => "none"
+    }
+}
+fn s_if_is(n: u64) -> str {
+    let out: str = "-"
+    if s_maybe(n) is .Some(v) {
+        let k = now(2)
+        out = "$v$k"
+    } else if n == 0 {
+        let k = now(9)
+        out = "zero$k"
+    }
+    out
+}
+fn s_while_is(n: u64) -> u64 {
+    let left: u64 = n
+    let t: u64 = 0
+    while s_maybe(left) is .Some(v) {
+        t += v.len()
+        left -= 1
+        if left == 3 { let k = now(100); t += k; continue }
+        if t > 160 { break }
+    }
+    t
+}
+// typed errors out of a loop inside a match, and early return
+fn s_mixed(n: u64) -> u64 fails { Bad } {
+    let t: u64 = 0
+    for i in 0..n {
+        match i % 4 {
+            0 => { let x = s_checked(i)?; t += x }
+            1 => { if n == 7 { return t }; let _ = now(1); t += 1 }
+            2 => continue
+            _ => {
+                match shape(i) {
+                    .Dot => { let k = now(5); t += k }
+                    _ => {}
+                }
+                if i == 11 { let y = s_checked(i)?; t += y }
+            }
+        }
+        t += 1000
+    }
+    t
+}
+fn s_value_if(n: u64) -> u64 {
+    let x: u64 = if n > 3 { now(n) } else { n * 100 }
+    if x > 400 { return 1 }
+    now(x + 1)
+}
+fn s_forever(n: u64) -> u64 {
+    let i: u64 = 0
+    loop {
+        i += 1
+        let k = now(i)
+        if k > n { return k }
+    }
+}
+// plain blocks stay as written
+fn s_plain(n: u64) -> u64 {
+    let t: u64 = 0
+    for i in 0..n {
+        match i {
+            0 => {}
+            3 => break
+            _ => { t += i }
+        }
+    }
+    let k = now(t)
+    k
+}
+// files opened per turn, released on every way out
+fn s_files(n: u64) -> u64 fails { Bad } {
+    let t: u64 = 0
+    for i in 0..n {
+        let f: File = open(i)
+        defer shut(move f)
+        let k: u64 = now(f.id)
+        if k == 2 { continue }
+        if k == 9 { let _ = s_checked(9)?; t += 1 }
+        if n == 13 { if k == 5 { break } }
+        if n == 14 && k == 5 { return t }
+        match k {
+            4 => {
+                let g: File = open(100)
+                defer shut(move g)
+                let z = now(1)
+                t += z + g.id
+            }
+            _ => {}
+        }
+        t += k
+    }
+    t
+}
+// a linear value handed from one arm to another handler
+fn s_handed(n: u64) -> u64 {
+    match shape(n) {
+        .Dot => {
+            let f: File = open(n)
+            let k = s_use_file(move f)
+            k
+        }
+        _ => 0
+    }
+}
+fn s_use_file(move f: File) -> u64 {
+    defer shut(move f)
+    let k = now(1)
+    k + f.id
+}
+fn s_recursive(n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let k = s_recursive(n - 1)
+    k + 1
+}
+fn s_assigned(n: u64) -> u64 {
+    let t: u64 = 0
+    match n {
+        0 | 1 => t = now(5)
+        x if x > 9 => { t += now(x) }
+        _ => {
+            for i in 1..3 { t += now(i) }
+        }
+    }
+    t
+}
+fn s_failing(n: u64) -> str fails { Bad } {
+    match try s_checked(n) {
+        .Ok(x) if x == 4 => {
+            let _ = now(1)
+            fail .Big
+        }
+        .Ok(x) => "fine $x"
+        .Err(e) => {
+            let _ = now(1)
+            fail e
+        }
+    }
+}
+// waits inside larger expressions
+fn s_text(n: u64) -> str {
+    let k = now(n)
+    "t$k"
+}
+fn s_yes(rest: u64, n: u64) -> bool {
+    let k = now(n)
+    k % 2 == rest
+}
+fn s_sums(n: u64) -> u64 {
+    let x: u64 = 1 + now(n) * 2
+    let y = now(x) + now(n + 1) + twice(now(3))
+    y + twice(x) + now(twice(now(n)))
+}
+fn s_order(n: u64) -> str {
+    let log: Vec<str> = []
+    let t: u64 = note(mut log, "a", n) + now(note(mut log, "b", 2)) + note(mut log, "c", 3) * now(note(mut log, "d", 4))
+    let u: u64 = twice(note(mut log, "e", t)) + twice(now(note(mut log, "f", 1)))
+    log.push(s_text(n))
+    log.push(glue(s_text(1), s_text(2)))
+    let len = log.len() + now(note(mut log, "g", 9))
+    "$t $u $len ${std.text.join(log, ",")}"
+}
+fn s_strings(n: u64) -> str {
+    let a = "x"
+    "$a ${twice(n)} ${now(n)} {} ${s_text(n + 1)} ${twice(now(2))}"
+}
+fn s_built(n: u64) -> str {
+    let p: Pair = Pair { a: now(n), b: s_text(n) }
+    let v: Vec<str> = [s_text(1), "m", s_text(2)]
+    let o: Option<str> = .Some(s_text(p.a))
+    let last = (s_text(n)).len()
+    "${p.a}${p.b}${std.text.join(v, "-")}${o ?? "none"}$last"
+}
+// what `&&`, `||` and `??` skip stays skipped
+fn s_skips(n: u64) -> str {
+    let log: Vec<str> = []
+    if n > 3 && s_yes(note(mut log, "p", 1), n) || n == 2 && !s_yes(note(mut log, "q", 0), 1) {
+        log.push("in")
+    } else if (s_yes(0, n) || n == 1) && now(n) < 3 {
+        log.push("else")
+    }
+    let b: bool = n > 5 && s_yes(1, note(mut log, "r", n)) && n < 12
+    let c = n < 5 || s_yes(0, note(mut log, "s", n))
+    let k: u64 = 0
+    while k < 3 && now(note(mut log, "w", k)) != n { k += 1 }
+    "$b $c $k ${std.text.join(log, ",")}"
+}
+fn s_defaults(n: u64) -> str {
+    let log: Vec<str> = []
+    let a: str = s_maybe(n) ?? "zero"
+    let first: Option<u64> = if n % 2 == 0 { .Some(n) } else { .None }
+    let b: u64 = first ?? now(note(mut log, "b", 50))
+    let c = s_checked(n) ?? 77
+    let d: str = s_maybe(0) ?? s_text(note(mut log, "d", n))
+    let bound = s_maybe(n) is .Some(v) && v.len() > 2
+    "$a $b $c $d $bound ${std.text.join(log, ",")}"
+}
+fn s_bound(n: u64) -> str {
+    if s_maybe(n) is .Some(v) && now(v.len()) == 2 { return "$v two" }
+    "no"
+}
+// leaving from the right of `??`, and `let .. else`
+fn s_leaving(n: u64) -> u64 {
+    let half: Option<u64> = if n % 3 == 0 { .None } else { .Some(n) }
+    let x = half ?? return 4
+    let t: u64 = 0
+    for i in 0..n {
+        let s = s_maybe(i) ?? continue
+        t += s.len() + x
+        let small: Option<u64> = if i < 8 { .Some(i) } else { .None }
+        let y: u64 = small ?? break
+        t += now(y)
+    }
+    let .Some(w) = s_maybe(t % 5) else { return t * 1000 }
+    let z: u64 = s_checked(n) ?? {
+        let k = now(3)
+        k + 1
+    }
+    let .Some(v) = s_maybe(z) else {
+        let k = now(1)
+        return k + t
+    }
+    t + w.len() + v.len()
+}
+// waits in guards
+fn s_guards(n: u64) -> str {
+    let s: Shape = shape(n)
+    match s {
+        .Dot if n == 3 => "three"
+        .Line { len } if s_yes(0, len) => "even $len"
+        .Line { len } if len > 6 && now(len) != 13 => { let k = now(1); "big ${len + k}" }
+        .Named { name, at } if at > 4 && s_yes(1, name.len()) => "named $name"
+        .Line { len } => "line $len"
+        .Dot => s_text(n)
+        .Named { at, .. } => "at $at"
+    }
+}
+fn s_guards_moved(n: u64) -> str {
+    let got: str = match shape(n) {
+        .Named { name, at } if s_yes(0, at) => { let k = now(1); "$name$k" }
+        .Line { .. } if s_yes(1, n) => "odd line"
+        .Named { name, .. } => { let k = now(2); "$name:$k" }
+        _ => "other"
+    }
+    "<$got>"
+}
+fn s_guards_waited(n: u64) -> u64 fails { Bad } { if n == 0 { 1 } else if n < 10 { 200 } else { fail .Odd } }
+fn s_guards_open(n: u64) -> str {
+    let f: File = open(n)
+    defer shut(move f)
+    match s_maybe(n) {
+        .Some(v) if ((v.len() + n) % 2 == 1 || v.len() + n > 6) => { let k = now(f.id); "$v $k" }
+        .Some(v) => v.clone()
+        .None => "none"
+    }
+}
+fn s_guards_result(n: u64) -> u64 {
+    match try s_checked(n) {
+        .Ok(0) => 1000
+        .Ok(x) if x > 4 && s_yes(0, x / 2) => x * 10
+        .Ok(x) => x
+        .Err(_) => 7
+    }
+}
+// editing a list
+fn s_edits(n: u64) -> str {
+    let all: Vec<str> = names(n)
+    for s in mut all {
+        if s == "n2" { continue }
+        s.push("+")
+        let k = now(s.len())
+        s.push("$k")
+        if s == "n4+3" { break }
+    }
+    std.text.join(all, " ")
+}
+fn s_spans(n: u64) -> u64 {
+    let t: u64 = 0
+    for i in now(1)..twice(now(n)) { t += i }
+    for i in now(1)..=now(n) { t += now(i) }
+    t
+}
+// a list of open files: the rest is closed on every way out
+fn s_many_files(n: u64) -> u64 fails { Bad } {
+    let open_files: Vec<File> = some_files(n)
+    defer for f in move open_files { shut(move f) }
+    let t: u64 = 0
+    while (try open_files.pop()) is .Ok(f) {
+        defer shut(move f)
+        let k = now(f.id)
+        if k == 6 { continue }
+        if n == 9 && k == 5 { return t }
+        if n == 11 { t += s_checked(k)? }
+        t += k
+    }
+    t
+}
+
+// a value given to a wait and got back, or replaced
+fn s_renewed(n: u64) -> str {
+    let a: str = "a"
+    let b: str = "b"
+    for i in 0..n {
+        a = s_longer(move a, i)
+        if i == 3 { b = "c" } else { b.push("$i") }
+        if i % 2 == 0 { a = "$a${now(i)}" }
+    }
+    "$a $b"
+}
+fn s_longer(move s: str, n: u64) -> str {
+    let k = now(n)
+    "$s$k"
+}
+fn s_counted(n: u64, more: Map<str, u64>) -> u64 {
+    let k = now(n)
+    k + more.len()
+}
+
+/// Runs a case for the inputs 0 to 15, then stops it after 0 to 11 turns.
+fn same(make: (u64) -> Case, plain: (u64) -> str) needs { std.test.Asserts } {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        for n in 0..16 {
+            let a = run(.Run { c: make(n) })
+            let b = plain(n)
+            if a != b { std.test.fail_msg("for $n: got $a, not $b") }
+        }
+        for turns in 0..12 { for n in [3u64, 4, 9, 14] { assert run(.Begin { c: make(n), turns }) == "stopped" } }
+    }
+}
+
+test "same answers: checked" { same({ n => .Checked { w: checked(n) } }, { n => match try s_checked(n) { .Ok(v) => "$v", .Err(e) => "error $e" } }) }
+test "same answers: maybe" { same({ n => .Maybe { w: maybe(n) } }, { n => let v = s_maybe(n); v ?? "none" }) }
+test "same answers: listing" { same({ n => .Listing { w: listing(n) } }, { n => let v = s_listing(n); std.text.join(v, " ") }) }
+test "same answers: ranges" { same({ n => .Ranges { w: ranges(n) } }, { n => let v = s_ranges(n); "$v" }) }
+test "same answers: list" { same({ n => .List { w: list(n) } }, { n => let v = s_list(n); move v }) }
+test "same answers: list_untyped" { same({ n => .ListUntyped { w: list_untyped(n) } }, { n => let v = s_list_untyped(n); "$v" }) }
+test "same answers: list_moved" { same({ n => .ListMoved { w: list_moved(n) } }, { n => let v = s_list_moved(n); move v }) }
+test "same answers: list_awaited" { same({ n => .ListAwaited { w: list_awaited(n) } }, { n => let v = s_list_awaited(n); move v }) }
+test "same answers: list_called" { same({ n => .ListCalled { w: list_called(n) } }, { n => let v = s_list_called(n); move v }) }
+test "same answers: shapes" { same({ n => .Shapes { w: shapes(n) } }, { n => let v = s_shapes(n); move v }) }
+test "same answers: shapes_moved" { same({ n => .ShapesMoved { w: shapes_moved(n) } }, { n => let v = s_shapes_moved(n); move v }) }
+test "same answers: label" { same({ n => .Label { w: label(n) } }, { n => let v = s_label(n); move v }) }
+test "same answers: results" { same({ n => .Results { w: results(n) } }, { n => let v = s_results(n); move v }) }
+test "same answers: options" { same({ n => .Options { w: options(n) } }, { n => let v = s_options(n); move v }) }
+test "same answers: if_is" { same({ n => .IfIs { w: if_is(n) } }, { n => let v = s_if_is(n); move v }) }
+test "same answers: while_is" { same({ n => .WhileIs { w: while_is(n) } }, { n => let v = s_while_is(n); "$v" }) }
+test "same answers: mixed" { same({ n => .Mixed { w: mixed(n) } }, { n => match try s_mixed(n) { .Ok(v) => "$v", .Err(e) => "error $e" } }) }
+test "same answers: value_if" { same({ n => .ValueIf { w: value_if(n) } }, { n => let v = s_value_if(n); "$v" }) }
+test "same answers: forever" { same({ n => .Forever { w: forever(n) } }, { n => let v = s_forever(n); "$v" }) }
+test "same answers: plain" { same({ n => .Plain { w: plain(n) } }, { n => let v = s_plain(n); "$v" }) }
+test "same answers: files" { same({ n => .Files { w: files(n) } }, { n => match try s_files(n) { .Ok(v) => "$v", .Err(e) => "error $e" } }) }
+test "same answers: handed" { same({ n => .Handed { w: handed(n) } }, { n => let v = s_handed(n); "$v" }) }
+test "same answers: recursive" { same({ n => .Recursive { w: recursive(n) } }, { n => let v = s_recursive(n); "$v" }) }
+test "same answers: assigned" { same({ n => .Assigned { w: assigned(n) } }, { n => let v = s_assigned(n); "$v" }) }
+test "same answers: failing" { same({ n => .Failing { w: failing(n) } }, { n => match try s_failing(n) { .Ok(v) => move v, .Err(e) => "error $e" } }) }
+test "same answers: text" { same({ n => .Text { w: text(n) } }, { n => let v = s_text(n); move v }) }
+test "same answers: sums" { same({ n => .Sums { w: sums(n) } }, { n => let v = s_sums(n); "$v" }) }
+test "same answers: order" { same({ n => .Order { w: order(n) } }, { n => let v = s_order(n); move v }) }
+test "same answers: strings" { same({ n => .Strings { w: strings(n) } }, { n => let v = s_strings(n); move v }) }
+test "same answers: built" { same({ n => .Built { w: built(n) } }, { n => let v = s_built(n); move v }) }
+test "same answers: skips" { same({ n => .Skips { w: skips(n) } }, { n => let v = s_skips(n); move v }) }
+test "same answers: defaults" { same({ n => .Defaults { w: defaults(n) } }, { n => let v = s_defaults(n); move v }) }
+test "same answers: bound" { same({ n => .Bound { w: bound(n) } }, { n => let v = s_bound(n); move v }) }
+test "same answers: leaving" { same({ n => .Leaving { w: leaving(n) } }, { n => let v = s_leaving(n); "$v" }) }
+test "same answers: guards" { same({ n => .Guards { w: guards(n) } }, { n => let v = s_guards(n); move v }) }
+test "same answers: guards_moved" { same({ n => .GuardsMoved { w: guards_moved(n) } }, { n => let v = s_guards_moved(n); move v }) }
+test "same answers: guards_waited" { same({ n => .GuardsWaited { w: guards_waited(n) } }, { n => match try s_guards_waited(n) { .Ok(v) => "$v", .Err(e) => "error $e" } }) }
+test "same answers: guards_open" { same({ n => .GuardsOpen { w: guards_open(n) } }, { n => let v = s_guards_open(n); move v }) }
+test "same answers: guards_result" { same({ n => .GuardsResult { w: guards_result(n) } }, { n => let v = s_guards_result(n); "$v" }) }
+test "same answers: edits" { same({ n => .Edits { w: edits(n) } }, { n => let v = s_edits(n); move v }) }
+test "same answers: spans" { same({ n => .Spans { w: spans(n) } }, { n => let v = s_spans(n); "$v" }) }
+test "same answers: many_files" { same({ n => .ManyFiles { w: many_files(n) } }, { n => match try s_many_files(n) { .Ok(v) => "$v", .Err(e) => "error $e" } }) }
+test "same answers: renewed" { same({ n => .Renewed { w: renewed(n) } }, { n => s_renewed(n) }) }
+test "same answers: counted" { same({ n => .Counted { w: counted(n, Map.new<str, u64>()) } }, { n => let v = s_counted(n, Map.new<str, u64>()); "$v" }) }
