@@ -1,0 +1,8 @@
+/// The programs shown in `docs/*.md` and `README.md`. The test compares them with the pages.
+Package {
+    name: "docs"
+    entry: "app.main"
+    caps: [.Clock, .Net, .Stdio]
+    test_caps: [.Fs]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net] }]
+}

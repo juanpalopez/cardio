@@ -1,0 +1,47 @@
+namespace app
+
+pub enum Job {
+    Greet { g: Greeting }
+    Main { wait: Option<cardio.Join> }
+}
+
+linear struct Greeting { name: str, nap: cardio.Sleep }
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Clock } {
+    match move job {
+        .Greet { g } => {
+            let Greeting { name, nap } = move g
+            match cardio.sleep_step(move nap, mut cx) {
+                .Wait(nap) => .Wait(.Greet { g: Greeting { name: move name, nap: move nap } })
+                .Done(_) => .Done("hello, $name")
+            }
+        }
+        .Main { wait } => {
+            let w = match move wait {
+                .Some(w) => move w
+                .None => cardio.join(cx.spawn(.Greet { g: Greeting { name: "blood", nap: cardio.sleep(std.time.millis(50)) } }))
+            }
+            match try cardio.join_step(move w, mut cx) {
+                .Ok(.Wait(w)) => .Wait(.Main { wait: .Some(move w) })
+                .Ok(.Done(text)) => .Done(move text)
+                .Err(_) => .Done("nobody there")
+            }
+        }
+    }
+}
+
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, str>) {
+    match move job {
+        .Greet { g } => { let Greeting { nap, .. } = move g; cardio.sleep_cancel(move nap, mut cx) }
+        .Main { wait } => match move wait { .Some(w) => cardio.join_cancel(move w, mut cx), .None => () }
+    }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let text = cardio.run(
+        Job.Main { wait: .None },
+        { move j, mut cx => step(move j, mut cx) },
+        { move j, mut cx => cancel(move j, mut cx) },
+    )?
+    std.sys.Stdio.write_out("$text\n")?
+}

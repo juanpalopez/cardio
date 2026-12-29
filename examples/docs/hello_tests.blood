@@ -1,0 +1,14 @@
+namespace app.tests
+
+test "the greeting takes 50 ms, but only on the virtual clock" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let begun = std.sys.Clock.now()
+        let text = cardio.run(
+            app.Job.Main { wait: .None },
+            { move j, mut cx => app.step(move j, mut cx) },
+            { move j, mut cx => app.cancel(move j, mut cx) },
+        )?
+        assert text == "hello, blood"
+        assert std.sys.Clock.now() - begun == 50_000_000
+    }
+}

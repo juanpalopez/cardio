@@ -1,0 +1,30 @@
+# Testing
+
+Blood's simulated environment has a virtual clock. When all tasks wait, it jumps to the next timer, so a test of an hour's sleep ends at once and always sees the same times.
+
+This tests the program from [Getting started](start.md). Put it in a file whose name ends in `_tests.blood`, beside the program, and run `blood test`:
+
+```blood
+namespace app.tests
+
+test "the greeting takes 50 ms, but only on the virtual clock" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let begun = std.sys.Clock.now()
+        let text = cardio.run(
+            app.Job.Main { wait: .None },
+            { move j, mut cx => app.step(move j, mut cx) },
+            { move j, mut cx => app.cancel(move j, mut cx) },
+        )?
+        assert text == "hello, blood"
+        assert std.sys.Clock.now() - begun == 50_000_000
+    }
+}
+```
+
+The four names after `provide` replace the clock and the network. A test of your own needs the same four.
+
+- **Time moves only while every task waits**, or when a step calls `std.sys.Clock.sleep`. A task that is always ready again therefore keeps the clock still, and a test that waits for a timer never ends. `blood test --timeout 20` stops it.
+- **To see the order of things**, let the tasks write to a shared log and compare it at the end. [`src/cardio_tests.blood`](https://github.com/juanpalopez/cardio/blob/main/src/cardio_tests.blood) does this throughout.
+- **Test the cancel paths too.** The compiler checks that nothing is forgotten, not that the right thing happens.
+
+Next: [Coming from Tokio](tokio.md)

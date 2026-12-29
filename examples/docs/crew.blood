@@ -1,0 +1,62 @@
+/// Many tasks, collected as they are joined: `blood run crew.main`.
+namespace crew
+
+pub enum Job {
+    Start { n: u64 }
+    Collect { c: Collected }
+    Worker { id: u64, nap: cardio.Sleep }
+}
+
+linear struct Collected { waits: Vec<cardio.Join>, sum: u64 }
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
+    match move job {
+        .Start { n } => {
+            let waits = Vec.new_linear<cardio.Join>()
+            for id in 0..n {
+                let h = cx.spawn(.Worker { id, nap: cardio.sleep(std.time.millis(20)) })
+                waits.push_linear(cardio.join(move h))
+            }
+            collect(Collected { waits: move waits, sum: 0 }, mut cx)
+        }
+        .Collect { c } => collect(move c, mut cx)
+        .Worker { id, nap } => match cardio.sleep_step(move nap, mut cx) {
+            .Wait(nap) => .Wait(.Worker { id, nap: move nap })
+            .Done(_) => .Done(id)
+        }
+    }
+}
+
+/// Takes results until one isn't there yet. The join it waits on wakes this task.
+fn collect(move c: Collected, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> {
+    let Collected { waits, sum } = move c
+    while (try waits.pop_linear()) is .Ok(w) {
+        match try cardio.join_step(move w, mut cx) {
+            .Ok(.Done(id)) => { sum += id }
+            .Ok(.Wait(w)) => {
+                waits.push_linear(move w)
+                return .Wait(.Collect { c: Collected { waits: move waits, sum } })
+            }
+            .Err(_) => () // that worker was cancelled
+        }
+    }
+    drop_all(move waits, mut cx)
+    .Done(sum)
+}
+
+fn drop_all(move waits: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) {
+    for w in move waits { cardio.join_cancel(move w, mut cx) }
+}
+
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, u64>) {
+    match move job {
+        .Start { .. } => ()
+        .Collect { c } => { let Collected { waits, .. } = move c; drop_all(move waits, mut cx) }
+        .Worker { nap, .. } => cardio.sleep_cancel(move nap, mut cx)
+    }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let sum = cardio.run(Job.Start { n: 1000 }, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+    std.sys.Stdio.write_out("$sum\n")?
+}

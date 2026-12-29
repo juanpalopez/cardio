@@ -1,0 +1,23 @@
+/// Keeps the pages and these programs the same.
+namespace docs.tests
+
+const PAGES: [str; 6] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/testing.md", "docs/tokio.md"]
+const PROGRAMS: [str; 4] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood"]
+
+test "every piece of Blood code in the pages is in a program here" {
+    provide { std.sys.SystemFs } {
+        let code = ""
+        for p in PROGRAMS { code = "$code\n${std.sys.Fs.read_text("examples/docs/$p")?}" }
+        let found: u64 = 0
+        for page in PAGES {
+            let text = std.sys.Fs.read_text(page)?
+            let parts = text.split("```blood\n")
+            for i in 1..parts.len() {
+                let piece = parts[i].split("\n```")[0]
+                if !code.contains(piece) { std.test.fail_msg("$page shows code that isn't in examples/docs:\n$piece") }
+                found += 1
+            }
+        }
+        assert found >= 7
+    }
+}
