@@ -511,3 +511,63 @@ test "a task on another worker can be cancelled by the name it calls itself" {
         assert live == 1
     }
 }
+
+/// `Meet` makes channels that it doesn't use, and gives every worker a `Guest` with a sender for each.
+enum Party { Meet { rx: Vec<cardio.Receiver<u64>>, guests: Vec<cardio.Join>, sent: u64 }, Guest { tx: Vec<cardio.Sender<u64>> } }
+
+fn meet_step(move p: Party, gate: Shared<std.sync.Atomic<u64>>, mut cx: cardio.Cx<Party, u64>) -> cardio.Step<Party, u64> {
+    match move p {
+        .Guest { tx } => {
+            let sent: u64 = 0
+            let round: u64 = 0
+            for t in tx {
+                // All workers wait here for each other, and then use the channel at once.
+                round += 1
+                gate.with { g => let _ = g.fetch_add(1, .AcqRel) }
+                while gate.with({ g => g.load(.Acquire) }) < round * cx.workers() {}
+                if t.try_send(round, mut cx).is_ok() { sent += 1 }
+            }
+            for t in move tx { t.close(mut cx) }
+            .Done(sent)
+        }
+        .Meet { rx, guests, sent } => {
+            if rx.is_empty() {
+                let ends = Vec.new_linear<Vec<cardio.Sender<u64>>>()
+                for _ in 0..cx.workers() { ends.push_linear(Vec.new_linear<cardio.Sender<u64>>()) }
+                for _ in 0..1000 {
+                    let (t, r) = cardio.channel<u64>(cx.workers())
+                    for w in 1..cx.workers() { ends[w].push_linear(t.share()) }
+                    ends[0].push_linear(move t)
+                    rx.push_linear(move r)
+                }
+                let w: u64 = 0
+                for tx in move ends { guests.push_linear(cardio.join(cx.spawn_on(w, .Guest { tx: move tx }))); w += 1 }
+            }
+            while (try guests.pop_linear()) is .Ok(g) {
+                match try cardio.join_step(move g, mut cx) {
+                    .Ok(.Wait(g)) => { guests.push_linear(move g); return .Wait(.Meet { rx: move rx, guests: move guests, sent }) }
+                    .Ok(.Done(n)) => { sent += n }
+                    .Err(_) => { assert false }
+                }
+            }
+            meet_cancel(.Meet { rx: move rx, guests: move guests, sent }, mut cx)
+            .Done(sent)
+        }
+    }
+}
+fn meet_cancel(move p: Party, mut cx: cardio.Cx<Party, u64>) {
+    match move p {
+        .Guest { tx } => { for t in move tx { t.close(mut cx) } }
+        .Meet { rx, guests, .. } => { for g in move guests { cardio.join_cancel(move g, mut cx) }; for r in move rx { r.close(mut cx) } }
+    }
+}
+
+test "all workers can be the first to use a channel at the same moment" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let gate = Shared.new_atomic<u64>(0)
+        defer Shared.release_atomic(move gate)
+        let first = Party.Meet { rx: Vec.new_linear<cardio.Receiver<u64>>(), guests: Vec.new_linear<cardio.Join>(), sent: 0 }
+        let sent = cardio.run_on(4, move first, { move p, mut cx => meet_step(move p, gate, mut cx) }, { move p, mut cx => meet_cancel(move p, mut cx) })?
+        assert sent > 0 && sent % 1000 == 0
+    }
+}

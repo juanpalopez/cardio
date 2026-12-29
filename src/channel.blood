@@ -48,6 +48,8 @@ priv fn claim<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(lane: S
     if Shared.with_mutex(lane, { mut l => l.run }) == run { return }
     let home: Option<Shared<Mutex<Letters>>> = .Some(cx.letters.share())
     let (before, threads) = Shared.with_mutex(lane) { mut l =>
+        // Another worker of this run may have been first since the look above.
+        if l.run == run { return (Option.None<Shared<Mutex<Letters>>>, false) }
         l.run = run
         let threads = false
         for p in l.parked { if p.is_some() { threads = true } }
