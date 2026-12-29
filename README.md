@@ -97,4 +97,4 @@ The `await` translator is in `await/`. `docs/await.md` shows `examples/await`. A
 
 `blood test` runs all tests. The programs in the docs live in `examples/docs` and `examples/echo`; change a page and its program together, or a test fails.
 
-To release a version, change `version` in `package.blood` and the `blood pkg add` lines in the docs (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.
+To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` and `git clone` lines (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.

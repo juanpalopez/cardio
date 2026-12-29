@@ -35,5 +35,6 @@ test "the pages install the version in package.blood" {
             }
         }
         assert found >= 2
+        assert std.sys.Fs.read_text("docs/await.md")?.contains("git clone --branch v$version ")
     }
 }

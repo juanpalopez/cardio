@@ -22,7 +22,7 @@ async fn echo(c: cardio.Conn) -> bool needs { std.sys.Net, std.sys.Clock } {
 It is a program in Cardio's repository. Build it from the version of Cardio that you use:
 
 ```sh
-git clone https://github.com/juanpalopez/cardio.git
+git clone --branch v0.1.0 https://github.com/juanpalopez/cardio.git
 cd cardio
 blood build --release cardio_await.main -o ~/.local/bin/cardio-await
 ```
