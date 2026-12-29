@@ -66,8 +66,8 @@ priv fn wait_in_line(n: u64, mut cx: Cx<u64, u64>) -> Blocking<u64, u64> needs {
 test "work done in the step doesn't take a place from the threads" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied } {
         let got = run<u64, u64>(0, { move _j, mut cx =>
-            // Without a poller no other thread can wake the loop, as when the system has no file handles left.
-            let hidden: Vec<std.sys.Poller> = std.mem.take(mut cx.poller)
+            // Without its team no other thread can wake the loop.
+            let hidden: Vec<Shared<Team>> = std.mem.replace(mut cx.team, Vec.new_linear<Shared<Team>>())
             let sum: u64 = 0
             for _ in 0..THREADS + 100 {
                 match move blocking_step(blocking<u64, u64>(1), mut cx, { move job => job.run({ move n => n + 1 }) }) {
@@ -86,7 +86,7 @@ test "work done in the step doesn't take a place from the threads" {
             }
             assert cx.crew.line.promised == 1 && cx.crew.busy == THREADS - 1
             blocking_cancel(move b, mut cx)
-            cx.poller = move hidden
+            for t in move hidden { cx.team.push_linear(move t) }
             .Done(sum)
         }, { move _j, mut _cx => () })?
         assert got == 2 * (THREADS + 101)

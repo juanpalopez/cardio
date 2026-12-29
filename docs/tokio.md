@@ -5,9 +5,11 @@ Blood has no `async`/`await`, so what the Rust compiler does with an `async fn` 
 | Tokio | Cardio |
 |---|---|
 | `block_on(f)` on a `current_thread` runtime | `cardio.run(first, step, cancel)` |
+| `block_on(f)` on a `multi_thread` runtime | `cardio.run_on(workers, first, step, cancel)` |
 | `Future::poll` | your `step`, or `x_step` of a wait |
 | `Poll::Pending`, `Poll::Ready(v)` | `.Wait(state)`, `.Done(v)` |
 | `tokio::spawn(f)` | `cx.spawn(task)`, `cx.spawn_detached(task)` |
+| starting a task on another thread | `cx.spawn_on(worker, task)`; see below |
 | `handle.await` | `cardio.join(move h)`, then `join_step` |
 | dropping a `JoinHandle` | `h.detach(mut cx)` |
 | `handle.abort()` | `h.cancel(mut cx)`, or `cx.cancel(id)` |
@@ -41,8 +43,9 @@ Blood has no `async`/`await`, so what the Rust compiler does with an `async fn` 
 - **Reads and writes take the buffer and give it back.** They don't borrow it, and a read that is given up drops it. See [Network](network.md).
 - **Channel handles are closed, not dropped.** The compiler reminds you.
 - **Blocking work starts a new thread each time.** Tokio keeps idle threads for the next piece.
+- **Tasks stay on their worker.** Tokio moves waiting work to idle threads. In Cardio, `cx.spawn` stays on the same CPU, and you spread work with `cx.spawn_on`. See [Several CPUs](workers.md).
 - **All tasks of a program share one enum and one result type.**
 
 ## Not there yet
 
-Several worker threads, `broadcast` and `watch` channels, channels without a limit, UDP, and splitting a connection into two halves. Other threads can wake a task only through a channel.
+`broadcast` and `watch` channels, channels without a limit, UDP, and splitting a connection into two halves. Other threads can wake a task only through a channel.

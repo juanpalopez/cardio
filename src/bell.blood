@@ -1,53 +1,153 @@
-/// How other threads reach the loop.
+/// How loops are reached from outside: by other threads, and by the other workers of a [[run_on]].
 namespace cardio
 
 /// The token that the poller reports when the bell rings. Sockets have small ones, timers their own kind.
 priv const BELL: u64 = 0xffff_ffff_0000_0000
 
-/// What other threads leave for the loop. `outside` counts those who can still leave something: while
-/// there are any, a loop in which all tasks wait isn't stuck. `ended` counts blocking work that has ended. `over` is
-/// set when the loop has ended.
-priv struct Letters { wakes: Vec<TaskId>, outside: u64, ended: u64, over: bool }
-
-/// Held by whoever may wake a task from another thread. Each counts in `outside`. `thread` is
-/// the one that the loop runs on.
-priv linear struct Bell { letters: Shared<Mutex<Letters>>, waker: std.sys.Waker, thread: u64 }
-
-priv fn new_letters() -> Shared<Mutex<Letters>> { Shared.new_mutex(Letters { wakes: [], outside: 0, ended: 0, over: false }) }
-
-priv fn new_bell<S: ?Discard, R>(mut cx: Cx<S, R>) -> Bell fails { std.sys.IoError } {
-    if cx.poller.is_empty() { fail std.sys.io(std.sys.IoKind.Invalid, "no running loop") }
-    let waker = cx.poller[0].waker(std.sys.Token { raw: BELL })?
-    Shared.with_mutex(cx.letters) { mut l => l.outside += 1 }
-    Bell { letters: cx.letters.share(), waker: move waker, thread: std.perf.thread_id() }
+/// What others leave for a loop. `outside` counts the threads without a loop that can still leave
+/// something: while there are any, a loop in which all tasks wait isn't stuck. `ended` counts blocking
+/// work that has ended, and `mail` says that tasks or results came from another worker.
+///
+/// `asleep` while the loop may be waiting for its bell; nobody needs to ring it otherwise. `quiet` when it also has
+/// nothing of its own to wait for, so that only a letter can wake it. `over` when the loop has ended.
+priv struct Letters {
+    wakes: Vec<TaskId>, cancels: Vec<TaskId>, mail: bool, outside: u64, ended: u64,
+    stop: bool, home: bool, asleep: bool, quiet: bool, over: bool,
+    /// The thread that the loop runs on.
+    thread: u64,
 }
 
-/// Whether this is the thread of the loop, and the loop still runs.
-priv fn rings_here(b: Bell) -> bool { b.thread == std.perf.thread_id() && !Shared.with_mutex(b.letters, { mut l => l.over }) }
+/// A loop as others see it. `run` is the number that its tasks' IDs carry. Neither this nor [[Team]] says
+/// `linear`, though their parts are: Blood 0.0.26 doesn't let threads share a struct that says so.
+priv struct Peer { run: u32, letters: Shared<Mutex<Letters>>, waker: std.sys.Waker }
 
-/// Wakes a task of the loop.
+/// The loops of one [[run]] or [[run_on]]. `quiet` counts those that are. When all are, no letter is on
+/// its way either, because only a loop that isn't quiet or an outside thread can write one, and whoever writes
+/// to a quiet loop ends its quiet under the same lock.
+priv struct Team { peers: Vec<Peer>, quiet: std.sync.Atomic<u64> }
+
+/// Held by whoever may wake a task from another thread. Each counts in `outside` of loop `at`.
+priv linear struct Bell { team: Shared<Team>, at: u32 }
+
+priv fn new_letters() -> Shared<Mutex<Letters>> {
+    Shared.new_mutex(Letters {
+        wakes: [], cancels: [], mail: false, outside: 0, ended: 0,
+        stop: false, home: false, asleep: false, quiet: false, over: false, thread: 0,
+    })
+}
+
+priv fn new_team(move peers: Vec<Peer>) -> Shared<Team> { Shared.new(Team { peers: move peers, quiet: std.sync.Atomic.new(0u64) }) }
+
+priv fn drop_team(move team: Shared<Team>) {
+    Shared.release_with(move team) { move t =>
+        let Team { peers, quiet } = move t
+        let _ = std.sync.Atomic.into_inner(move quiet)
+        drop_peers(move peers)
+    }
+}
+
+priv fn drop_peers(move peers: Vec<Peer>) {
+    for p in move peers { let Peer { letters, waker, .. } = move p; waker.release(); Shared.release_mutex(move letters) }
+}
+
+/// Leaves something for loop `at`, and wakes it if it sleeps.
+priv fn post(t: Team, at: u64, write: (mut Letters) -> ()) {
+    let ring = Shared.with_mutex(t.peers[at].letters) { mut l =>
+        write(mut l)
+        if l.quiet { l.quiet = false; let _ = t.quiet.fetch_sub(1, .AcqRel) }
+        std.mem.replace(mut l.asleep, false)
+    }
+    if ring { t.peers[at].waker.wake() }
+}
+
+/// The loop whose tasks carry the number `run`.
+priv fn find_peer(t: Team, run: u32) -> Option<u64> {
+    for i in 0..t.peers.len() { if t.peers[i].run == run { return .Some(i) } }
+    .None
+}
+
+// ---- other threads ----
+
+priv fn new_bell<S: ?Discard, R>(mut cx: Cx<S, R>) -> Bell fails { std.sys.IoError } {
+    if cx.team.is_empty_linear() || cx.stopping { fail std.sys.io(std.sys.IoKind.Invalid, "no running loop") }
+    Shared.with_mutex(cx.letters) { mut l => l.outside += 1 }
+    Bell { team: cx.team[0].share(), at: cx.worker }
+}
+
+/// Whether this is the thread of a loop that the bell can reach, and the loop still runs.
+priv fn rings_here(b: Bell) -> bool {
+    let me = std.perf.thread_id()
+    b.team.with { t =>
+        let here = false
+        for p in t.peers { if Shared.with_mutex(p.letters, { mut l => l.thread == me && !l.over }) { here = true } }
+        here
+    }
+}
+
+/// Wakes a task of any loop that the bell can reach.
 priv fn ring(b: Bell, id: TaskId) {
-    Shared.with_mutex(b.letters) { mut l => l.wakes.push(id) }
-    b.waker.wake()
+    b.team.with { t => if find_peer(t, id.run) is .Some(at) { post(t, at, { mut l => l.wakes.push(id) }) } }
 }
 
 /// Gives the bell up. The loop looks again whether it is stuck now.
 priv fn drop_bell(move b: Bell, ended: u64) {
-    let Bell { letters, waker, .. } = move b
-    Shared.with_mutex(letters) { mut l => l.outside -= 1; l.ended += ended }
-    waker.wake()
-    waker.release()
-    Shared.release_mutex(move letters)
+    let Bell { team, at } = move b
+    team.with { t => post(t, at.to_u64(), { mut l => l.outside -= 1; l.ended += ended }) }
+    drop_team(move team)
 }
 
-/// Whether another thread can still wake a task, or already has.
-priv fn may_ring<S: ?Discard, R>(cx: Cx<S, R>) -> bool {
-    Shared.with_mutex(cx.letters) { mut l => l.outside > 0 || l.wakes.len() > 0 || l.ended > 0 }
+// ---- the loop's side ----
+
+/// Leaves something for the loop that has the number `run`, if it is another one of the team.
+priv fn write_to<S: ?Discard, R>(cx: Cx<S, R>, run: u32, write: (mut Letters) -> ()) {
+    if run == cx.run || cx.team.is_empty_linear() { return }
+    cx.team[0].with { t => if find_peer(t, run) is .Some(at) { post(t, at, write) } }
 }
 
-/// The bell has rung.
+/// Leaves something for every loop of the team, this one too.
+priv fn write_to_all<S: ?Discard, R>(cx: Cx<S, R>, write: (mut Letters) -> ()) {
+    if cx.team.is_empty_linear() { return }
+    cx.team[0].with { t => for at in 0..t.peers.len() { post(t, at, write) } }
+}
+
+@derive(Copy, Eq)
+priv enum Rest { Letters, Asleep, AllQuiet }
+
+/// Before the loop waits for the kernel. `idle` when it has no timer and no socket to wait for.
+priv fn lie_down<S: ?Discard, R>(cx: Cx<S, R>, idle: bool) -> Rest {
+    Shared.with_mutex(cx.letters) { mut l =>
+        if has_letters(l) { return Rest.Letters }
+        l.asleep = true
+        if !idle || (l.outside > 0 && !cx.stopping) { return Rest.Asleep }
+        if cx.team.is_empty_linear() { return Rest.AllQuiet }
+        l.quiet = true
+        let (before, all) = cx.team[0].with { t => (t.quiet.fetch_add(1, .AcqRel), t.peers.len()) }
+        if before + 1 == all { Rest.AllQuiet } else { Rest.Asleep }
+    }
+}
+
+@inline
+priv fn has_letters(l: Letters) -> bool { l.wakes.len() > 0 || l.cancels.len() > 0 || l.mail || l.ended > 0 || l.stop || l.home }
+
+/// Reads what others have left. Of mail it only notes in `cx.mail` that some came.
 priv fn read_letters<S: ?Discard, R>(mut cx: Cx<S, R>) {
-    let (wakes, ended) = Shared.with_mutex(cx.letters) { mut l => (std.mem.take(mut l.wakes), std.mem.replace(mut l.ended, 0)) }
+    let (wakes, cancels, ended, mail, stop, home) = Shared.with_mutex(cx.letters) { mut l =>
+        l.asleep = false
+        if l.quiet {
+            l.quiet = false
+            cx.team[0].with { t => let _ = t.quiet.fetch_sub(1, .AcqRel) }
+        }
+        let got = (std.mem.take(mut l.wakes), std.mem.take(mut l.cancels), l.ended, l.mail, l.stop, l.home)
+        l.ended = 0
+        l.mail = false
+        l.stop = false
+        l.home = false
+        got
+    }
     for id in wakes { cx.wake(id) }
+    for id in cancels { cx.cancel(id) }
+    if mail { cx.mail = true }
+    if stop { cx.stopping = true }
+    if home { cx.home = true }
     if ended > 0 { work_ended(mut cx, ended) }
 }

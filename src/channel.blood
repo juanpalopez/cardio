@@ -41,10 +41,10 @@ pub fn channel<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Sender<
 @inline
 priv fn count_items<T: ?Discard>(l: Lane<T>) -> u64 { l.front.len() + l.back.len() }
 
-/// Makes sure that the tasks that use the channel are of one loop, because no loop can wake another's.
-/// Sends and receives, which are many, only call it when they find another loop's number.
+/// Makes sure that the tasks that use the channel are of one [[run]], because it can't wake the tasks of another [[run]].
+/// Sends and receives, which are many, only call it when they find another run's number.
 priv fn claim<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(lane: Shared<Mutex<Lane<T>>>, cx: Cx<S, R>) {
-    let run = cx.run
+    let run = cx.group
     if Shared.with_mutex(lane, { mut l => l.run }) == run { return }
     let home: Option<Shared<Mutex<Letters>>> = .Some(cx.letters.share())
     let (before, threads) = Shared.with_mutex(lane) { mut l =>
@@ -231,7 +231,7 @@ pub fn send_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move
     if !has_turn(mut cx) { return .Wait(move s) }
     let Send { lane, item, ticket } = move s
     let me = cx.me()
-    let run = cx.run
+    let run = cx.group
     let hold: Option<T> = .Some(move item)
     let tried = Shared.with_mutex(lane) { mut l => if l.run != run { Tried.Elsewhere } else { put_item(mut l, mut hold, mut ticket, .Task(me)) } }
     if tried is .Elsewhere {
@@ -318,7 +318,7 @@ pub fn recv_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move
     if !has_turn(mut cx) { return .Wait(move r) }
     let Recv { lane, ticket } = move r
     let me = cx.me()
-    let run = cx.run
+    let run = cx.group
     let got: Option<T> = .None
     let tried = Shared.with_mutex(lane) { mut l => if l.run != run { Tried.Elsewhere } else { take_item(mut l, mut got, mut ticket, .Task(me)) } }
     if tried is .Elsewhere {

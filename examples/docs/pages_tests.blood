@@ -1,8 +1,8 @@
 /// Keeps the pages and these programs the same.
 namespace docs.tests
 
-const PAGES: [str; 9] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/network.md", "docs/channels.md", "docs/blocking.md", "docs/testing.md", "docs/tokio.md"]
-const PROGRAMS: [str; 7] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood", "crawl.blood", "lines.blood", "../echo/main.blood"]
+const PAGES: [str; 10] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/network.md", "docs/channels.md", "docs/blocking.md", "docs/workers.md", "docs/testing.md", "docs/tokio.md"]
+const PROGRAMS: [str; 8] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood", "crawl.blood", "lines.blood", "primes.blood", "../echo/main.blood"]
 
 test "every piece of Blood code in the pages is in a program here" {
     provide { std.sys.SystemFs } {

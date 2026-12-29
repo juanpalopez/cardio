@@ -101,7 +101,9 @@ Before a step answers `.Wait`, something must be able to bring its task back. Ca
 
 ## Rules for steps
 
-- **Don't block.** All tasks share the thread, so a blocking call or a long calculation holds up all of them. Give it to [another thread](blocking.md).
+`run` uses one CPU. To use more, see [Several CPUs](workers.md).
+
+- **Don't block.** All tasks of a worker share its thread, so a blocking call or a long calculation holds up all of them. Give it to [another thread](blocking.md).
 - **Keep a task's state in one struct**, as `Collected` above. When an enum case holds a list or buffer beside a wait, Blood 0.0.26 copies the list at every step.
 - **The step and cancel closures given to `run` can't both change the same local.** Share it in a `Shared` mutex if they must.
 

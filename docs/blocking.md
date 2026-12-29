@@ -6,7 +6,7 @@ order: 60
 
 # Blocking work
 
-All tasks share one thread, so a call that blocks holds up all of them. That includes reading files, `std.sys.Dns`, waiting for another program and long calculations. `cardio.blocking` does such work on a thread of its own and lets a task wait for the result.
+A worker runs its tasks on one thread, so a call that blocks holds up all of them. That includes reading files, `std.sys.Dns`, waiting for another program and long calculations. (For programs that mostly calculate, [several workers](workers.md) are cheaper.) `cardio.blocking` does such work on a thread of its own and lets a task wait for the result.
 
 This counts the lines of a file (`examples/docs/lines.blood`):
 
@@ -43,9 +43,9 @@ The threads need the capability `Scheduler`, which is part of the [install comma
 
 - **`work` can't use locals of the function around it**, because the thread may outlive them. Put everything into the input. Several values fit in a struct or tuple.
 - **Work that has begun can't be stopped.** After a `timeout` or a cancel, your task goes on at once, the thread finishes, and the result is dropped. `run` returns only when all threads have ended.
-- **Up to 512 threads work at once**, as in Tokio. More work waits in line.
+- **Up to 512 threads work at once**, as in Tokio. More work waits in line. With [several workers](workers.md), each gets an equal share of the 512.
 - **Every piece of work starts a new thread.** In our measurements that took about 0.09 ms from start to result. For many small pieces, start one thread and send it the work through a [channel](channels.md#other-threads).
 - **A trap in the work ends the program**, as it does anywhere in Blood.
 - **If the system has no thread left**, the step does the work itself and the other tasks wait meanwhile. Work that then has to wait for a [channel](channels.md#other-threads) can't go on, because the task at the other end can't run. It traps with `this_thread_may_block` instead of hanging.
 
-Next: [Testing](testing.md)
+Next: [Several CPUs](workers.md)
