@@ -1,0 +1,60 @@
+/// An operation of its own, a time limit and a choice of two: `blood run ask.main`.
+namespace ask
+
+/// A question to a server. The sleep stands in for the network.
+pub linear struct Ask { priv server: str, priv nap: cardio.Sleep }
+
+fn ask(server: str, ms: i64) -> Ask { Ask { server: server.clone(), nap: cardio.sleep(std.time.millis(ms)) } }
+
+fn ask_step(move a: Ask, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Ask, str> needs { std.sys.Clock } {
+    let Ask { server, nap } = move a
+    match cardio.sleep_step(move nap, mut cx) {
+        .Wait(nap) => .Wait(Ask { server: move server, nap: move nap })
+        .Done(_) => .Done("answer from $server")
+    }
+}
+
+fn ask_cancel(move a: Ask, mut cx: cardio.Cx<Job, str>) {
+    let Ask { nap, .. } = move a
+    cardio.sleep_cancel(move nap, mut cx)
+}
+
+/// Two servers, whichever answers first.
+fn either_step(move w: cardio.Any<Ask, Ask>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<cardio.Any<Ask, Ask>, cardio.Either<str, str>> needs { std.sys.Clock } {
+    cardio.any_step(move w, mut cx, ask_step, ask_cancel, ask_step, ask_cancel)
+}
+
+fn either_cancel(move w: cardio.Any<Ask, Ask>, mut cx: cardio.Cx<Job, str>) {
+    cardio.any_cancel(move w, mut cx, ask_cancel, ask_cancel)
+}
+
+pub linear enum Job { Asking { w: cardio.Timeout<cardio.Any<Ask, Ask>> } }
+
+fn start(ms: i64) -> Job {
+    .Asking(cardio.timeout(std.time.millis(ms), cardio.any(ask("a", 80), ask("b", 40))))
+}
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Clock } {
+    match move job {
+        .Asking(w) => asking(move w, mut cx) catch { cardio.TimedOut { .. } => .Done("too late") }
+    }
+}
+
+fn asking(move wait: cardio.Timeout<cardio.Any<Ask, Ask>>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Clock } fails { cardio.TimedOut } {
+    match move cardio.timeout_step(move wait, mut cx, either_step, either_cancel)? {
+        .Wait(w) => .Wait(.Asking(move w))
+        .Done(.First(text)) | .Done(.Second(text)) => .Done(move text)
+    }
+}
+
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, str>) {
+    match move job { .Asking(w) => cardio.timeout_cancel(move w, mut cx, either_cancel) }
+}
+
+fn play(ms: i64) -> str needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    cardio.run(start(ms), { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    std.sys.Stdio.write_out("${play(100)?}\n${play(20)?}\n")?
+}
