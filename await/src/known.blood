@@ -6,8 +6,8 @@ pub struct Sig { name: str, generics: Vec<str>, params: Vec<str>, ret: str, need
 
 /// Cardio's own functions, so nobody has to list its files. A test compares this with `src/`. `timeout`,
 /// `any`, `all` and their like are missing here: they take other waits, which [[state_of]] and
-/// [[answer]] know about.
-const CARDIO: [str; 35] = [
+/// [[answer]] know about. `blocking` is missing because its step takes the work as a function.
+const CARDIO: [str; 57] = [
     "pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId",
     "pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
     "pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool",
@@ -43,6 +43,28 @@ const CARDIO: [str; 35] = [
     "pub fn write_cancel<S: ?Discard, R>(move w: Write, mut cx: Cx<S, R>)",
     "pub fn Conn.shutdown_write<S: ?Discard, R>(c: Conn, cx: Cx<S, R>) needs { std.sys.Net } fails { std.sys.IoError }",
     "pub fn Conn.close<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) needs { std.sys.Net }",
+    "pub fn channel<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Sender<T>, Receiver<T>) requires room > 0",
+    "pub fn Sender.share<T: std.Portable + std.Storable + ?Discard>(tx: Sender<T>) -> Sender<T>",
+    "pub fn Sender.close<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move tx: Sender<T>, mut cx: Cx<S, R>)",
+    "pub fn Sender.try_send<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, move item: T, mut cx: Cx<S, R>) -> Result<(), std.sync.SendError<T>>",
+    "pub fn send<T: std.Portable + std.Storable + ?Discard>(tx: Sender<T>, move item: T) -> Send<T>",
+    "pub fn send_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move s: Send<T>, mut cx: Cx<S, R>) -> Step<Send<T>, Result<(), T>>",
+    "pub fn send_cancel<T: std.Portable + std.Storable, S: ?Discard, R>(move s: Send<T>, mut cx: Cx<S, R>)",
+    "pub fn send_cancel_with<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move s: Send<T>, mut cx: Cx<S, R>, drop: (move T, mut Cx<S, R>) -> ())",
+    "pub fn Receiver.share<T: std.Portable + std.Storable + ?Discard>(rx: Receiver<T>) -> Receiver<T>",
+    "pub fn Receiver.close<T: std.Portable + std.Storable, S: ?Discard, R>(move rx: Receiver<T>, mut cx: Cx<S, R>)",
+    "pub fn Receiver.close_with<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move rx: Receiver<T>, mut cx: Cx<S, R>, drop: (move T, mut Cx<S, R>) -> ())",
+    "pub fn Receiver.try_recv<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(rx: Receiver<T>, mut cx: Cx<S, R>) -> Result<T, std.sync.TryRecvError>",
+    "pub fn recv<T: std.Portable + std.Storable + ?Discard>(rx: Receiver<T>) -> Recv<T>",
+    "pub fn recv_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move r: Recv<T>, mut cx: Cx<S, R>) -> Step<Recv<T>, Option<T>>",
+    "pub fn recv_cancel<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move r: Recv<T>, mut cx: Cx<S, R>)",
+    "pub fn Sender.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, mut cx: Cx<S, R>) -> ThreadSender<T> fails { std.sys.IoError }",
+    "pub fn Receiver.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(rx: Receiver<T>, mut cx: Cx<S, R>) -> ThreadReceiver<T> fails { std.sys.IoError }",
+    "pub fn ThreadSender.send<T: std.Portable + std.Storable + ?Discard>(tx: ThreadSender<T>, move item: T) -> Result<(), T>",
+    "pub fn ThreadReceiver.recv<T: std.Portable + std.Storable + ?Discard>(rx: ThreadReceiver<T>) -> Option<T>",
+    "pub fn ThreadSender.close<T: std.Portable + std.Storable + ?Discard>(move tx: ThreadSender<T>)",
+    "pub fn ThreadReceiver.close<T: std.Portable + std.Storable>(move rx: ThreadReceiver<T>)",
+    "pub fn ThreadReceiver.close_with<T: std.Portable + std.Storable + ?Discard>(move rx: ThreadReceiver<T>, drop: (move T) -> ())",
 ]
 
 /// Cardio's functions.
@@ -224,6 +246,8 @@ pub fn defer_needs(p: Plan, text: str, row: Vec<str>) -> Vec<str> {
         if m.byte(i) != '(' { continue }
         let from = i
         while from > 0 && (is_word(m.byte(from - 1)) || m.byte(from - 1) == '.') { from -= 1 }
+        // A method of a call's result: nothing tells which one.
+        if m.byte(from) == '.' && from + 1 < i && m.byte(from + 1) >= 'a' && m.byte(from + 1) <= 'z' { return row.clone() }
         if from == i || m.byte(from) == '.' { continue }
         let (s, _) = called(p, text[from..i].clone()) ?? return row.clone()
         add_all(mut out, s.needs)

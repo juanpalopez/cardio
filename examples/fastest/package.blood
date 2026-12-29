@@ -1,6 +1,6 @@
 Package {
     name: "fastest"
     entry: "fastest.main"
-    caps: [.Clock, .Net, .Stdio, .Env]
-    deps: [Dep { name: "cardio", caps: [.Clock, .Net] }]
+    caps: [.Clock, .Net, .Scheduler, .Stdio, .Env]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
 }

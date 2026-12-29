@@ -3,5 +3,5 @@
 Package {
     name: "cardio"
     src: "src"
-    caps: [.Clock, .Net]
+    caps: [.Clock, .Net, .Scheduler]
 }

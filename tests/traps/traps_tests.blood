@@ -1,0 +1,79 @@
+namespace traps.traps_tests
+
+/// Runs `play` as the only step of a program.
+fn by_hand(play: (mut cardio.Cx<u64, u64>) -> ()) needs { std.sys.Poll, std.sys.Clock } {
+    let _: Option<u64> = try cardio.run(0u64, { move _s, mut cx => play(mut cx); cardio.Step.Done(0u64) }, { move _s, mut _cx => () })
+}
+
+test "using a channel in a second loop while the first one goes on traps" {
+    provide { std.os.Libc, std.test.TrapChild, std.sys.Poll.Live, std.sys.Clock.Live } {
+        std.test.expect_trap_msg("channel_is_free_for_this_run", || {
+            by_hand({ mut cx =>
+                let (tx, rx) = cardio.channel<u64>(1)
+                let _ = tx.try_send(1, mut cx)
+                // A loop within the step of another stands for one on another thread.
+                by_hand({ mut other => let _ = tx.try_send(7, mut other) })
+                tx.close(mut cx)
+                rx.close(mut cx)
+            })
+        })
+    }
+}
+
+/// Waits for an item, and gives it.
+fn first(move rx: cardio.ThreadReceiver<u64>) -> u64 {
+    let v = rx.recv() ?? 0
+    rx.close()
+    v
+}
+
+/// Does [[first]] as blocking work where there is no thread, on a channel that holds an item if `full`.
+fn in_the_step(full: bool) needs { std.sys.Poll, std.sys.Clock, std.sys.Threads } {
+    by_hand({ mut cx =>
+        let (tx, rx) = cardio.channel<u64>(1)
+        if full { let _ = tx.try_send(3, mut cx) }
+        let there: Option<cardio.ThreadReceiver<u64>> = try rx.to_thread(mut cx)
+        match move there {
+            .Some(there) => match move cardio.blocking_step(cardio.blocking<cardio.ThreadReceiver<u64>, u64>(move there), mut cx, { move job => job.run(first) }) {
+                .Done(n) => { assert n == 3 }
+                .Wait(b) => { cardio.blocking_cancel_with(move b, mut cx, { move r, mut _cx => r.close() }); assert false }
+            }
+            .None => { assert false }
+        }
+        tx.close(mut cx)
+        rx.close(mut cx)
+    })
+}
+
+test "work that waits for a channel in the step itself traps instead of hanging" {
+    provide { std.os.Libc, std.test.TrapChild, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Denied } {
+        in_the_step(true)
+        std.test.expect_trap_msg("this_thread_may_block", || { in_the_step(false) })
+    }
+}
+
+/// Uses a channel in two runs, one after the other, while a thread's handle from the first is open.
+fn second_run_with_a_thread() needs { std.sys.Poll, std.sys.Clock } {
+    let (tx, rx) = cardio.channel<u64>(1)
+    let kept = Shared.new_mutex<Vec<cardio.ThreadSender<u64>>>(Vec.new_linear<cardio.ThreadSender<u64>>())
+    by_hand({ mut cx =>
+        let there: Option<cardio.ThreadSender<u64>> = try tx.to_thread(mut cx)
+        match move there { .Some(t) => Shared.with_mutex(kept) { mut k => k.push_linear(move t) }, .None => { assert false } }
+    })
+    by_hand({ mut cx => let _ = tx.try_send(7, mut cx) })
+    Shared.release_mutex_with(move kept) { move k => for t in move k { t.close() } }
+    let ends = Shared.new_mutex<Vec<(cardio.Sender<u64>, cardio.Receiver<u64>)>>(Vec.new_linear<(cardio.Sender<u64>, cardio.Receiver<u64>)>())
+    Shared.with_mutex(ends) { mut k => k.push_linear((move tx, move rx)) }
+    by_hand({ mut cx => match move Shared.with_mutex(ends, { mut k => try k.pop_linear() }) {
+        .Ok((tx, rx)) => { tx.close(mut cx); rx.close(mut cx) }
+        .Err(_) => { assert false }
+    } })
+    Shared.release_mutex_with(move ends) { move k => for e in move k { never(move e) } }
+}
+fn never(move e: (cardio.Sender<u64>, cardio.Receiver<u64>)) { assert false; never(move e) }
+
+test "using a channel in another run while a thread from the first one can use it traps" {
+    provide { std.os.Libc, std.test.TrapChild, std.sys.Poll.Live, std.sys.Clock.Live } {
+        std.test.expect_trap_msg("channel_is_free_for_this_run", || { second_run_with_a_thread() })
+    }
+}

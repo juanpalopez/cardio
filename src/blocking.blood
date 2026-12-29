@@ -1,0 +1,141 @@
+/// Work that would hold up all tasks, such as reading files, looking up host names or long
+/// calculations, on a thread of its own.
+namespace cardio
+
+/// How many threads a [[run]] uses for blocking work at once, as in Tokio. More work waits in line.
+priv const THREADS: u64 = 512
+
+/// `busy` counts the work that hasn't ended. `threads` also has threads that are about to end.
+priv linear struct Crew { threads: Vec<std.sys.Thread<()>>, busy: u64, line: Line }
+
+priv fn new_crew() -> Crew { Crew { threads: Vec.new_linear<std.sys.Thread<()>>(), busy: 0, line: new_line() } }
+
+/// Where a thread leaves its result, and the task that waits for it.
+priv struct Outcome<T> { v: Option<T>, who: TaskId }
+
+/// A wait for blocking work.
+pub linear struct Blocking<A, T> { priv at: Stage<A, T> }
+priv enum Stage<A, T> { New { arg: A, ticket: u64 }, Begun { out: Shared<Mutex<Outcome<T>>> } }
+
+/// The work as its thread gets it. Hand it to [[Job.run]].
+pub linear struct Job<A, T> { priv arg: A, priv out: Shared<Mutex<Outcome<T>>>, priv bell: Option<Bell> }
+
+/// Does work on another thread, with `arg` as its input. The function to call goes to [[blocking_step]].
+///
+/// Work that has begun can't be stopped: when the wait is cancelled, it goes on and its result is dropped.
+/// [[run]] returns only when all of it has ended. A trap in it ends the program.
+pub fn blocking<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable>(move arg: A) -> Blocking<A, T> { Blocking { at: .New { arg: move arg, ticket: NO_TICKET } } }
+
+/// Starts the work at the first step, or as soon as fewer than 512 others run. `entry` is
+/// `{ move job => job.run(work) }`, where `work` takes the input and answers the result. Blood lets
+/// neither use a local of the surrounding function: whatever the work needs must be in its input.
+///
+/// When the system has no thread left, or refuses them all as `std.sys.Threads.Denied` does, the
+/// step does the work itself, and all tasks wait for it. Work that then has to wait for a channel would
+/// wait for ever, so it traps.
+pub fn blocking_step<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable, S: ?Discard, R>(
+    move b: Blocking<A, T>, mut cx: Cx<S, R>, entry: (move Job<A, T>) -> (),
+) -> Step<Blocking<A, T>, T> needs { std.sys.Threads } {
+    let Blocking { at } = move b
+    match move at {
+        .Begun(out) => finish(move out, cx.me())
+        .New { arg, ticket } => {
+            if !may_begin(mut cx, mut ticket) { return .Wait(Blocking { at: .New { arg: move arg, ticket } }) }
+            let me = cx.me()
+            let out = Shared.new_mutex<Outcome<T>>(Outcome { v: .None, who: me })
+            let bell: Option<Bell> = try new_bell(mut cx)
+            let job = Job { arg: move arg, out: out.share(), bell: move bell }
+            // Without a bell the work runs right here, and its end isn't counted.
+            if job.bell.is_none() { offer_threads(mut cx) } else { cx.crew.busy += 1 }
+            match move begin(move job, entry) { .Some(t) => cx.crew.threads.push_linear(move t), .None => () }
+            finish(move out, me)
+        }
+    }
+}
+
+/// `.None` when the work was done right here.
+priv fn begin<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable>(move job: Job<A, T>, entry: (move Job<A, T>) -> ()) -> Option<std.sys.Thread<()>> needs { std.sys.Threads } {
+    if job.bell.is_none() { entry(move job); return .None }
+    match move std.sys.Thread.spawn(move job, std.sys.Thread.Options { name: .Some("cardio-blocking") }, entry) {
+        .Ok(t) => .Some(move t)
+        .Err(e) => { let std.sys.Thread.SpawnError { arg, .. } = move e; entry(move arg); .None }
+    }
+}
+
+/// Does the work and hands the result to the waiting task.
+pub fn Job.run<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable>(move j: Job<A, T>, work: (move A) -> T) {
+    let Job { arg, out, bell } = move j
+    let v: Option<T> = .Some(work(move arg))
+    let who = Shared.with_mutex(out) { mut o => o.v = std.mem.replace(mut v, .None); o.who }
+    Shared.release_mutex(move out)
+    match move bell { .Some(b) => { ring(b, who); drop_bell(move b, 1) }, .None => () }
+}
+
+priv fn finish<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable>(move out: Shared<Mutex<Outcome<T>>>, me: TaskId) -> Step<Blocking<A, T>, T> {
+    // The wait may have moved to another task since the last step.
+    let v = Shared.with_mutex(out) { mut o => o.who = me; std.mem.replace(mut o.v, .None) }
+    match move v {
+        .Some(v) => { Shared.release_mutex(move out); .Done(move v) }
+        .None => .Wait(Blocking { at: .Begun(move out) })
+    }
+}
+
+/// Whether there is a thread for the running task. If not, it is in line for one.
+priv fn may_begin<S: ?Discard, R>(mut cx: Cx<S, R>, mut ticket: u64) -> bool {
+    let who = Who.Task(cx.me())
+    if ticket == NO_TICKET {
+        if cx.crew.busy + cx.crew.line.promised < THREADS { return true }
+        ticket = line_up(mut cx.crew.line, who)
+        return false
+    }
+    if find_ticket(cx.crew.line, ticket) is .Some(i) { cx.crew.line.all[i].who = who; return false }
+    cx.crew.line.promised -= 1
+    true
+}
+
+/// Gives threads that are free to whoever waits for one.
+priv fn offer_threads<S: ?Discard, R>(mut cx: Cx<S, R>) {
+    while cx.crew.busy + cx.crew.line.promised < THREADS {
+        match serve(mut cx.crew.line) { .Some(.Task(id)) => cx.wake(id), .Some(_) => (), .None => { return } }
+    }
+}
+
+/// `n` pieces of work have ended.
+priv fn work_ended<S: ?Discard, R>(mut cx: Cx<S, R>, n: u64) {
+    cx.crew.busy -= n
+    let i = cx.crew.threads.len()
+    while i > 0 {
+        i -= 1
+        if cx.crew.threads[i].is_finished() {
+            match move (try cx.crew.threads.swap_remove(i)) { .Ok(t) => std.sys.Thread.join(move t), .Err(_) => () }
+        }
+    }
+    offer_threads(mut cx)
+}
+
+/// Waits for all threads.
+priv fn drop_crew(move crew: Crew) {
+    let Crew { threads, .. } = move crew
+    for t in move threads { std.sys.Thread.join(move t) }
+}
+
+pub fn blocking_cancel<A: std.Portable + std.Storable, T: std.Portable + std.Storable, S: ?Discard, R>(move b: Blocking<A, T>, mut cx: Cx<S, R>) {
+    blocking_cancel_with(move b, mut cx, { move _a, mut _cx => () })
+}
+
+/// [[blocking_cancel]] for a `linear` input. `drop` gets it if the work hasn't begun.
+pub fn blocking_cancel_with<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable, S: ?Discard, R>(move b: Blocking<A, T>, mut cx: Cx<S, R>, drop: (move A, mut Cx<S, R>) -> ()) {
+    let Blocking { at } = move b
+    match move at {
+        .Begun(out) => Shared.release_mutex(move out)
+        .New { arg, ticket } => {
+            if ticket != NO_TICKET {
+                if find_ticket(cx.crew.line, ticket) is .Some(i) { leave(mut cx.crew.line, i) } else {
+                    cx.crew.line.promised -= 1
+                    offer_threads(mut cx)
+                }
+            }
+            drop(move arg, mut cx)
+        }
+    }
+}
