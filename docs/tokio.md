@@ -12,6 +12,7 @@ Blood has no `async`/`await`, so what the Rust compiler does with an `async fn` 
 |---|---|
 | `block_on(f)` on a `current_thread` runtime | `cardio.run(first, step, cancel)` |
 | `block_on(f)` on a `multi_thread` runtime | `cardio.run_on(workers, first, step, cancel)` |
+| your own threads around a runtime | `cardio.team(workers, first)`; see [Cardio in a library](libraries.md) |
 | `async fn`, `.await` | step functions, or `async fn` and `await f(..)` with the [translator](await.md) |
 | `Future::poll` | your `step`, or `x_step` of a wait |
 | `Poll::Pending`, `Poll::Ready(v)` | `.Wait(state)`, `.Done(v)` |
@@ -28,6 +29,7 @@ Blood has no `async`/`await`, so what the Rust compiler does with an `async fn` 
 | `select!` with `biased` | `cardio.any`, `cardio.any_of` |
 | `try_join!` | `cardio.all`, `cardio.all_of` |
 | `TcpListener::bind`, `accept` | `cardio.listen`, `cardio.accept` |
+| `TcpListener::from_std`, `TcpStream::from_std` | `cardio.listen_on`, `cardio.loose_conn` |
 | `TcpStream::connect` | `cardio.connect` |
 | `read_buf`, `write_all` | `cardio.read`, `cardio.write` |
 | dropping a `TcpStream` | `c.close(mut cx)` |

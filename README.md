@@ -79,6 +79,7 @@ Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/)
 | [Channels](docs/channels.md) | Passing values between tasks, and to and from other threads |
 | [Blocking work](docs/blocking.md) | Reading files and other work that would hold up all tasks |
 | [Several CPUs](docs/workers.md) | Workers, spreading tasks and connections over them |
+| [Cardio in a library](docs/libraries.md) | Libraries, such as web frameworks, whose users write tasks |
 | [`await`](docs/await.md) | Optional: writing tasks as `async fn`s |
 | [Testing](docs/testing.md) | Tests in which sleeping takes no time |
 | [Coming from Tokio](docs/tokio.md) | What each Tokio call becomes, and what behaves differently |

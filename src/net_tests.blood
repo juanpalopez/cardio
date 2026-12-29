@@ -492,3 +492,74 @@ test "connections that break end their tasks and close their sockets" (seed: u64
     }
     assert broke > 0
 }
+
+/// Greets one client on a socket that was opened without cardio, and results in the port that `with_fd` saw.
+linear enum Outside {
+    Open { server: std.os.Fd, port: u16 }
+    Meet { l: cardio.Listener, w: cardio.Accept, port: u16, mine: std.os.Fd }
+    Greet { c: cardio.Conn, w: cardio.Write, seen: u16, mine: std.os.Fd }
+    Hear { c: cardio.Conn, w: cardio.Read, seen: u16 }
+}
+
+fn outside_step(move o: Outside, mut cx: cardio.Cx<Outside, (u16, str)>) -> cardio.Step<Outside, (u16, str)> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let now = move o
+    loop {
+        match move now {
+            .Open { server, port } => {
+                let l = cardio.listen_on(move server, mut cx)?
+                let mine = match move (try std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)) { .Ok(fd) => move fd, .Err(e) => { l.close(mut cx); fail e } }
+                let w = cardio.accept(l)
+                now = .Meet { l: move l, w: move w, port, mine: move mine }
+            }
+            .Meet { l, w, port, mine } => match move (try cardio.accept_step(move w, mut cx)) {
+                .Ok(.Wait(w)) => { return .Wait(.Meet { l: move l, w: move w, port, mine: move mine }) }
+                .Err(e) => { l.close(mut cx); std.sys.Net.close_quiet(move mine); fail e }
+                .Ok(.Done(c)) => {
+                    l.close(mut cx)
+                    let seen = c.with_fd(cx, { fd => std.sys.Net.local_port(fd) ?? 0u16 }) ?? 0u16
+                    let buf = std.bytes.Bytes.new()
+                    buf.push_str("hello")
+                    let w = cardio.write(c, move buf)
+                    now = .Greet { c: move c, w: move w, seen, mine: move mine }
+                }
+            }
+            .Greet { c, w, seen, mine } => match move (try cardio.write_step(move w, mut cx)) {
+                .Ok(.Wait(w)) => { return .Wait(.Greet { c: move c, w: move w, seen, mine: move mine }) }
+                .Err(e) => { c.close(mut cx); std.sys.Net.close_quiet(move mine); fail e }
+                .Ok(.Done(_)) => {
+                    // The other end goes in and out of the loop too.
+                    c.close(mut cx)
+                    let fd = cardio.loose_conn(move mine)?.into_fd()
+                    let c = cardio.loose_conn(move fd)?.attach(mut cx)?
+                    let w = cardio.read(c, std.bytes.Bytes.new(), 100)
+                    now = .Hear { c: move c, w: move w, seen }
+                }
+            }
+            .Hear { c, w, seen } => match move (try cardio.read_step(move w, mut cx)) {
+                .Ok(.Wait(w)) => { return .Wait(.Hear { c: move c, w: move w, seen }) }
+                .Err(e) => { c.close(mut cx); fail e }
+                .Ok(.Done(got)) => { c.close(mut cx); return .Done((seen, got.buf.to_str_range(0, got.n) ?? "?")) }
+            }
+        }
+    }
+}
+
+fn outside_cancel(move o: Outside, mut cx: cardio.Cx<Outside, (u16, str)>) needs { std.sys.Net } {
+    match move o {
+        .Open { server, .. } => std.sys.Net.close_quiet(move server)
+        .Meet { l, w, mine, .. } => { cardio.accept_cancel(move w, mut cx); l.close(mut cx); std.sys.Net.close_quiet(move mine) }
+        .Greet { c, w, mine, .. } => { cardio.write_cancel(move w, mut cx); c.close(mut cx); std.sys.Net.close_quiet(move mine) }
+        .Hear { c, w, .. } => { cardio.read_cancel(move w, mut cx); c.close(mut cx) }
+    }
+}
+
+test "sockets that were opened elsewhere work, and can be given away again" {
+    provide { std.sys.Poll.Live, std.sys.Net.Live, std.sys.Clock.Live } {
+        let server = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 8 })?
+        let port = std.sys.Net.local_port(server) ?? 0u16
+        let (seen, text) = cardio.run(Outside.Open { server: move server, port }, { move o, mut cx =>
+            match move (try outside_step(move o, mut cx)) { .Ok(s) => move s, .Err(e) => cardio.Step.Done((0u16, "$e")) }
+        }, { move o, mut cx => outside_cancel(move o, mut cx) })?
+        assert text == "hello" && seen == port
+    }
+}
