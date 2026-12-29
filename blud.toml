@@ -1,7 +1,7 @@
 # The documentation site, made by blud: https://github.com/ryuzcorp/blud
 title = "Cardio"
 description = "An async runtime for Blood: tasks, timers, TCP, channels and blocking work, with thousands of waiting tasks on one thread."
-url = "https://juanpalopez.github.io/cardio"
+url = "https://cardio.bloodpkgs.org"
 branch = "main"
 exclude = ["await"] # the translator, a program: blud would show all its private functions. docs/await.md explains it
 links = [

@@ -68,7 +68,7 @@ If you'd rather write `await`, an optional [translator](docs/await.md) turns `as
 
 ## Documentation
 
-Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/), with a page for every type and function and a search, or here:
+Read it at [cardio.bloodpkgs.org](https://cardio.bloodpkgs.org/), with a page for every type and function and a search, or here:
 
 | Page | Covers |
 |---|---|
