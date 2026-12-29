@@ -1,11 +1,11 @@
 ---
-title: "Writing tasks with `await` (optional)"
+title: "Writing tasks with await (optional)"
 label: "await (optional)"
 description: "An optional translator that turns async functions into step functions."
 order: 65
 ---
 
-# Writing tasks with `await` (optional)
+# Writing tasks with await (optional)
 
 Blood has no `async`/`await`. Cardio comes with a small program that adds them: it reads a file with `async fn` and `await`, and writes the step functions you would otherwise write by hand. You don't need it. Everything in Cardio works without it, and the two styles mix freely.
 
