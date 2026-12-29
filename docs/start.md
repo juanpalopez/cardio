@@ -5,12 +5,12 @@
 In a Blood package (`blood new app` makes one), with Blood 0.0.26:
 
 ```sh
-blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net
+blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net,Scheduler
 ```
 
 This writes the version to `package.blood` and its exact commit to `package.lock`. To move to a newer version, run the command again with its tag; `blood pkg update` stays on the tag you chose. Until 1.0, a new middle number (0.1 to 0.2) can change the API.
 
-Cardio needs `Clock` for timers and `Net` for sockets and the kernel's poller, even if you use no sockets. If your own `package.blood` lists `caps`, it must include both.
+Cardio needs `Clock` for timers, `Net` for sockets and the kernel's poller, and `Scheduler` for the threads of [blocking work](blocking.md). `blood check` asks for all three, even if your program uses no sockets or threads. If your own `package.blood` lists `caps`, it must include them too.
 
 ## A first program
 

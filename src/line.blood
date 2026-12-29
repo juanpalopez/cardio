@@ -1,0 +1,76 @@
+/// Waiting in line for something of which there isn't enough: room in a channel, an item, a thread.
+///
+/// Whoever comes first is served first. Being served is a promise: the place is counted in `promised`
+/// until the waiter runs and takes it, so nobody who comes later can take it away, and a waiter that is
+/// cancelled in between must pass it on.
+namespace cardio
+
+/// `all[head..]` are the waiters, oldest first, so their tickets go up. `gone` counts those among them
+/// that have given up.
+priv struct Line { all: Vec<Waiter>, head: u64, gone: u64, last: u64, promised: u64 }
+
+@derive(Copy)
+priv struct Waiter { ticket: u64, who: Who }
+
+/// `Thread` is a thread of its own, by its place in `Lane.parked`.
+@derive(Copy)
+priv enum Who { Task { id: TaskId }, Thread { at: u32 }, Gone }
+
+/// The ticket of somebody who isn't in line.
+priv const NO_TICKET: u64 = 0
+
+priv fn new_line() -> Line { Line { all: [], head: 0, gone: 0, last: NO_TICKET, promised: 0 } }
+
+/// Takes the last place, and answers its ticket.
+@inline
+priv fn line_up(mut l: Line, who: Who) -> u64 {
+    l.last += 1
+    l.all.push(Waiter { ticket: l.last, who })
+    l.last
+}
+
+/// Where `ticket` stands, or `.None` when it was served.
+priv fn find_ticket(l: Line, ticket: u64) -> Option<u64> {
+    let lo = l.head
+    let hi = l.all.len()
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2
+        if l.all[mid].ticket < ticket { lo = mid + 1 } else { hi = mid }
+    }
+    if lo < l.all.len() && l.all[lo].ticket == ticket { .Some(lo) } else { .None }
+}
+
+/// Serves the one who has waited longest.
+@inline
+priv fn serve(mut l: Line) -> Option<Who> {
+    while l.head < l.all.len() {
+        let who = l.all[l.head].who
+        l.head += 1
+        if who is .Gone { l.gone -= 1; continue }
+        l.promised += 1
+        tidy(mut l)
+        return .Some(who)
+    }
+    tidy(mut l)
+    .None
+}
+
+/// Gives place `i` up.
+priv fn leave(mut l: Line, i: u64) {
+    l.all[i].who = .Gone
+    l.gone += 1
+    tidy(mut l)
+}
+
+/// Forgets places nobody stands in, once they are more than half of all.
+@inline
+priv fn tidy(mut l: Line) {
+    if l.head == l.all.len() { l.all.clear(); l.head = 0; return }
+    let unused = l.head + l.gone
+    if unused < 32 || unused * 2 < l.all.len() { return }
+    let kept: Vec<Waiter> = Vec.with_capacity(l.all.len() - unused)
+    for i in l.head..l.all.len() { if !(l.all[i].who is .Gone) { kept.push(l.all[i]) } }
+    l.all = move kept
+    l.head = 0
+    l.gone = 0
+}

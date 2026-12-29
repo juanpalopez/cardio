@@ -5,7 +5,7 @@
 /// first one's place, and that one may then never wake.
 namespace cardio
 
-/// Reads, writes and accepts that one step can do before it must let other tasks run, as in Tokio.
+/// Reads, writes, accepts, sends and receives that one step can do before it must let other tasks run, as in Tokio.
 priv const TURNS: u32 = 128
 
 /// The sockets of a loop. `waiting` counts the tasks in `reader` and `writer` of all of them.

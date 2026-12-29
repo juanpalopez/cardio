@@ -1,0 +1,94 @@
+/// What can only be tested from inside: the waiting line, against a plain list that does the same slowly,
+/// and the line for threads.
+namespace cardio
+
+priv fn line_who(n: u64) -> Who { .Thread { at: n.to_u32() } }
+
+test "a line serves in order, whoever leaves it" (seed: u64) {
+    let rng = std.rand.seeded(seed)
+    let line = new_line()
+    let model: Vec<u64> = []
+    for _ in 0..6000 {
+        let pick = rng.below(100)
+        // First the line grows, then it shrinks again and again.
+        if pick < 45 {
+            let t = line_up(mut line, .Gone)
+            let .Some(i) = find_ticket(line, t) else { std.test.fail_msg("lost $t"); return }
+            line.all[i].who = line_who(t)
+            model.push(t)
+        } else if pick < 75 && model.len() > 0 {
+            let at = rng.below(model.len())
+            let t = model[at]
+            let .Some(i) = find_ticket(line, t) else { std.test.fail_msg("lost $t"); return }
+            leave(mut line, i)
+            let _ = model.try_remove(at)
+        } else {
+            let got = serve(mut line)
+            match model.try_remove(0) {
+                .Some(t) => {
+                    assert got is .Some(.Thread(n)) && n.to_u64() == t
+                    assert find_ticket(line, t) is .None
+                }
+                .None => assert got is .None
+            }
+        }
+        assert line.all.len() - line.head - line.gone == model.len()
+        assert line.all.len() <= 2 * model.len() + 32
+    }
+}
+
+test "blocking work that is cancelled when its turn has come passes the turn on" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied } {
+        let got = run<u64, u64>(0, { move _j, mut cx =>
+            // As if all threads were busy.
+            cx.crew.busy = THREADS
+            let a = wait_in_line(1, mut cx)
+            let b = wait_in_line(20, mut cx)
+            work_ended(mut cx, 1)
+            assert cx.crew.line.promised == 1
+            blocking_cancel(move a, mut cx)
+            match move blocking_step(move b, mut cx, { move job => job.run({ move n => n + 1 }) }) {
+                .Done(n) => { assert cx.crew.line.promised == 0 && cx.crew.busy == THREADS; .Done(n) }
+                .Wait(b) => { blocking_cancel(move b, mut cx); .Done(0) }
+            }
+        }, { move _j, mut _cx => () })?
+        assert got == 21
+    }
+}
+
+priv fn wait_in_line(n: u64, mut cx: Cx<u64, u64>) -> Blocking<u64, u64> needs { std.sys.Threads } {
+    match move blocking_step(blocking<u64, u64>(n), mut cx, { move job => job.run({ move n => n + 1 }) }) {
+        .Wait(b) => move b
+        .Done(_) => { assert false; blocking<u64, u64>(n) }
+    }
+}
+
+test "work done in the step doesn't take a place from the threads" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied } {
+        let got = run<u64, u64>(0, { move _j, mut cx =>
+            // Without a poller no other thread can wake the loop, as when the system has no file handles left.
+            let hidden: Vec<std.sys.Poller> = std.mem.take(mut cx.poller)
+            let sum: u64 = 0
+            for _ in 0..THREADS + 100 {
+                match move blocking_step(blocking<u64, u64>(1), mut cx, { move job => job.run({ move n => n + 1 }) }) {
+                    .Done(n) => { sum += n }
+                    .Wait(b) => blocking_cancel(move b, mut cx)
+                }
+            }
+            // A place that was promised to such work goes to the next in line.
+            cx.crew.busy = THREADS
+            let a = wait_in_line(1, mut cx)
+            let b = wait_in_line(20, mut cx)
+            work_ended(mut cx, 1)
+            match move blocking_step(move a, mut cx, { move job => job.run({ move n => n + 1 }) }) {
+                .Done(n) => { sum += n }
+                .Wait(a) => blocking_cancel(move a, mut cx)
+            }
+            assert cx.crew.line.promised == 1 && cx.crew.busy == THREADS - 1
+            blocking_cancel(move b, mut cx)
+            cx.poller = move hidden
+            .Done(sum)
+        }, { move _j, mut _cx => () })?
+        assert got == 2 * (THREADS + 101)
+    }
+}
