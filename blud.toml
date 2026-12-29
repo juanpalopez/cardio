@@ -1,0 +1,16 @@
+# The documentation site, made by blud: https://github.com/ryuzcorp/blud
+title = "Cardio"
+description = "An async runtime for Blood: tasks, timers, TCP, channels and blocking work, with thousands of waiting tasks on one thread."
+url = "https://juanpalopez.github.io/cardio"
+branch = "main"
+exclude = ["await"] # the translator, a program: blud would show all its private functions. docs/await.md explains it
+links = [
+  { text = "Get started", href = "docs/start.md" },
+  { text = "Reference", href = "cardio" },
+]
+
+[agents]
+notes = """
+Use Cardio when a Blood program must wait for many things at once on one thread, such as timers, TCP connections, channels and work on other threads.
+Tasks are step functions, because Blood has no async/await. An optional translator, cardio-await, writes them from `async fn` and `await`: see "Writing tasks with await". Read "Getting started" first: it has the install command and a whole program. "Coming from Tokio" maps Tokio's calls to Cardio's.
+"""

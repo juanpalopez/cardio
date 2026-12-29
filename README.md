@@ -68,6 +68,8 @@ If you'd rather write `await`, an optional [translator](docs/await.md) turns `as
 
 ## Documentation
 
+Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/), with a page for every type and function and a search, or here:
+
 | Page | Covers |
 |---|---|
 | [Getting started](docs/start.md) | Adding Cardio, and the program above piece by piece |
@@ -92,6 +94,8 @@ In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every functio
 `timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms. `echo` is a TCP server that sends back what it gets, and `awaiting` is the same server written with `await`.
 
 ## Working on Cardio
+
+The site is made from this README, `docs/` and the `///` comments by [blud](https://github.com/ryuzcorp/blud) (Linux only). `blud build` writes it to `site/`, and `blud.toml` has its options. A new page in `docs/` needs a `title`, a `description` and an `order` at its top. A merge to `main` publishes the site.
 
 The `await` translator is in `await/`. `docs/await.md` shows `examples/await`. After a change to the translator or to an `.ablood` file, run `await/update.sh`. When Cardio gets a new function or wait, add its header to `await/src/known.blood`. A test fails when either is forgotten.
 

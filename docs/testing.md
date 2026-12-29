@@ -1,3 +1,9 @@
+---
+title: Testing
+description: "Tests in which sleeping takes no time."
+order: 70
+---
+
 # Testing
 
 Blood's simulated environment has a virtual clock. When all tasks wait, it jumps to the next timer, so a test of an hour's sleep ends at once and always sees the same times.
