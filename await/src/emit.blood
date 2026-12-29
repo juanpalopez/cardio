@@ -211,15 +211,15 @@ fn emit_wait(f: AsyncFn, p: Plan, i: u64, w: Wait, to: u64, pad: str, mut o: Vec
 }
 
 fn emit_cancel(f: AsyncFn, p: Plan, ty: str, vis: str, stops: Vec<str>, mut o: Vec<str>) {
-    o.push("${vis}fn ${f.name}_cancel${bounds(p)}(move state_: $ty, mut cx: ${p.cx})${row("needs", std.text.join(stops, ", "))} {")
+    o.push(at("${vis}fn ${f.name}_cancel${bounds(p)}(move state_: $ty, mut cx: ${p.cx})${row("needs", std.text.join(stops, ", "))} {", f.line))
     o.push("    match move state_ {")
     for i in 0..p.states.len() {
         if !p.states[i].reached { continue }
         let before = p.states[i].armed.clone()
         // The function owns its parameters before the first step, so their `defer`s already count.
         if i == 0 { for l in p.states[0].lines { if l is .Defer { text } && gives_back(f, p, text) { before.push(text.clone()) } } }
-        if !p.states[i].inline { o.push(cancel_arm(f, p, "B$i", p.states[i].live, before, .None)) }
-        if p.states[i].next is .Wait { wait, to } { o.push(cancel_arm(f, p, "W$i", without(p.states[to].live, wait.name), armed_after(p.states[i]), .Some(wait.clone()))) }
+        if !p.states[i].inline { o.push(at(cancel_arm(f, p, "B$i", p.states[i].live, before, .None), f.line)) }
+        if p.states[i].next is .Wait { wait, to } { o.push(at(cancel_arm(f, p, "W$i", without(p.states[to].live, wait.name), armed_after(p.states[i]), .Some(wait.clone())), f.line)) }
     }
     o.push("    }")
     o.push("}")
