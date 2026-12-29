@@ -1,3 +1,9 @@
+---
+title: Waiting
+description: "Timers, time limits, waiting for several things at once, and operations of your own."
+order: 30
+---
+
 # Waiting
 
 Every waiting operation `x` is three functions:

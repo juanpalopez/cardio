@@ -1,3 +1,9 @@
+---
+title: Network
+description: "TCP servers and clients: listen, accept, connect, read and write."
+order: 40
+---
+
 # Network
 
 Cardio has TCP: servers, clients, reading and writing. All sockets of a program are watched by the one thread that runs its tasks.

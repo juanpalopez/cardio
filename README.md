@@ -66,6 +66,8 @@ pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.s
 
 ## Documentation
 
+Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/), with a page for every type and function and a search, or here:
+
 | Page | Covers |
 |---|---|
 | [Getting started](docs/start.md) | Adding Cardio, and the program above piece by piece |
@@ -86,5 +88,7 @@ In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every functio
 `timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms. `echo` is a TCP server that sends back what it gets.
 
 ## Working on Cardio
+
+The site is made from this README, `docs/` and the `///` comments by [blud](https://github.com/ryuzcorp/blud) (Linux only). `blud build` writes it to `site/`, and `blud.toml` has its options. A new page in `docs/` needs a `title`, a `description` and an `order` at its top. A merge to `main` publishes the site.
 
 `blood test` runs all tests. The programs in the docs live in `examples/docs` and `examples/echo`; change a page and its program together, or a test fails.

@@ -1,3 +1,9 @@
+---
+title: Tasks
+description: "Start, join, cancel and wake tasks, and the rules for steps."
+order: 20
+---
+
 # Tasks
 
 ## Start and join
