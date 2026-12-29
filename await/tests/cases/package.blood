@@ -1,0 +1,6 @@
+/// Runs translated code on Cardio's loop. Apart from the translator, so that it needs no Cardio itself.
+Package {
+    name: "cases"
+    caps: [.Clock, .Net, .Scheduler]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
+}

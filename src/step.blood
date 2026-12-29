@@ -13,11 +13,16 @@ namespace cardio
 /// for has happened, so a step always looks again.
 pub enum Step<S, T> { Wait { s: S }, Done { v: T } }
 
-// What code written by the optional `await` translator calls. Hand-written steps don't need these.
+// What code written by the optional `await` translator (`docs/await.md`) calls. Hand-written steps don't need these.
 
 /// Keeps a waiting operation apart from its outcome, so that the caller can match `.Ok` and `.Err`.
 pub fn settle<S: ?Discard, T: ?Discard, E>(move r: Result<Step<S, T>, E>) -> Step<S, Result<T, E>> {
     match move r { .Ok(.Wait(s)) => .Wait(move s), .Ok(.Done(v)) => .Done(.Ok(move v)), .Err(e) => .Done(.Err(move e)) }
+}
+
+/// [[settle]] for an operation that can fail in several ways: what went wrong is dropped.
+pub fn maybe<S: ?Discard, T: ?Discard>(move r: Option<Step<S, T>>) -> Step<S, Option<T>> {
+    match move r { .Some(.Wait(s)) => .Wait(move s), .Some(.Done(v)) => .Done(.Some(move v)), .None => .Done(.None) }
 }
 
 /// Hands a saved result on, whether the callee keeps it or only reads it.

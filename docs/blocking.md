@@ -48,4 +48,4 @@ The threads need the capability `Scheduler`, which is part of the [install comma
 - **A trap in the work ends the program**, as it does anywhere in Blood.
 - **If the system has no thread left**, the step does the work itself and the other tasks wait meanwhile. Work that then has to wait for a [channel](channels.md#other-threads) can't go on, because the task at the other end can't run. It traps with `this_thread_may_block` instead of hanging.
 
-Next: [Testing](testing.md)
+Next: [`await`](await.md)
