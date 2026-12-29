@@ -7,7 +7,7 @@ An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio doe
 Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads and waiting for several things at once work. Several CPUs and the optional `await` translator are next. Needs Blood 0.0.26.
 
 ```sh
-blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net
+blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net,Scheduler
 ```
 
 ## A task is a step function

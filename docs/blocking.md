@@ -31,13 +31,7 @@ fn cancel(move job: Job, mut cx: cardio.Cx<Job, Option<u64>>) {
 - **`cardio.blocking_step(move w, mut cx, { move job => job.run(work) })`** starts the work at its first step. `work` is a function that takes the input and returns the result.
 - **`cardio.blocking_cancel(move w, mut cx)`** gives it up. For a `linear` input, use `blocking_cancel_with(move w, mut cx, drop)`; `drop` gets the input if the work hasn't begun.
 
-Your program needs the capability `.Scheduler` for its threads, both in its own `caps`, if it has them, and for Cardio:
-
-```sh
-blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net,Scheduler
-```
-
-Programs that don't use `blocking` don't need it.
+The threads need the capability `Scheduler`, which is part of the [install command](start.md#add-cardio).
 
 ## What to expect
 

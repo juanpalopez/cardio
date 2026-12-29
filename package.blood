@@ -3,6 +3,5 @@
 Package {
     name: "cardio"
     src: "src"
-    // No `caps`: the programs that use Cardio set them. All need .Clock and .Net. With .Scheduler here,
-    // all would have to allow threads, and not only those that use `blocking`.
+    caps: [.Clock, .Net, .Scheduler]
 }
