@@ -1,0 +1,98 @@
+/// Starts N handlers at once. Each asks two servers, takes the first answer and gives up after 300 ms:
+/// `blood run fastest.main -- 100000`. Sleeps stand in for the servers.
+namespace fastest
+
+// ---- a question to one server ----
+
+pub linear struct Ask { priv nap: cardio.Sleep }
+
+fn ask(ms: u64) -> Ask { Ask { nap: cardio.sleep(std.time.millis(ms.to_i64())) } }
+fn ask_step(move a: Ask, mut cx: cardio.Cx<Job, Answer>) -> cardio.Step<Ask, ()> needs { std.sys.Clock } {
+    let Ask { nap } = move a
+    match move cardio.sleep_step(move nap, mut cx) { .Wait(nap) => .Wait(Ask { nap: move nap }), .Done(_) => .Done(()) }
+}
+fn ask_cancel(move a: Ask, mut cx: cardio.Cx<Job, Answer>) {
+    let Ask { nap } = move a
+    cardio.sleep_cancel(move nap, mut cx)
+}
+
+// ---- two servers, whichever answers first ----
+
+fn either_step(move w: cardio.Any<Ask, Ask>, mut cx: cardio.Cx<Job, Answer>) -> cardio.Step<cardio.Any<Ask, Ask>, cardio.Either<(), ()>> needs { std.sys.Clock } {
+    cardio.any_step(move w, mut cx, ask_step, ask_cancel, ask_step, ask_cancel)
+}
+fn either_cancel(move w: cardio.Any<Ask, Ask>, mut cx: cardio.Cx<Job, Answer>) { cardio.any_cancel(move w, mut cx, ask_cancel, ask_cancel) }
+
+// ---- the tasks ----
+
+/// Every kind of task in this program.
+pub linear enum Job {
+    /// Starts the handlers, then joins them one by one.
+    Start { n: u64 }
+    Collect { c: Collect }
+    Handler { w: cardio.Timeout<cardio.Any<Ask, Ask>> }
+}
+pub linear struct Collect { priv waits: Vec<cardio.Join>, priv count: Count }
+@derive(Copy) pub struct Count { priv first: u64, priv second: u64, priv late: u64 }
+
+@derive(Copy)
+pub enum Answer { First, Second, Late, Total { c: Count } }
+
+/// Server times between 0 and 499 ms.
+fn handler(i: u64) -> Job { .Handler(cardio.timeout(std.time.millis(300), cardio.any(ask(i * 7 % 500), ask(i * 13 % 500)))) }
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, Answer>) -> cardio.Step<Job, Answer> needs { std.sys.Clock } {
+    match move job {
+        .Start(n) => {
+            let waits = Vec.new_linear<cardio.Join>()
+            for i in 0..n { waits.push_linear(cardio.join(cx.spawn(handler(i)))) }
+            collect(Collect { waits: move waits, count: Count { first: 0, second: 0, late: 0 } }, mut cx)
+        }
+        .Collect(c) => collect(move c, mut cx)
+        .Handler(w) => handle(move w, mut cx) catch { cardio.TimedOut { .. } => .Done(.Late) }
+    }
+}
+
+fn handle(move wait: cardio.Timeout<cardio.Any<Ask, Ask>>, mut cx: cardio.Cx<Job, Answer>) -> cardio.Step<Job, Answer> needs { std.sys.Clock } fails { cardio.TimedOut } {
+    match move cardio.timeout_step(move wait, mut cx, either_step, either_cancel)? {
+        .Wait(w) => .Wait(.Handler(move w))
+        .Done(.First(_)) => .Done(.First)
+        .Done(.Second(_)) => .Done(.Second)
+    }
+}
+
+/// Counts answers until it must wait for one.
+fn collect(move c: Collect, mut cx: cardio.Cx<Job, Answer>) -> cardio.Step<Job, Answer> {
+    let Collect { waits, count } = move c
+    while (try waits.pop_linear()) is .Ok(w) {
+        match try cardio.join_step(move w, mut cx) {
+            .Ok(.Wait(w)) => { waits.push_linear(move w); return .Wait(.Collect(Collect { waits: move waits, count })) }
+            .Ok(.Done(.First)) => { count.first += 1 }
+            .Ok(.Done(.Second)) => { count.second += 1 }
+            .Ok(.Done(.Late)) => { count.late += 1 }
+            .Ok(.Done(.Total(_))) | .Err(_) => ()
+        }
+    }
+    drop_all(move waits, mut cx)
+    .Done(.Total(count))
+}
+
+fn drop_all(move waits: Vec<cardio.Join>, mut cx: cardio.Cx<Job, Answer>) { for w in move waits { cardio.join_cancel(move w, mut cx) } }
+
+/// What a cancelled task still holds goes back here.
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, Answer>) {
+    match move job {
+        .Start(_) => ()
+        .Collect(c) => { let Collect { waits, .. } = move c; drop_all(move waits, mut cx) }
+        .Handler(w) => cardio.timeout_cancel(move w, mut cx, either_cancel)
+    }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let args = std.os.args()
+    let n = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100_000 } else { 100_000 }
+    let begun = std.sys.Clock.now()
+    let total = cardio.run(Job.Start(n), { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+    let ms = (std.sys.Clock.now() - begun) / 1_000_000
+    if total is .Total(c) { std.sys.Stdio.write_out("$n handlers in $ms ms: ${c.first} took the first server, ${c.second} the second, ${c.late} gave up\n")? }
+}
