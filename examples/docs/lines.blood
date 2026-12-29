@@ -1,0 +1,29 @@
+/// Counts the lines of a file. Another thread reads it, so other tasks can go on meanwhile.
+namespace lines
+
+/// The blocking part. It runs on a thread of its own.
+fn count_lines(move path: str) -> Option<u64> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match move text { .Some(t) => .Some(t.split("\n").len() - 1), .None => .None }
+}
+
+pub linear enum Job { Count { w: cardio.Blocking<str, Option<u64>> } }
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, Option<u64>>) -> cardio.Step<Job, Option<u64>> needs { std.sys.Threads, std.sys.Fs } {
+    match move job {
+        .Count(w) => match move cardio.blocking_step(move w, mut cx, { move job => job.run(count_lines) }) {
+            .Wait(w) => .Wait(.Count(move w))
+            .Done(n) => .Done(n)
+        }
+    }
+}
+
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, Option<u64>>) {
+    match move job { .Count(w) => cardio.blocking_cancel(move w, mut cx) }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let first = Job.Count(cardio.blocking("README.md"))
+    let n = cardio.run(move first, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+    std.sys.Stdio.write_out("${n ?? 0} lines\n")?
+}

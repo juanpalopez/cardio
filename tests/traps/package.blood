@@ -1,0 +1,8 @@
+/// Uses of Cardio that must end the program. They need a package of their own, because running them takes
+/// the right to call C, which programs that use Cardio shouldn't have to give.
+Package {
+    name: "traps"
+    caps: [.Clock, .Net, .Scheduler]
+    ffi: Ffi {}
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
+}

@@ -5,10 +5,10 @@
 In a Blood package (`blood new app` makes one), with Blood 0.0.26:
 
 ```sh
-blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net
+blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net,Scheduler
 ```
 
-`package.lock` keeps the exact commit until you run `blood pkg update cardio`. Cardio needs `Clock` for timers and `Net` for sockets and the kernel's poller, even if you use no sockets. If your own `package.blood` lists `caps`, it must include both.
+`package.lock` keeps the exact commit until you run `blood pkg update cardio`. Cardio needs `Clock` for timers, `Net` for sockets and the kernel's poller, and `Scheduler` for the threads of [blocking work](blocking.md). `blood check` asks for all three, even if your program uses no sockets or threads. If your own `package.blood` lists `caps`, it must include them too.
 
 ## A first program
 
