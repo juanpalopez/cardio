@@ -447,6 +447,151 @@ fn s_counted(n: u64, more: Map<str, u64>) -> u64 {
     k + more.len()
 }
 
+// comments in every place that has a meaning
+fn s_notes(n: u64) -> u64 {
+    let t: u64 = 0 // the sum
+    if n > 2 { // some
+        let k = now(1) // one
+        t += k
+    } else { // few
+        t += 10
+    }
+    t += 100 // always; not a second statement
+    loop { // once
+        t += now( // here
+            n // and there
+        )
+        break // out
+    }
+    t
+}
+// blocks and statements that share a line
+fn s_close_by(n: u64) -> u64 {
+    let t: u64 = 0
+    if n > 12 { return now(1) }; t += 7
+    if n > 9 { t += now(2) } else { t += 20 }; t += 1000
+    if n == 3 { t += 1 } else if n == 4 { t += now(300) } else { t += 2 }
+    if n == 5 { t += 3 } else {
+        t += now(4)
+    }
+    if n == 6 {
+        t += now(5)
+    } else { t += 6 }
+    match n {
+        8 => if t > 2 { t += 1 } else {
+            t += now(2)
+        }
+        9 => { t += 1; t += now(3) },
+        _ => { t += 5 }
+    }
+    let v: u64 = match n { 2 => now(3), _ => 0 }
+    t + v
+}
+// statements over several lines
+fn s_over_lines(n: u64) -> str {
+    let k: u64 = now(n)
+        + 3
+    let all: Vec<str> = [
+        "a$k"
+        "b"
+    ]
+    let s: str =
+        std.text.join(
+            all,
+            "-",
+        )
+    if n > 3
+        && now(n) > 5
+    {
+        s.push("!")
+    }
+    else {
+        s.push("?")
+    }
+    s
+        .clone()
+}
+// every way to change a value
+fn s_changes(n: u64) -> u64 {
+    let t: u64 = 100 + n
+    assert now(n) == n
+    t %= now(7)
+    t |= now(8)
+    t &= now(13)
+    t ^= now(3)
+    t <<= now(4)
+    t >>= now(1)
+    t /= now(2)
+    t
+}
+fn s_quoted(n: u64) -> str {
+    let k = now(n)
+    let a: str = r"\"; let b: str = r#"x" $k"#
+    let c: u8 = '"'; let d: u64 = now(k + 1)
+    let e: str = "${"é$d"} \" ${now(3)} $$k"
+    let what = match e.len() { 1 => "é", _ => "ü" }
+    match s_longer(move what, 1) {
+        "é1" => "one"
+        "ü1" if k > 3 => "$a $b $c $e = \" = \""
+        _ => "$k = $d"
+    }
+}
+// up to the largest number of a type
+fn s_to_the_top(n: u64) -> u64 {
+    let t: u64 = 0
+    let low: u8 = 250
+    for b in low..=255 {
+        if b == 252 { continue }
+        t += now(b.to_u64())
+    }
+    for _i: u64 in n..=5 { t += now(1) }
+    t
+}
+// values that a block without waits makes
+fn s_made(n: u64) -> str {
+    let a: str = if n > 3 {
+        "big"
+    } else {
+        "small"
+    }
+    let team: Team = Team {
+        people: names(n)
+        size: n
+    }
+    let (x, y) = (now(n), "y")
+    let k = now(1)
+    "$a ${team.people.len()} ${team.size} $x $y $k"
+}
+// a parameter whose `defer` isn't the first line
+fn s_lent(move f: File) -> u64 {
+    let id: u64 = f.id
+    defer shut(move f)
+    let k = now(id)
+    k + f.id
+}
+fn s_moved_later(n: u64) -> u64 {
+    let s: str = "abc"
+    let k: u64 = s.len()
+    k + s_sized(move s) + n
+}
+fn s_sized(move s: str) -> u64 {
+    let k = now(1)
+    s.len() + k
+}
+fn s_verdict(n: u64) -> Result<u64, str> {
+    let k = now(n)
+    if k > 4 { .Ok(k) } else { .Err("low") }
+}
+// a result that is a `Result` by itself
+fn s_verdicts(n: u64) -> str {
+    let r: Result<u64, str> = s_verdict(n)
+    let one: str = match r { .Ok(k) => "$k", .Err(e) => "$e" }
+    match s_verdict(n + 1) {
+        .Ok(k) => { let j = now(k); "$one $j" }
+        .Err(e) => "$one $e"
+    }
+}
+
 /// Runs a case for the inputs 0 to 15, then stops it after 0 to 11 turns.
 fn same(make: (u64) -> Case, plain: (u64) -> str) needs { std.test.Asserts } {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
@@ -503,3 +648,13 @@ test "same answers: spans" { same({ n => .Spans { w: spans(n) } }, { n => let v 
 test "same answers: many_files" { same({ n => .ManyFiles { w: many_files(n) } }, { n => match try s_many_files(n) { .Ok(v) => "$v", .Err(e) => "error $e" } }) }
 test "same answers: renewed" { same({ n => .Renewed { w: renewed(n) } }, { n => s_renewed(n) }) }
 test "same answers: counted" { same({ n => .Counted { w: counted(n, Map.new<str, u64>()) } }, { n => let v = s_counted(n, Map.new<str, u64>()); "$v" }) }
+test "same answers: notes" { same({ n => .Notes { w: notes(n) } }, { n => let v = s_notes(n); "$v" }) }
+test "same answers: close_by" { same({ n => .CloseBy { w: close_by(n) } }, { n => let v = s_close_by(n); "$v" }) }
+test "same answers: over_lines" { same({ n => .OverLines { w: over_lines(n) } }, { n => let v = s_over_lines(n); move v }) }
+test "same answers: changes" { same({ n => .Changes { w: changes(n) } }, { n => let v = s_changes(n); "$v" }) }
+test "same answers: quoted" { same({ n => .Quoted { w: quoted(n) } }, { n => let v = s_quoted(n); move v }) }
+test "same answers: to_the_top" { same({ n => .ToTheTop { w: to_the_top(n) } }, { n => let v = s_to_the_top(n); "$v" }) }
+test "same answers: made" { same({ n => .Made { w: made(n) } }, { n => let v = s_made(n); move v }) }
+test "same answers: lent" { same({ n => .Lent { w: lent(open(n)) } }, { n => let v = s_lent(open(n)); "$v" }) }
+test "same answers: moved_later" { same({ n => .MovedLater { w: moved_later(n) } }, { n => let v = s_moved_later(n); "$v" }) }
+test "same answers: verdicts" { same({ n => .Verdicts { w: verdicts(n) } }, { n => let v = s_verdicts(n); move v }) }

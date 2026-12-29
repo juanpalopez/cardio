@@ -55,14 +55,10 @@ fn local(mut p: Plan, move v: Param) fails { Bad } {
 }
 fn hidden(mut p: Plan, word: str) -> str { p.count += 1; "${word}_${p.count}" }
 
-/// Whether a last statement is a value: not a `let`, a `fail`, a jump or an assignment.
+/// Whether a last statement is a value: not a `let`, a `fail`, a jump, an `assert` or an assignment.
 fn is_value(t: str) -> bool {
     if t.starts_with("let ") || starts_word(t, "fail") || t == "break" || t == "continue" || t == "return" || starts_word(t, "return") { return false }
-    for op in [" = ", " += ", " -= ", " *= "] {
-        let at = t.find(op) ?? 0
-        if at > 0 && !t[0..at].clone().contains(" ") { return false }
-    }
-    true
+    !starts_word(t, "assert") && assignment(t) is .None
 }
 
 /// Runs the `defer`s opened since `keep`, newest first, then continues in a state of its own.
@@ -132,7 +128,8 @@ fn lower(f: AsyncFn, mut p: Plan, nodes: Vec<Node>, at: u64, mut sc: Scope, sink
         let last = k + 1 == nodes.len()
         let to = if last { sink } else { drop }
         match nodes[k] {
-            .Raw { lines } => {
+            .Raw { lines, line } => {
+                name_all(mut p, lines[0], line)?
                 match to {
                     .Drop => p.states[b].lines.push(Line.Raw { lines: lines.clone() })
                     .Keep { name, ty } => {
@@ -244,16 +241,33 @@ fn each(f: AsyncFn, mut p: Plan, name: str, wrote: str, given: str, body: Vec<No
     let at = hidden(mut p, "at")
     if find_top(source, "..", 0) is .Some(dots) {
         let whole = source.byte(dots + 2) == '='
-        let num = if ty.is_empty() { "u64" } else { ty.clone() }
+        let ends = [source[0..dots].clone().trim(), tail(source, dots + (if whole { 3u64 } else { 2u64 })).trim()]
+        let num = ty.clone()
+        for e in ends { if num.is_empty() { num = type_of(p, e) } }
+        if num.is_empty() {
+            if ends.any({ e => !is_number(e) }) { fail Bad { line, why: "write the type of the counter: `for $name: Type in ..`" } }
+            num = "u64"
+        }
         let end = hidden(mut p, "end")
-        let low = flat(f, mut p, mut b, source[0..dots].clone(), line, sc, .Whole, num)?
+        let low = flat(f, mut p, mut b, ends[0], line, sc, .Whole, num)?
         say(mut p, b, "let $at: $num = $low")
-        let high = flat(f, mut p, mut b, tail(source, dots + (if whole { 3u64 } else { 2u64 })), line, sc, .Whole, num)?
+        let high = flat(f, mut p, mut b, ends[1], line, sc, .Whole, num)?
         say(mut p, b, "let $end: $num = $high")
         for n in [at.clone(), end.clone(), name.clone()] { p.locals = p.locals.filter({ l => l.name != n }); local(mut p, Param { name: n.clone(), ty: num.clone(), line })? }
-        close(mut p, head, Next.If { cond: "$at ${if whole { "<=" } else { "<" }} $end", names: [], yes: inner, no: after })
-        say(mut p, inner, "let $name: $num = $at")
-        say(mut p, inner, "$at += 1")
+        if whole {
+            // The last number can be the type's largest, so the counter never moves past it.
+            let more = hidden(mut p, "more")
+            local(mut p, Param { name: more.clone(), ty: "bool", line })?
+            say(mut p, b, "let $more: bool = $at <= $end")
+            close(mut p, head, Next.If { cond: more.clone(), names: [], yes: inner, no: after })
+            say(mut p, inner, "let $name: $num = $at")
+            say(mut p, inner, "$more = $at < $end")
+            say(mut p, inner, "if $more { $at += 1 }")
+        } else {
+            close(mut p, head, Next.If { cond: "$at < $end", names: [], yes: inner, no: after })
+            say(mut p, inner, "let $name: $num = $at")
+            say(mut p, inner, "$at += 1")
+        }
     } else {
         local(mut p, Param { name: at.clone(), ty: "u64", line })?
         let list = source.clone()
@@ -302,6 +316,7 @@ fn stmt(f: AsyncFn, mut p: Plan, text: str, line: u64, at: u64, mut sc: Scope, t
         sc.open.push(tail(text, 6))
         return b
     }
+    if starts_word(text, "errdefer") { fail Bad { line, why: "`errdefer` doesn't work here: use a `defer`, or do it before each `fail`" } }
     if text == "break" || text == "continue" {
         if sc.exits.is_empty() { fail Bad { line, why: "`$text` outside a loop" } }
         let e = sc.exits[sc.exits.len() - 1]
@@ -363,26 +378,40 @@ fn stmt(f: AsyncFn, mut p: Plan, text: str, line: u64, at: u64, mut sc: Scope, t
             let left = code[4..e].clone()
             if !opens && (try left.find(": ")) is .Ok(c) { ty = tail(left, c + 2) }
         } else {
-            for op in [" = ", " += ", " -= ", " *= ", " /= "] { if find_top(code, op, 0) is .Some(o) { from = o + op.len() } }
-            if from > 0 && !quiet(code[0..from].clone(), tail(code, from)) { fail Bad { line, why: "the left side runs before the `await`: save the new value first" } }
+            if starts_word(code, "assert") { from = 7; if find_top(code, ",", 0) is .Some(_) { fail Bad { line, why: "save the result first: `let name: Type = await ..`" } } }
+            else if assignment(code) is .Some(o) { from = o.to }
+            // Setting a name reads nothing before the wait.
+            let plain = from > 0 && word_end(code, 0) + 3 == from
+            if from > 0 && !plain && !quiet(code[0..from].clone(), tail(code, from)) { fail Bad { line, why: "the left side runs before the `await`: save the new value first" } }
         }
         let v = flat(f, mut p, mut b, tail(code, from), line, sc, .Whole, ty)?
-        if from == 0 && !v.contains("(") { return b }
+        // Nothing is left of a statement that only waited.
+        if from == 0 && word_end(v, if v.starts_with("move ") { 5 } else { 0 }) == v.len() { return b }
         code = "${code[0..from].clone()}$v"
     }
-    if code.starts_with("let ") {
-        let e = find_top(code, " = ", 0) ?? code.len()
-        let left = code[4..e].clone()
-        if left.starts_with("(") || left.starts_with(".") || left.contains("{") {
-            let whole = type_of(p, tail(code, e + 3))
-            for v in pattern(left, line, false).names { local(mut p, v.told(opened(left, v.name, whole)))? }
-        } else {
-            let c = left.find(": ") ?? left.len()
-            local(mut p, Param { name: left[0..c].clone(), ty: if c < left.len() { tail(left, c + 2) } else { "" }, guess: type_of(p, tail(code, e + 3)), line })?
-        }
-    }
-    say(mut p, b, code.clone())
+    code = name_all(mut p, code, line)?
+    say(mut p, b, move code)
     b
+}
+/// Registers the names a `let` declares, and answers the statement as Blood spells it.
+fn name_all(mut p: Plan, code: str, line: u64) -> str fails { Bad } {
+    if !code.starts_with("let ") { return code.clone() }
+    let e = find_top(code, " = ", 0) ?? code.len()
+    let left = code[4..e].clone()
+    let guess = if e < code.len() { type_of(p, tail(code, e + 3)) } else { "" }
+    if left.starts_with("(") || left.starts_with(".") || left.contains("{") {
+        let pat = pattern(left, line, false)
+        for v in pat.names { local(mut p, v.told(opened(pat.text, v.name, guess)))? }
+        return "let ${pat.text}${tail(code, e)}"
+    }
+    let c = left.find(": ") ?? left.len()
+    local(mut p, Param { name: left[0..c].clone(), ty: if c < left.len() { tail(left, c + 2) } else { "" }, guess: move guess, line })?
+    code.clone()
+}
+/// Whether `t` is a number without a type, such as `10`.
+fn is_number(t: str) -> bool {
+    for i in 0..t.len() { if t.byte(i) < '0' || t.byte(i) > '9' { return false } }
+    !t.is_empty()
 }
 
 fn follow(n: Next) -> Vec<u64> {
@@ -437,9 +466,7 @@ fn known(mut p: Plan, params: Vec<str>) {
             for l in p.states[i].lines {
                 let t = match l { .Text { text } => text.clone(), .Raw { lines } => lines[0].clone(), _ => "" }
                 if !t.starts_with("let ") { continue }
-                let e = find_top(t, " = ", 0) ?? t.len()
-                if t.byte(4) == '(' || t.byte(4) == '.' || t[4..e].clone().contains("{") { for v in pattern(t[4..e].clone(), 0, false).names { add(mut have, v.name.clone()) } }
-                add(mut have, let_name(t))
+                add_all(mut have, declared(t, 0))
             }
             let next = p.states[i].next.clone()
             match next {
@@ -501,14 +528,13 @@ fn liveness(mut p: Plan, names: Vec<str>) {
                 match p.states[i].lines[k] {
                     .Defer { text } | .Release { text } => add_all(mut live, uses(text))
                     .Raw { lines } => {
-                        if lines[0].starts_with("let ") { live = without(live, let_name(lines[0])) }
-                        for l in lines { add_all(mut live, words(l)) }
+                        for v in declared(lines[0], 0) { live = without(live, v) }
+                        for j in 0..lines.len() { add_all(mut live, words(if j == 0 && lines[0].starts_with("let ") { tail(lines[0], find_top(lines[0], " = ", 0) ?? 0) } else { lines[j].clone() })) }
                     }
                     .Text { text } => {
                         if text.starts_with("let ") {
                             let e = find_top(text, " = ", 0) ?? text.len()
-                            if text.byte(4) == '(' || text.byte(4) == '.' { for v in pattern(text[4..e].clone(), 0, false).names { live = without(live, v.name) } }
-                            live = without(live, let_name(text))
+                            for v in declared(text, 0) { live = without(live, v) }
                             add_all(mut live, words(tail(text, e)))
                         } else { add_all(mut live, words(text)) }
                     }
@@ -525,11 +551,6 @@ fn uses(t: str) -> Vec<str> {
     if !t.starts_with("for ") { return words(t) }
     let k = t.find(" in ") ?? return words(t)
     without(words(t), t[4..k].clone())
-}
-fn let_name(t: str) -> str {
-    let e = 4u64
-    while e < t.len() && is_word(t.byte(e)) { e += 1 }
-    t[4..e].clone()
 }
 
 /// Every value a state stores needs a type, and has to own its data.
@@ -584,6 +605,11 @@ fn resolve(mut p: Plan) fails { Bad } {
             ty = type_name(w.callee)
         }
         let a = answer(p, ty)
+        if w.callee == "cardio.blocking" { fail Bad { line, why: "`cardio.blocking` takes its work in the step: write a wait of your own around it, and `await` that" } }
+        if !a.ret.is_empty() && a.fails.is_empty() {
+            if w.tries { fail Bad { line, why: "this wait can't fail: leave out the `?`, or write `(await ..)?` to open its result" } }
+            w.whole = false
+        }
         if w.whole && a.fails.len() > 1 { fail Bad { line, why: "this wait can fail in ${a.fails.len()} ways (${std.text.join(a.fails, ", ")}), which one `Result` can't hold: use `?`, or `??` to treat them alike" } }
         w.steps = handlers(mut p, ty, true, line)?
         w.stops = handlers(mut p, ty, false, line)?
@@ -594,7 +620,6 @@ fn resolve(mut p: Plan) fails { Bad } {
 }
 
 pub fn plan(f: AsyncFn, cx: str, sigs: Vec<Sig>) -> Plan fails { Bad } {
-    for a in f.params { if a.name == "cx" { fail Bad { line: a.line, why: "`cx` is always there: don't declare it" } } }
     let p = Plan { name: f.name.clone(), cx: cx.clone(), states: [], locals: f.params.clone(), count: 0, sigs: sigs.clone(), helpers: [] }
     let first = fresh(mut p)
     let sc = Scope { open: [], exits: [] }

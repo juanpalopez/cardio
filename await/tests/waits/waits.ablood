@@ -148,3 +148,18 @@ async fn by_hand(n: u64) -> str {
     let (b, c) = await cardio.all(turns(n + 1), hold("x$n"))
     "$a $b $c"
 }
+// a channel, whose `send` gives a `Result` of its own
+async fn passed(n: u64) -> str needs { std.sys.Clock } {
+    let (tx: cardio.Sender<u64>, rx: cardio.Receiver<u64>) = cardio.channel<u64>(1)
+    defer tx.close(mut cx)
+    defer rx.close(mut cx)
+    let t: u64 = 0
+    for i in 0..n {
+        match await cardio.send(tx, i) {
+            .Ok(_) => t += await cardio.recv(rx) ?? 100
+            .Err(_) => return "closed"
+        }
+    }
+    let late: Option<u64> = await cardio.timeout(std.time.millis(5), cardio.recv(rx)) ?? .None
+    "$t ${late ?? 7}"
+}

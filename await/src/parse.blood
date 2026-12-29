@@ -7,7 +7,7 @@ pub struct Bad { line: u64, why: str }
 pub struct Arm { pat: str, body: Vec<Node>, line: u64 }
 pub enum Node {
     Stmt { text: str, line: u64 },
-    Raw { lines: Vec<str> },
+    Raw { lines: Vec<str>, line: u64 },
     Branch { cond: str, yes: Vec<Node>, no: Vec<Node>, line: u64 },
     Loop { cond: str, body: Vec<Node>, line: u64 },
     Each { name: str, ty: str, source: str, body: Vec<Node>, line: u64 },
@@ -64,25 +64,52 @@ fn body_open(t: str) -> Option<u64> {
     }
     .None
 }
-/// Splits one-line blocks that wait, return or leave a loop into one statement a line.
-fn expand(t: str, line: u64, mut out: Vec<Src>) {
-    if !leaves(t) { out.push(Src { text: t.clone(), line }); return }
-    let open = body_open(t) ?? { out.push(Src { text: t.clone(), line }); return }
-    let rest = t.clone()
-    let o = open
-    let is_match = starts_word(tail(t, bound_value(t)), "match")
-    loop {
-        let c = closing(rest, o) ?? { out.push(Src { text: move rest, line }); return }
-        out.push(Src { text: rest[0..o + 1].clone(), line })
-        for part in split_top(rest[o + 1..c].clone(), ";") {
-            if is_match { for a in split_top(part, ",") { expand(a, line, mut out) } } else { expand(part, line, mut out) }
-        }
-        rest = tail(rest, c + 1).trim()
-        if !rest.starts_with("else") { out.push(Src { text: "}", line }); return }
-        rest = "} $rest"
-        o = find_top(tail(rest, 1), "{", 0) ?? return
-        o += 1
+/// Puts each statement on a line of its own, and takes one-line blocks apart when they wait, return or leave a loop.
+fn expand(t: str, line: u64, mut out: Vec<Src>) fails { Bad } {
+    if t.is_empty() { return }
+    if t.starts_with("}") {
+        let rest = tail(t, 1).trim()
+        if rest.starts_with(";") { out.push(Src { text: "}", line }); expand(tail(rest, 1).trim(), line, mut out)?; return }
+        if is_else(rest) { chain(rest, line, false, mut out)?; return }
+        out.push(Src { text: t.clone(), line })
+        return
     }
+    if find_top(t, ";", 0) is .Some(_) {
+        for one in split_top(t, ";") { expand(one, line, mut out)? }
+        return
+    }
+    if !leaves(t) && !opens(t) { out.push(Src { text: t.clone(), line }); return }
+    let open = body_open(t) ?? { out.push(Src { text: t.clone(), line }); return }
+    let is_match = starts_word(tail(t, bound_value(t)), "match")
+    let c = closing(t, open) ?? t.len()
+    out.push(Src { text: t[0..open + 1].clone(), line })
+    inner(t[open + 1..c].clone().trim(), line, is_match, mut out)?
+    if c == t.len() { return }
+    let rest = tail(t, c + 1).trim()
+    if is_else(rest) { chain(rest, line, false, mut out)?; return }
+    if !rest.is_empty() && rest != "," { fail Bad { line, why: "put what follows the `}` on its own line, or save the block's value first: `let name: Type = ..`" } }
+    out.push(Src { text: "}", line })
+}
+fn is_else(t: str) -> bool { starts_word(t, "else") || t.starts_with("else{") }
+fn inner(t: str, line: u64, is_match: bool, mut out: Vec<Src>) fails { Bad } {
+    if !is_match { expand(t, line, mut out)?; return }
+    for a in split_top(t, ",") { expand(a, line, mut out)? }
+}
+/// The `else` parts after a `}`.
+fn chain(t: str, line: u64, last: bool, mut out: Vec<Src>) fails { Bad } {
+    let bad = Bad { line, why: "write `} else {` or `} else if .. {` on one line" }
+    if last { fail bad }
+    let o = body_open(tail(t, 4).trim()) ?? { if tail(t, 4).trim().starts_with("{") { 0u64 } else { fail bad } }
+    let from = t.len() - tail(t, 4).trim().len()
+    let open = from + o
+    let c = closing(t, open) ?? t.len()
+    out.push(Src { text: "} else ${t[from..open + 1].clone()}", line })
+    expand(t[open + 1..c].clone().trim(), line, mut out)?
+    if c == t.len() { return }
+    let rest = tail(t, c + 1).trim()
+    if is_else(rest) { chain(rest, line, from == open, mut out)?; return }
+    if rest.starts_with(";") { out.push(Src { text: "}", line }); expand(tail(rest, 1).trim(), line, mut out)?; return }
+    out.push(Src { text: "}$rest", line })
 }
 
 fn opens(t: str) -> bool { depth_change(t, false) > (if t.starts_with("}") { -1i64 } else { 0i64 }) }
@@ -114,7 +141,7 @@ fn must_split(b: Body, head: str) -> bool {
     }
     false
 }
-fn raw(mut b: Body, head: str) -> Node {
+fn raw(mut b: Body, head: str, line: u64) -> Node {
     let kept: Vec<str> = [head.clone()]
     let end = extent(b)
     let depth: i64 = 1
@@ -126,23 +153,33 @@ fn raw(mut b: Body, head: str) -> Node {
         depth += depth_change(t, false)
         kept.push("$pad$t")
     }
-    Node.Raw { lines: move kept }
+    Node.Raw { lines: move kept, line }
 }
 
-/// Nodes up to the closing `}`, and the text of that closing line.
-fn block(mut b: Body) -> (Vec<Node>, str) fails { Bad } {
+/// Nodes up to the closing `}`, and that closing line.
+fn block(mut b: Body) -> (Vec<Node>, Src) fails { Bad } {
     let out: Vec<Node> = []
     while b.at < b.lines.len() {
         let line = b.lines[b.at].line
         let t = b.lines[b.at].text.clone()
         b.at += 1
-        if t.starts_with("}") { return (move out, move t) }
+        if t.starts_with("}") { return (move out, Src { text: move t, line }) }
         if opens(t) { out.push(compound(mut b, t, line)?) } else { out.push(Node.Stmt { text: move t, line }) }
     }
     fail Bad { line: b.lines[b.lines.len() - 1].line, why: "a `{` is never closed" }
 }
+/// Nodes of a block that nothing but its `}` closes.
+fn closed(mut b: Body) -> Vec<Node> fails { Bad } {
+    let (out, end) = block(mut b)?
+    ends(end)?
+    move out
+}
+fn ends(end: Src) fails { Bad } {
+    if end.text != "}" && end.text != "}," { fail Bad { line: end.line, why: "put what follows the `}` on its own line, or save the block's value first: `let name: Type = ..`" } }
+}
 fn compound(mut b: Body, t: str, line: u64) -> Node fails { Bad } {
-    if !must_split(b, t) { return raw(mut b, t) }
+    if starts_word(t, "defer") || starts_word(t, "errdefer") { fail Bad { line, why: "write a `defer` on one line: `defer { first(); second() }`, or call a function" } }
+    if !must_split(b, t) { return raw(mut b, t, line) }
     let v = bound_value(t)
     if v > 0 {
         let left = t[4..v - 3].clone()
@@ -155,7 +192,7 @@ fn compound(mut b: Body, t: str, line: u64) -> Node fails { Bad } {
         let e = find_top(t, " = ", 0) ?? 0
         let fills = t[0..o].clone().ends_with("?? ")
         let value = t[e + 3..o - (if fills { 3u64 } else { 5u64 })].clone().trim()
-        let (body, _) = block(mut b)?
+        let body = closed(mut b)?
         return Node.Else { left: t[4..e].clone(), value: move value, fills, body: move body, line }
     }
     if !t.ends_with("{") { fail Bad { line, why: "`await` can't be used inside a closure, and `return` can't leave through one" } }
@@ -167,26 +204,35 @@ fn compound(mut b: Body, t: str, line: u64) -> Node fails { Bad } {
             let at = b.lines[b.at].line
             let a = b.lines[b.at].text.clone()
             b.at += 1
-            if a.starts_with("}") { return Node.Match { on: tail(head, 6), arms: move arms, line } }
+            if a.starts_with("}") { ends(Src { text: a.clone(), line: at })?; return Node.Match { on: tail(head, 6), arms: move arms, line } }
             let k = find_top(a, " => ", 0) ?? fail Bad { line: at, why: "write each arm of a `match` that waits as `pattern => ..` on one line" }
             let pat = a[0..k].clone()
             let rest = tail(a, k + 4)
-            if rest == "{" { let (body, _) = block(mut b)?; arms.push(Arm { pat: move pat, body: move body, line: at }); continue }
+            if rest == "{" { let body = closed(mut b)?; arms.push(Arm { pat: move pat, body: move body, line: at }); continue }
             if rest.ends_with(",") { rest = rest[0..rest.len() - 1].clone() }
+            if find_top(rest, ",", 0) is .Some(_) && !opens(rest) { fail Bad { line: at, why: "write each arm of a `match` that waits on its own line" } }
             if rest == "{}" || rest == "()" { arms.push(Arm { pat: move pat, body: [], line: at }); continue }
-            if opens(rest) { let n = compound(mut b, rest, at)?; arms.push(Arm { pat: move pat, body: [move n], line: at }); continue }
-            let one: Vec<Src> = []
-            expand(rest, at, mut one)
-            one.push(Src { text: "}", line: at })
-            let sub = Body { lines: move one, at: 0 }
-            let (body, _) = block(mut sub)?
-            arms.push(Arm { pat: move pat, body: move body, line: at })
+            let lines: Vec<Src> = []
+            expand(rest, at, mut lines)?
+            if !opens(rest) {
+                lines.push(Src { text: "}", line: at })
+                let sub = Body { lines: move lines, at: 0 }
+                arms.push(Arm { pat: move pat, body: closed(mut sub)?, line: at })
+                continue
+            }
+            // Its first lines may have come apart: read them together with those that follow.
+            for l in b.lines[b.at..b.lines.len()] { lines.push(l.clone()) }
+            b.lines = move lines
+            b.at = 1
+            let first = b.lines[0].text.clone()
+            let n = compound(mut b, first, at)?
+            arms.push(Arm { pat: move pat, body: [move n], line: at })
         }
         fail Bad { line, why: "this `match` is never closed" }
     }
     if starts_word(t, "while") || t == "loop {" {
         let (body, end) = block(mut b)?
-        no_else(end, line)?
+        no_else(end)?
         return Node.Loop { cond: if t == "loop {" { "true" } else { tail(head, 6) }, body: move body, line }
     }
     if starts_word(t, "for") {
@@ -195,59 +241,99 @@ fn compound(mut b: Body, t: str, line: u64) -> Node fails { Bad } {
         let c = left.find(": ") ?? left.len()
         let ty = if c < left.len() { tail(left, c + 2) } else { "" }
         let (body, end) = block(mut b)?
-        no_else(end, line)?
+        no_else(end)?
         return Node.Each { name: left[0..c].clone(), ty: move ty, source: tail(head, k + 4).trim(), body: move body, line }
     }
     let inside = false
     for i in b.at..extent(b) { if busy(b.lines[i].text) { inside = true } }
     if inside || has(t, "await") { fail Bad { line, why: "`await`, `return` and `break` can't be used inside a closure or this kind of block" } }
-    raw(mut b, t)
+    raw(mut b, t, line)
 }
-fn no_else(end: str, line: u64) fails { Bad } {
-    if end.contains("else") { fail Bad { line, why: "a loop that waits can't have an `else`" } }
+fn no_else(end: Src) fails { Bad } {
+    if end.text.contains("else") { fail Bad { line: end.line, why: "a loop that waits can't have an `else`" } }
+    ends(end)?
 }
 fn branch(mut b: Body, cond: str, line: u64) -> Node fails { Bad } {
     let (yes, end) = block(mut b)?
     let no: Vec<Node> = []
-    if end == "} else {" { let (n, _) = block(mut b)?; no = move n }
-    else if end.starts_with("} else if ") { no.push(branch(mut b, end[10..end.len() - 1].clone().trim(), line)?) }
+    if end.text == "} else {" { no = closed(mut b)? }
+    else if end.text.starts_with("} else if ") { no.push(branch(mut b, end.text[10..end.text.len() - 1].clone().trim(), end.line)?) }
+    else { ends(end)? }
     Node.Branch { cond: cond.clone(), yes: move yes, no: move no, line }
+}
+
+/// Whether a line goes on in the next one.
+fn goes_on(t: str, next: str) -> bool {
+    for w in ["=", "+", "-", "*", "/", "%", "&&", "||", "??", "|", "&", "^", "=>", "==", "!=", "<=", ">=", " is", "(", "["] { if t.ends_with(w) { return true } }
+    for w in ["+ ", "- ", "* ", "/ ", "% ", "&& ", "|| ", "?? ", "| ", "& ", "^ ", "== ", "!= ", "< ", "> ", "<= ", ">= ", "= ", "is ", "else ", "else{", "catch "] { if next.starts_with(w) { return true } }
+    if next == "{" && (bound_value(t) > 0 || starts_word(t, "if") || starts_word(t, "match") || is_loop(t) || t == "loop" || t.ends_with("else")) { return true }
+    next.len() > 1 && next.byte(0) == '.' && (next.byte(1) == '.' || next.byte(1) >= 'a' && next.byte(1) <= 'z')
+}
+/// Follows the brackets of `t`, innermost last.
+fn nest(t: str, mut open: Vec<u8>) {
+    for c in mask(t).view_of() {
+        if c == '(' || c == '[' || c == '{' { open.push(c) }
+        if c == ')' || c == ']' || c == '}' { let _ = open.pop() ?? ' ' }
+    }
+}
+/// The next line with code on it, without its comment.
+fn code_line(mut r: Reader) -> Option<Src> fails { Bad } {
+    while r.at < r.lines.len() {
+        let line = r.at + 1
+        let t = r.lines[r.at].clone()
+        r.at += 1
+        let m = marks(t)
+        if m.long { fail Bad { line, why: "a `\"\"\"` string can't stand in an `async fn`: make it a `const`, or give it by a function" } }
+        if m.open { fail Bad { line, why: "a string isn't closed on this line" } }
+        let code = uncommented(t)
+        if !code.is_empty() { return .Some(Src { text: move code, line }) }
+    }
+    .None
 }
 
 /// Reads one `async fn` whose header is the reader's current line.
 pub fn async_fn(mut r: Reader) -> AsyncFn fails { Bad } {
     let line = r.at + 1
-    let head = r.lines[r.at].trim()
+    let head = uncommented(r.lines[r.at])
     r.at += 1
     let open = head.starts_with("pub ")
     if open { head = tail(head, 4) }
     let name = between(head, "async fn ", "(")
     let close = head.find(") -> ") ?? fail Bad { line, why: "write `async fn name(..) -> Type .. {` on one line" }
+    if !name.is_empty() && word_end(name, 0) != name.len() { fail Bad { line, why: "an `async fn` has a plain name and no type parameters: write one for each type" } }
     if name.is_empty() || !head.ends_with(" {") { fail Bad { line, why: "write `async fn name(..) -> Type .. {` on one line" } }
     let params: Vec<Param> = []
     for p in split_types(head[9 + name.len() + 1..close].clone()) {
         let c = p.find(": ") ?? fail Bad { line, why: "every parameter needs a type" }
-        params.push(Param { name: if p.starts_with("move ") { p[5..c].clone() } else { p[0..c].clone() }, ty: tail(p, c + 2), line })
+        let own = if p.starts_with("move ") { p[5..c].clone() } else { p[0..c].clone() }
+        if word_end(own, 0) != own.len() { fail Bad { line, why: "an `async fn` owns its parameters: write `$p` without `${own[0..word_end(own, 0)].clone()}`" } }
+        params.push(Param { name: move own, ty: tail(p, c + 2), line })
     }
     let rest = head[close + 5..head.len() - 2].clone()
     let end = rest.find(" needs {") ?? (rest.find(" fails {") ?? rest.len())
     let lines: Vec<Src> = []
-    let depth: i64 = 1
-    while depth > 0 {
-        if r.at >= r.lines.len() { fail Bad { line, why: "this `async fn` is never closed" } }
-        let at = r.at + 1
-        let t = r.lines[r.at].trim()
-        r.at += 1
-        if t.is_empty() || t.starts_with("//") { continue }
-        // A call that waits may span lines.
-        if has(t, "await") && !opens(t) {
-            while depth_change(t, true) > 0 && r.at < r.lines.len() { t = "$t ${r.lines[r.at].trim()}"; r.at += 1 }
+    let nested: Vec<u8> = ['{']
+    while !nested.is_empty() {
+        let one = code_line(mut r)? ?? fail Bad { line, why: "this `async fn` is never closed" }
+        let t = one.text.clone()
+        nest(t, mut nested)
+        // A statement may span lines.
+        while !nested.is_empty() {
+            let back = r.at
+            let next = code_line(mut r)? ?? break
+            let within = nested[nested.len() - 1] != '{'
+            if !within && (opens(t) || !goes_on(t, next.text)) { r.at = back; break }
+            // In brackets a new line can stand for a comma.
+            let comma = within && !goes_on(t, next.text) && !t.ends_with(",") && !next.text.starts_with(")") && !next.text.starts_with("]")
+            t = "$t${if comma { "," } else { "" }} ${next.text}"
+            nest(next.text, mut nested)
         }
-        depth += depth_change(t, false)
-        expand(t, at, mut lines)
+        expand(t, one.line, mut lines)?
     }
     let b = Body { lines: move lines, at: 0 }
-    let (body, _) = block(mut b)?
+    let body = closed(mut b)?
+    new_names(params.map({ a => a.name.clone() }), [], line)?
+    check_names(body, [], params.map({ a => a.name.clone() }), [])?
     AsyncFn { line, open, name: move name, params: move params, ret: rest[0..end].clone(), needs: between(rest, " needs { ", " }"), fails: between(rest, " fails { ", " }"), body: move body }
 }
 
@@ -267,6 +353,7 @@ fn call_of(call: str, name: str, ty: str, line: u64) -> Wait fails { Bad } {
     let end = closing(body, open) ?? fail bad
     if end + 1 != body.len() { fail bad }
     let args = body[open + 1..end].clone()
+    if body[0..open].clone().contains("<") { fail Bad { line, why: "write the call after `await` without `<..>`: give the type on a `let` or in a function of its own" } }
     if has(args, "await") { fail bad }
     Wait { name: name.clone(), ty: ty.clone(), callee: body[0..open].clone(), args: move args, tries, whole: !tries && ty.starts_with("Result<"), line }
 }
@@ -310,7 +397,12 @@ pub fn pattern(t: str, line: u64, lent: bool) -> Pattern {
     let i: u64 = 0
     while i < guard {
         let b = t.byte(i)
-        if m.byte(i) == ' ' || !is_word(b) { out.push(t[i..i + 1].clone()); i += 1; continue }
+        if m.byte(i) == ' ' || !is_word(b) {
+            let from = i
+            while i < guard && (m.byte(i) == ' ' || !is_word(t.byte(i))) { i += 1 }
+            out.push(t[from..i].clone())
+            continue
+        }
         let to = word_end(t, i)
         let w = t[i..to].clone()
         let named = (b == '_' || (b >= 'a' && b <= 'z')) && w != "_" && w != "true" && w != "false" && w != "move" && !(i > 0 && t.byte(i - 1) == '.')
@@ -332,3 +424,97 @@ pub fn pattern(t: str, line: u64, lent: bool) -> Pattern {
 }
 /// The same name with a type worked out from its surroundings.
 fn Param.told(p: Param, ty: str) -> Param { Param { name: p.name.clone(), ty: p.ty.clone(), line: p.line, lent: p.lent, guess: ty.clone() } }
+
+/// The names a `let` declares.
+pub fn declared(text: str, line: u64) -> Vec<str> {
+    if !text.starts_with("let ") { return [] }
+    let end = find_top(text, " = ", 0) ?? text.len()
+    let left = text[4..end].clone()
+    if left.starts_with("(") || left.starts_with(".") || left.contains("{") { return pattern(left, line, false).names.map({ v => v.name.clone() }) }
+    [left[0..word_end(left, 0)].clone()]
+}
+/// The names that the ` is ` parts of a condition open.
+fn opened_by(cond: str, line: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    let m = mask(cond)
+    for i in 0..cond.len() {
+        if !stands(cond, i, " is ") || m.byte(i + 1) != 'i' { continue }
+        let rest = tail(cond, i + 4)
+        let end = std.num.min(find_top(rest, " && ", 0) ?? rest.len(), find_top(rest, " || ", 0) ?? rest.len())
+        for v in pattern(rest[0..end].clone(), line, false).names { add(mut out, v.name.clone()) }
+    }
+    move out
+}
+/// Names the translated code uses for itself.
+fn is_taken(name: str) -> bool {
+    if ["call_", "st_", "kept_", "out_", "tried_", "state_"].any({ w => w == name }) { return true }
+    for w in ["got_", "at_", "list_", "end_", "more_"] {
+        if name.starts_with(w) && is_number(tail(name, w.len())) { return true }
+    }
+    false
+}
+
+/// A function's values live side by side once it is cut at its waits, so a name can't stand for two of them.
+/// `outer`: names from the blocks around. `own`: names this block starts with. `armed`: what the `defer`s in force use.
+fn check_names(nodes: Vec<Node>, outer: Vec<str>, own: Vec<str>, armed: Vec<str>) fails { Bad } {
+    let here = own.clone()
+    let held = armed.clone()
+    for n in nodes {
+        let seen = outer.clone()
+        add_all(mut seen, here)
+        match n {
+            .Raw { lines, line } => { for v in declared(lines[0], line) { new_name(v, outer, held, line)?; add(mut here, v.clone()) } }
+            .Stmt { text, line } => {
+                if starts_word(text, "defer") { add_all(mut held, uses(tail(text, 6))) }
+                if leaves(text) { new_names(opened_by(text, line), seen, line)? }
+                for v in declared(text, line) { new_name(v, outer, held, line)?; add(mut here, v.clone()) }
+            }
+            .Bind { name, value, line, .. } => {
+                check_names(value, seen, [], held)?
+                new_name(name, outer, held, line)?
+                add(mut here, name.clone())
+            }
+            .Branch { cond, yes, no, line } => {
+                let names = opened_by(cond, line)
+                new_names(names, seen, line)?
+                check_names(yes, seen, names, held)?
+                check_names(no, seen, [], held)?
+            }
+            .Loop { cond, body, line } => {
+                let names = opened_by(cond, line)
+                new_names(names, seen, line)?
+                check_names(body, seen, names, held)?
+            }
+            .Each { name, source, body, line, .. } => {
+                let names = pattern(name, line, false).names.map({ v => v.name.clone() })
+                new_names(names, seen, line)?
+                let kept = held.clone()
+                // Each turn's value goes back into the list when the turn ends.
+                if source.starts_with("mut ") { add_all(mut kept, names) }
+                check_names(body, seen, names, kept)?
+            }
+            .Match { arms, .. } => {
+                for a in arms {
+                    let names = pattern(a.pat, a.line, false).names.map({ v => v.name.clone() })
+                    let at = find_top(a.pat, " if ", 0) ?? a.pat.len()
+                    for v in opened_by(tail(a.pat, at), a.line) { names.push(v.clone()) }
+                    new_names(names, seen, a.line)?
+                    check_names(a.body, seen, names, held)?
+                }
+            }
+            .Else { left, value, fills, body, line } => {
+                check_names(body, seen, [], held)?
+                let names: Vec<str> = if fills { [left[0..word_end(left, 0)].clone()] } else { opened_by("$value is $left", line) }
+                for v in names { new_name(v, outer, held, line)?; add(mut here, v.clone()) }
+            }
+        }
+    }
+}
+fn new_names(names: Vec<str>, seen: Vec<str>, line: u64) fails { Bad } { for v in names { new_name(v, seen, [], line)? } }
+fn new_name(name: str, seen: Vec<str>, held: Vec<str>, line: u64) fails { Bad } {
+    if name == "_" { return }
+    if name == "cx" { fail Bad { line, why: "`cx` is always there: don't declare it" } }
+    if is_taken(name) { fail Bad { line, why: "`$name` is a name the translated code uses: use another name" } }
+    if seen.contains(name) { fail Bad { line, why: "`$name` already names a value of a block around this one: use another name" } }
+    if held.contains(name) { fail Bad { line, why: "the first `$name` is still used when this block ends: use another name" } }
+}

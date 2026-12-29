@@ -186,14 +186,20 @@ fn emit_cancel(f: AsyncFn, p: Plan, ty: str, vis: str, stops: Vec<str>, mut o: V
     for i in 0..p.states.len() {
         if !p.states[i].reached { continue }
         let before = p.states[i].armed.clone()
-        // A parameter released by a leading `defer` is already owned before the first step.
-        if i == 0 { for l in p.states[0].lines { match l { .Defer { text } => before.push(text.clone()), _ => break } } }
+        // The function owns its parameters before the first step, so their `defer`s already count.
+        if i == 0 { for l in p.states[0].lines { if l is .Defer { text } && gives_back(f, p, text) { before.push(text.clone()) } } }
         if !p.states[i].inline { o.push(cancel_arm(f, "B$i", p.states[i].live, before, .None)) }
         if p.states[i].next is .Wait { wait, to } { o.push(cancel_arm(f, "W$i", without(p.states[to].live, wait.name), armed_after(p.states[i]), .Some(wait.clone()))) }
     }
     o.push("    }")
     o.push("}")
     o.push("")
+}
+/// Whether a `defer` is about a parameter that has to be given back, and about nothing the function made.
+fn gives_back(f: AsyncFn, p: Plan, text: str) -> bool {
+    let named = uses(text)
+    for l in p.locals { if named.contains(l.name) && !f.params.any({ a => a.name == l.name }) { return false } }
+    f.params.any({ a => !is_copy(a.ty) && named.contains(a.name) })
 }
 fn cancel_arm(f: AsyncFn, tag: str, held: Vec<str>, armed: Vec<str>, call: Option<Wait>) -> str {
     let said: Vec<str> = []

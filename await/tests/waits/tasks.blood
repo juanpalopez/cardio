@@ -4,7 +4,7 @@ namespace waits
 pub linear enum Job {
     Named { w: Named }, Limited { w: Limited }, LimitedMatch { w: LimitedMatch }, LimitedDefault { w: LimitedDefault }
     First { w: First }, Both { w: Both }, Fastest { w: Fastest }, Every { w: Every }, Nested { w: Nested }
-    Family { w: Family }, Joined { w: Joined }, Kept { w: Kept }, Serve { w: Serve }, Client { w: Client }, ByHand { w: ByHand }
+    Family { w: Family }, Joined { w: Joined }, Kept { w: Kept }, Serve { w: Serve }, Client { w: Client }, ByHand { w: ByHand }, Passed { w: Passed }
     /// Runs another task for `ms`, then cancels it.
     Stop { h: cardio.Handle, nap: cardio.Sleep }
     /// Starts that task.
@@ -34,6 +34,7 @@ fn step(move j: Job, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs
         .Serve { w } => match move cardio.settle(try serve_step(move w, mut cx)) { .Wait(w) => .Wait(.Serve { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
         .Client { w } => match move cardio.settle(try client_step(move w, mut cx)) { .Wait(w) => .Wait(.Client { w: move w }), .Done(v) => .Done(cardio.ok(move v) ?? "failed") }
         .ByHand { w } => match move by_hand_step(move w, mut cx) { .Wait(w) => .Wait(.ByHand { w: move w }), .Done(v) => .Done(move v) }
+        .Passed { w } => match move passed_step(move w, mut cx) { .Wait(w) => .Wait(.Passed { w: move w }), .Done(v) => .Done(move v) }
         .Begin { what, ms } => {
             cx.wake(cx.me())
             .Wait(.Stop { h: cx.spawn(target(what)), nap: cardio.sleep(std.time.millis(ms)) })
@@ -62,6 +63,7 @@ fn cancel(move j: Job, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {
         .Serve { w } => serve_cancel(move w, mut cx)
         .Client { w } => client_cancel(move w, mut cx)
         .ByHand { w } => by_hand_cancel(move w, mut cx)
+        .Passed { w } => passed_cancel(move w, mut cx)
         .Begin { .. } => ()
         .Stop { h, nap } => { h.cancel(mut cx); cardio.sleep_cancel(move nap, mut cx) }
     }
@@ -82,6 +84,7 @@ fn target(what: u64) -> Job {
         9 => .Family { w: family(5) }
         10 => .Joined { w: joined(8) }
         11 => .Serve { w: serve(0, 8) }
-        _ => .ByHand { w: by_hand(100) }
+        12 => .ByHand { w: by_hand(100) }
+        _ => .Passed { w: passed(6) }
     }
 }

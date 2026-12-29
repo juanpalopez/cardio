@@ -17,8 +17,17 @@ fn read(source: str, known: Vec<Sig>) -> Unit fails { Bad } {
     signatures(r.lines, "", mut sigs)
     let u = Unit { space: space_of(r.lines), sigs: move sigs, gaps: [[]], fns: [], plans: [], stops: [] }
     let cx = ""
+    // Inside a `"""` string every line is kept as it is.
+    let within = false
     while r.at < r.lines.len() {
         let l = r.lines[r.at].clone()
+        let ends = (l.split("\"\"\"").len() - 1) % 2 == 1 && (within || marks(l).long)
+        if within || ends {
+            r.at += 1
+            if ends { within = !within }
+            u.gaps[u.gaps.len() - 1].push(move l)
+            continue
+        }
         if l.starts_with("async fn ") || l.starts_with("pub async fn ") {
             if cx.is_empty() { fail Bad { line: r.at + 1, why: "say what the program's tasks are above the first `async fn`: `tasks Job -> str`, with your own task and result types" } }
             let f = async_fn(mut r)?

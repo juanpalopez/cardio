@@ -471,3 +471,147 @@ async fn counted(n: u64, more: Map<str, u64>) -> u64 {
     let k = await tick(n)
     k + more.len()
 }
+// comments in every place that has a meaning
+async fn notes(n: u64) -> u64 {
+    let t: u64 = 0 // the sum
+    if n > 2 { // some
+        let k = await tick(1) // one
+        t += k
+    } else { // few
+        t += 10
+    }
+    t += 100 // always; not a second statement
+    loop { // once
+        t += await tick( // here
+            n // and there
+        )
+        break // out
+    }
+    t
+}
+// blocks and statements that share a line
+async fn close_by(n: u64) -> u64 {
+    let t: u64 = 0
+    if n > 12 { return await tick(1) }; t += 7
+    if n > 9 { t += await tick(2) } else { t += 20 }; t += 1000
+    if n == 3 { t += 1 } else if n == 4 { t += await tick(300) } else { t += 2 }
+    if n == 5 { t += 3 } else {
+        t += await tick(4)
+    }
+    if n == 6 {
+        t += await tick(5)
+    } else { t += 6 }
+    match n {
+        8 => if t > 2 { t += 1 } else {
+            t += await tick(2)
+        }
+        9 => { t += 1; t += await tick(3) },
+        _ => { t += 5 }
+    }
+    let v: u64 = match n { 2 => await tick(3), _ => 0 }
+    t + v
+}
+// statements over several lines
+async fn over_lines(n: u64) -> str {
+    let k: u64 = await tick(n)
+        + 3
+    let all: Vec<str> = [
+        "a$k"
+        "b"
+    ]
+    let s: str =
+        std.text.join(
+            all,
+            "-",
+        )
+    if n > 3
+        && await tick(n) > 5
+    {
+        s.push("!")
+    }
+    else {
+        s.push("?")
+    }
+    s
+        .clone()
+}
+// every way to change a value
+async fn changes(n: u64) -> u64 {
+    let t: u64 = 100 + n
+    assert await tick(n) == n
+    t %= await tick(7)
+    t |= await tick(8)
+    t &= await tick(13)
+    t ^= await tick(3)
+    t <<= await tick(4)
+    t >>= await tick(1)
+    t /= await tick(2)
+    t
+}
+async fn quoted(n: u64) -> str {
+    let k = await tick(n)
+    let a: str = r"\"; let b: str = r#"x" $k"#
+    let c: u8 = '"'; let d: u64 = await tick(k + 1)
+    let e: str = "${"é$d"} \" ${await tick(3)} $$k"
+    let what = match e.len() { 1 => "é", _ => "ü" }
+    match await longer(move what, 1) {
+        "é1" => "one"
+        "ü1" if k > 3 => "$a $b $c $e = \" = \""
+        _ => "$k = $d"
+    }
+}
+// up to the largest number of a type
+async fn to_the_top(n: u64) -> u64 {
+    let t: u64 = 0
+    let low: u8 = 250
+    for b in low..=255 {
+        if b == 252 { continue }
+        t += await tick(b.to_u64())
+    }
+    for _i: u64 in n..=5 { t += await tick(1) }
+    t
+}
+// values that a block without waits makes
+async fn made(n: u64) -> str {
+    let a: str = if n > 3 {
+        "big"
+    } else {
+        "small"
+    }
+    let team: Team = Team {
+        people: names(n)
+        size: n
+    }
+    let (x: u64, y: str) = (await tick(n), "y")
+    let k = await tick(1)
+    "$a ${team.people.len()} ${team.size} $x $y $k"
+}
+// a parameter whose `defer` isn't the first line
+async fn lent(move f: File) -> u64 {
+    let id: u64 = f.id
+    defer shut(move f)
+    let k = await tick(id)
+    k + f.id
+}
+async fn moved_later(n: u64) -> u64 {
+    let s: str = "abc"
+    let k: u64 = s.len()
+    k + await sized(move s) + n
+}
+async fn sized(s: str) -> u64 {
+    let k = await tick(1)
+    s.len() + k
+}
+async fn verdict(n: u64) -> Result<u64, str> {
+    let k = await tick(n)
+    if k > 4 { .Ok(k) } else { .Err("low") }
+}
+// a result that is a `Result` by itself
+async fn verdicts(n: u64) -> str {
+    let r: Result<u64, str> = await verdict(n)
+    let one: str = match r { .Ok(k) => "$k", .Err(e) => "$e" }
+    match await verdict(n + 1) {
+        .Ok(k) => { let j = await tick(k); "$one $j" }
+        .Err(e) => "$one $e"
+    }
+}

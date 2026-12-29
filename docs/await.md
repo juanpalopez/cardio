@@ -75,7 +75,7 @@ A wait that can fail is written in one of three ways:
 
 ## Limits
 
-The translator refuses what it can't do and names the line. These come up most:
+The translator refuses what it knows it can't do and names the line. These come up most:
 
 | It can't | Write instead |
 |---|---|
@@ -84,9 +84,14 @@ The translator refuses what it can't do and names the line. These come up most:
 | Wait inside a closure | A `for` loop |
 | `for` over a list of `linear` values | `while (try list.pop()) is .Ok(x) { .. }`, with `defer for x in move list { .. }` above it |
 | `await f(..) catch { .. }` | `match await f(..)` |
+| Give a name to a second value inside a block, when the block waits | Another name |
+| `errdefer`, and a `defer {` over several lines | `defer` on one line, or a call to a function that does it all |
+| `"""` strings inside an `async fn` | A `const` |
+| Type parameters: `async fn f<T>(..)`, `await f<T>(..)` | A function for each type |
+| `await cardio.blocking(..)`, whose step takes the work as a function | [A wait of your own](waiting.md#an-operation-of-your-own) around it |
 
 - A `linear` value, such as a connection or a handle, needs a `defer` that gives it back if it is held across a wait. Without one, Blood refuses the translated code.
-- Errors that Blood itself finds point at the `.blood` file. A comment there says from which line each function comes.
-- It expects the usual layout: one statement on a line, and the whole header of an `async fn` on one line.
+- It doesn't check your program: Blood does, when it compiles the `.blood` file, and its errors point there. A comment in that file says from which line each function comes. Now and then Blood refuses code that would be fine without the `await`. A simpler line, such as a `let` for the result, solves that.
+- The whole header of an `async fn` has to be on one line.
 
 Next: [Testing](testing.md)

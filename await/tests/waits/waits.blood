@@ -1064,3 +1064,97 @@ fn by_hand_cancel(move state_: ByHand, mut cx: cardio.Cx<Job, str>) {
     }
 }
 
+// From line 152.
+pub linear enum Passed {
+    B0 { n: u64 }
+    B1 { kept_: PassedB1 }
+    W2 { kept_: PassedW2 }
+    W3 { kept_: PassedW3 }
+    W6 { kept_: PassedW6 }
+}
+pub linear struct PassedB1 { at_1: u64, end_2: u64, rx: cardio.Receiver<u64>, t: u64, tx: cardio.Sender<u64> }
+pub linear struct PassedW2 { at_1: u64, end_2: u64, rx: cardio.Receiver<u64>, t: u64, tx: cardio.Sender<u64>, call_: cardio.Send<u64> }
+pub linear struct PassedW3 { rx: cardio.Receiver<u64>, t: u64, tx: cardio.Sender<u64>, call_: cardio.Timeout<cardio.Recv<u64>> }
+pub linear struct PassedW6 { at_1: u64, end_2: u64, rx: cardio.Receiver<u64>, t: u64, tx: cardio.Sender<u64>, call_: cardio.Recv<u64> }
+fn passed(n: u64) -> Passed { .B0 { n } }
+
+fn passed_step(move state_: Passed, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Passed, str> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let (tx, rx) = cardio.channel<u64>(1)
+                let t: u64 = 0
+                let at_1: u64 = 0
+                let end_2: u64 = n
+                st_ = .B1 { kept_: PassedB1 { at_1, end_2, rx: move rx, t, tx: move tx } }
+            }
+            .B1 { kept_ } => {
+                let PassedB1 { at_1, end_2, rx, t, tx } = move kept_
+                if at_1 < end_2 {
+                    let i: u64 = at_1
+                    at_1 += 1
+                    let call_ = cardio.send(tx, i)
+                    st_ = .W2 { kept_: PassedW2 { at_1, end_2, rx: move rx, t, tx: move tx, call_: move call_ } }
+                } else {
+                    let call_ = cardio.timeout(std.time.millis(5), cardio.recv(rx))
+                    st_ = .W3 { kept_: PassedW3 { rx: move rx, t, tx: move tx, call_: move call_ } }
+                }
+            }
+            .W2 { kept_ } => {
+                let PassedW2 { at_1, end_2, rx, t, tx, call_ } = move kept_
+                match cardio.send_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: PassedW2 { at_1, end_2, rx: move rx, t, tx: move tx, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        match move got_3 {
+                            .Ok(_) => {
+                                let call_ = cardio.recv(rx)
+                                st_ = .W6 { kept_: PassedW6 { at_1, end_2, rx: move rx, t, tx: move tx, call_: move call_ } }
+                            }
+                            .Err(_) => {
+                                let out_: str = "closed"
+                                rx.close(mut cx)
+                                tx.close(mut cx)
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let PassedW3 { rx, t, tx, call_ } = move kept_
+                match cardio.settle(try cardio.timeout_step(move call_, mut cx, cardio.recv_step<u64, Job, str>, cardio.recv_cancel<u64, Job, str>)) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: PassedW3 { rx: move rx, t, tx: move tx, call_: move call_ } }) }
+                    .Done(got_5) => {
+                        let late: Option<u64> = cardio.ok(move got_5) ?? .None
+                        let out_: str = "$t ${late ?? 7}"
+                        rx.close(mut cx)
+                        tx.close(mut cx)
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W6 { kept_ } => {
+                let PassedW6 { at_1, end_2, rx, t, tx, call_ } = move kept_
+                match cardio.recv_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { kept_: PassedW6 { at_1, end_2, rx: move rx, t, tx: move tx, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        t += move got_4 ?? 100
+                        st_ = .B1 { kept_: PassedB1 { at_1, end_2, rx: move rx, t, tx: move tx } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn passed_cancel(move state_: Passed, mut cx: cardio.Cx<Job, str>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let PassedB1 { rx, tx, .. } = move kept_; rx.close(mut cx); tx.close(mut cx) }
+        .W2 { kept_ } => { let PassedW2 { rx, tx, call_, .. } = move kept_; cardio.send_cancel(move call_, mut cx); rx.close(mut cx); tx.close(mut cx) }
+        .W3 { kept_ } => { let PassedW3 { rx, tx, call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, cardio.recv_cancel<u64, Job, str>); rx.close(mut cx); tx.close(mut cx) }
+        .W6 { kept_ } => { let PassedW6 { rx, tx, call_, .. } = move kept_; cardio.recv_cancel(move call_, mut cx); rx.close(mut cx); tx.close(mut cx) }
+    }
+}
+

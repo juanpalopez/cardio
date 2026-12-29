@@ -117,7 +117,7 @@ fn given(p: Plan, w: Wait) -> str {
     let a = answer(p, state_of(p, "${w.callee}(${w.args})"))
     if a.ret.is_empty() { return "" }
     if w.drops { return "Option<${a.ret}>" }
-    if w.whole { return if a.fails.len() == 1 { "Result<${a.ret}, ${a.fails[0]}>" } else { "" } }
+    if w.whole && !a.fails.is_empty() { return if a.fails.len() == 1 { "Result<${a.ret}, ${a.fails[0]}>" } else { "" } }
     move a.ret
 }
 fn save(mut p: Plan, b: u64, value: str, line: u64) -> str fails { Bad } {
@@ -129,11 +129,13 @@ fn save(mut p: Plan, b: u64, value: str, line: u64) -> str fails { Bad } {
     use_of(p, name, .Arg)
 }
 
-/// Names a later part of the expression may change: `mut x`, or `x.method(..)` other than plain reads.
+/// Names a later part of the expression may change: `mut x`, `move x`, or `x.method(..)` other than plain reads.
 fn changed(later: str) -> Vec<str> {
     let out: Vec<str> = []
     let from: u64 = 0
     while (try later.find_from("mut ", from)) is .Ok(at) { add(mut out, later[at + 4..word_end(later, at + 4)].clone()); from = at + 4 }
+    from = 0
+    while (try later.find_from("move ", from)) is .Ok(at) { add(mut out, later[at + 5..word_end(later, at + 5)].clone()); from = at + 5 }
     for i in 0..later.len() {
         if later.byte(i) != '(' || reads(later, i) { continue }
         let s = i
@@ -199,7 +201,7 @@ fn find_wait(t: str) -> Option<u64> {
 /// The outermost bracket around `at`, or `t.len()`.
 fn around_at(t: str, at: u64) -> u64 {
     let m = mask(t)
-    let depth: u64 = 0
+    let depth: i64 = 0
     let open = t.len()
     for i in 0..at {
         let c = m.byte(i)
@@ -288,6 +290,8 @@ fn maybe(f: AsyncFn, mut p: Plan, mut b: u64, text: str, line: u64, sc: Scope) -
             let name = wait_for(mut p, mut b, tail(t, 6), false, true, line)?
             return "move $name"
         }
+        let known = !answer(p, state_of(p, tail(t, 6))).ret.is_empty()
+        if tries && fails == 0 && known { fail Bad { line, why: "this wait can't fail: leave out the `try`" } }
         if tries || fails == 1 {
             let name = wait_for(mut p, mut b, tail(t, 6), true, false, line)?
             return "cardio.ok(move $name)"

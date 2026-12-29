@@ -67,6 +67,16 @@ pub linear enum Case {
     Edits { w: Edits }
     Spans { w: Spans }
     ManyFiles { w: ManyFiles }
+    Notes { w: Notes }
+    CloseBy { w: CloseBy }
+    OverLines { w: OverLines }
+    Changes { w: Changes }
+    Quoted { w: Quoted }
+    ToTheTop { w: ToTheTop }
+    Made { w: Made }
+    Lent { w: Lent }
+    MovedLater { w: MovedLater }
+    Verdicts { w: Verdicts }
 }
 fn case_step(move c: Case, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Case, str> fails { Bad } {
     match move c {
@@ -114,6 +124,16 @@ fn case_step(move c: Case, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Case, str
         .Edits { w } => match move edits_step(move w, mut cx) { .Wait(w) => .Wait(.Edits { w: move w }), .Done(v) => .Done(move v) }
         .Spans { w } => match move spans_step(move w, mut cx) { .Wait(w) => .Wait(.Spans { w: move w }), .Done(v) => .Done("$v") }
         .ManyFiles { w } => match move many_files_step(move w, mut cx)? { .Wait(w) => .Wait(.ManyFiles { w: move w }), .Done(v) => .Done("$v") }
+        .Notes { w } => match move notes_step(move w, mut cx) { .Wait(w) => .Wait(.Notes { w: move w }), .Done(v) => .Done("$v") }
+        .CloseBy { w } => match move close_by_step(move w, mut cx) { .Wait(w) => .Wait(.CloseBy { w: move w }), .Done(v) => .Done("$v") }
+        .OverLines { w } => match move over_lines_step(move w, mut cx) { .Wait(w) => .Wait(.OverLines { w: move w }), .Done(v) => .Done(move v) }
+        .Changes { w } => match move changes_step(move w, mut cx) { .Wait(w) => .Wait(.Changes { w: move w }), .Done(v) => .Done("$v") }
+        .Quoted { w } => match move quoted_step(move w, mut cx) { .Wait(w) => .Wait(.Quoted { w: move w }), .Done(v) => .Done(move v) }
+        .ToTheTop { w } => match move to_the_top_step(move w, mut cx) { .Wait(w) => .Wait(.ToTheTop { w: move w }), .Done(v) => .Done("$v") }
+        .Made { w } => match move made_step(move w, mut cx) { .Wait(w) => .Wait(.Made { w: move w }), .Done(v) => .Done(move v) }
+        .Lent { w } => match move lent_step(move w, mut cx) { .Wait(w) => .Wait(.Lent { w: move w }), .Done(v) => .Done("$v") }
+        .MovedLater { w } => match move moved_later_step(move w, mut cx) { .Wait(w) => .Wait(.MovedLater { w: move w }), .Done(v) => .Done("$v") }
+        .Verdicts { w } => match move verdicts_step(move w, mut cx) { .Wait(w) => .Wait(.Verdicts { w: move w }), .Done(v) => .Done(move v) }
     }
 }
 fn case_cancel(move c: Case, mut cx: cardio.Cx<Job, str>) {
@@ -162,6 +182,16 @@ fn case_cancel(move c: Case, mut cx: cardio.Cx<Job, str>) {
         .Edits { w } => edits_cancel(move w, mut cx)
         .Spans { w } => spans_cancel(move w, mut cx)
         .ManyFiles { w } => many_files_cancel(move w, mut cx)
+        .Notes { w } => notes_cancel(move w, mut cx)
+        .CloseBy { w } => close_by_cancel(move w, mut cx)
+        .OverLines { w } => over_lines_cancel(move w, mut cx)
+        .Changes { w } => changes_cancel(move w, mut cx)
+        .Quoted { w } => quoted_cancel(move w, mut cx)
+        .ToTheTop { w } => to_the_top_cancel(move w, mut cx)
+        .Made { w } => made_cancel(move w, mut cx)
+        .Lent { w } => lent_cancel(move w, mut cx)
+        .MovedLater { w } => moved_later_cancel(move w, mut cx)
+        .Verdicts { w } => verdicts_cancel(move w, mut cx)
     }
 }
 fn step(move j: Job, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> {
