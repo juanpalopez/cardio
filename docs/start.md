@@ -8,7 +8,7 @@ In a Blood package (`blood new app` makes one), with Blood 0.0.26:
 blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net
 ```
 
-`package.lock` keeps the exact commit until you run `blood pkg update cardio`. Cardio needs `Clock` for timers and `Net` for the kernel's poller, even without sockets. If your own `package.blood` lists `caps`, it must include both.
+`package.lock` keeps the exact commit until you run `blood pkg update cardio`. Cardio needs `Clock` for timers and `Net` for sockets and the kernel's poller, even if you use no sockets. If your own `package.blood` lists `caps`, it must include both.
 
 ## A first program
 

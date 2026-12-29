@@ -4,8 +4,9 @@ namespace cardio
 /// Tasks run between two looks at the kernel and the timers while others are ready, as in Tokio.
 priv const TASKS_PER_LOOK: u64 = 61
 
-/// Tasks were left, but nothing could ever wake one: none was ready and no timer was set. A step that
-/// answers `.Wait` without arranging a wake does this, and so does a task that joins itself.
+/// Tasks were left, but nothing could ever wake one: none was ready, no timer was set and none waited
+/// for a socket. A step that answers `.Wait` without arranging a wake does this, and so does a task that
+/// joins itself.
 @derive(Copy, Eq, Show)
 pub struct Stuck {}
 
@@ -26,7 +27,7 @@ pub fn run<S: std.Storable + ?Discard, R: std.Storable>(
 ) -> R needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Cancelled, Stuck } {
     let cx = Cx<S, R> {
         run: std.sync.next_unique_id().to_u32(), current: 0, live: 0, cells: Vec.new_linear<Cell<S, R>>(), slots: [], free: [],
-        ready: new_queue(), cancels: [], timers: new_timers(),
+        ready: new_queue(), cancels: [], timers: new_timers(), poller: [], socks: new_socks(), turns: 0,
     }
     let main = cx.spawn(move first)
     let ran = try drive(mut cx, main.id(), step, cancel)
@@ -36,7 +37,8 @@ pub fn run<S: std.Storable + ?Discard, R: std.Storable>(
         .Ok(.Wait(j)) => { never(move j); .Err(Cancelled {}) }
         .Err(e) => .Err(e)
     }
-    let Cx { cells, .. } = move cx
+    let Cx { cells, socks, .. } = move cx
+    drop_socks(move socks)
     for c in move cells { match move c { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () } }
     if !ran? { fail Stuck {} }
     out?
@@ -48,8 +50,8 @@ priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
     step: (move S, mut Cx<S, R>) -> Step<S, R>,
     cancel: (move S, mut Cx<S, R>) -> (),
 ) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let poller = std.sys.Poll.open()?
-    defer { let _ = try std.sys.Poll.close(mut poller) }
+    cx.poller.push(std.sys.Poll.open()?)
+    defer { let _ = try std.sys.Poll.close(mut cx.poller[0]) }
     let events: Vec<std.sys.PollEvent> = Vec.with_capacity(256)
     let since_look: u64 = 0
     loop {
@@ -59,6 +61,7 @@ priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
             cx.slots[i].ran = cx.ready.round
             if !cx.slots[i].live { continue }
             cx.current = slot
+            cx.turns = TURNS
             let task: Cell<S, R> = std.mem.replace(mut cx.cells[i], .Empty)
             match move task {
                 .Live(s) => match step(move s, mut cx) {
@@ -71,25 +74,26 @@ priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
             while (try cx.cancels.pop()) is .Ok(id) { if cx.is_live(id) { cancel_task(mut cx, id.slot, cancel) } }
             if !cx.is_live(main) { return true }
             since_look += 1
-            if since_look == TASKS_PER_LOOK { since_look = 0; look(mut cx, mut poller, mut events, .Some(0))? }
+            if since_look == TASKS_PER_LOOK { since_look = 0; look(mut cx, mut events, .Some(0))? }
         }
         since_look = 0
-        // Timers are all that can wake a task from here. Sockets and other threads must count here too.
-        if cx.timers.heap.len() == 0 { return false }
-        look(mut cx, mut poller, mut events, .None)?
+        // Timers and sockets are all that can wake a task from here. Other threads must count here too.
+        if cx.timers.heap.len() == 0 && cx.socks.waiting == 0 { return false }
+        look(mut cx, mut events, .None)?
     }
 }
 
-/// Wakes the tasks whose timers are due. Waits for the next one unless `wait` says how long at most.
-priv fn look<S: ?Discard, R>(mut cx: Cx<S, R>, mut poller: std.sys.Poller, mut events: Vec<std.sys.PollEvent>, wait: Option<u64>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    let _ = std.sys.Poll.wait_timers(mut poller, mut cx.timers.heap, mut events, wait)?
+/// Wakes the tasks whose timers are due or whose sockets are ready. Waits for the first one
+/// unless `wait` says how long at most.
+priv fn look<S: ?Discard, R>(mut cx: Cx<S, R>, mut events: Vec<std.sys.PollEvent>, wait: Option<u64>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let _ = std.sys.Poll.wait_timers(mut cx.poller[0], mut cx.timers.heap, mut events, wait)?
     for e in events {
         if e.token.timer_slot() is .Some(t) {
             if cx.timers.heap.take_fired(t) {
                 cx.timers.all[t].fired = true
                 wake_slot(mut cx, cx.timers.all[t].owner)
             }
-        }
+        } else { notice(mut cx, e.token.raw, e) }
     }
 }
 

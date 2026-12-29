@@ -1,8 +1,8 @@
 /// Keeps the pages and these programs the same.
 namespace docs.tests
 
-const PAGES: [str; 6] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/testing.md", "docs/tokio.md"]
-const PROGRAMS: [str; 4] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood"]
+const PAGES: [str; 7] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/network.md", "docs/testing.md", "docs/tokio.md"]
+const PROGRAMS: [str; 5] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood", "../echo/main.blood"]
 
 test "every piece of Blood code in the pages is in a program here" {
     provide { std.sys.SystemFs } {
@@ -14,7 +14,7 @@ test "every piece of Blood code in the pages is in a program here" {
             let parts = text.split("```blood\n")
             for i in 1..parts.len() {
                 let piece = parts[i].split("\n```")[0]
-                if !code.contains(piece) { std.test.fail_msg("$page shows code that isn't in examples/docs:\n$piece") }
+                if !code.contains(piece) { std.test.fail_msg("$page shows code that isn't in the examples:\n$piece") }
                 found += 1
             }
         }

@@ -97,7 +97,7 @@ Before a step answers `.Wait`, something must be able to bring its task back. Ca
 
 ## Stuck
 
-`run` fails with `Stuck` when tasks are left, none is ready and no timer is set. The program would otherwise hang forever. Look for a step that answers `.Wait` without a wake arranged, or a task that joins itself.
+`run` fails with `Stuck` when tasks are left, none is ready, no timer is set and none waits for a socket. The program would otherwise hang forever. Look for a step that answers `.Wait` without a wake arranged, or a task that joins itself.
 
 ## Rules for steps
 

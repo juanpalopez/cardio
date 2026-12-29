@@ -24,6 +24,7 @@ test "the greeting takes 50 ms, but only on the virtual clock" {
 The four names after `provide` replace the clock and the network. A test of your own needs the same four.
 
 - **Time moves only while every task waits**, or when a step calls `std.sys.Clock.sleep`. A task that is always ready again therefore keeps the clock still, and a test that waits for a timer never ends. `blood test --timeout 20` stops it.
+- **Sockets work too.** `cardio.listen` and `cardio.connect` then use a network in memory, on which data arrives at once. To make it slow, let it hand out data in pieces or break connections, call `std.sim.NetCtrl.set_faults`. [`src/net_tests.blood`](https://github.com/juanpalopez/cardio/blob/main/src/net_tests.blood) has examples.
 - **To see the order of things**, let the tasks write to a shared log and compare it at the end. [`src/cardio_tests.blood`](https://github.com/juanpalopez/cardio/blob/main/src/cardio_tests.blood) does this throughout.
 - **Test the cancel paths too.** The compiler checks that nothing is forgotten, not that the right thing happens.
 
