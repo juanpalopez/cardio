@@ -1,0 +1,543 @@
+/// The loop under a virtual clock: time jumps to the next timer, so these tests don't wait.
+namespace cardio.tests
+
+/// The tasks of most tests: a `Main` that follows a script, and others that log how they end.
+enum Job {
+    Main { turn: u64, nap: Option<cardio.Sleep>, kids: Vec<cardio.Handle> }
+    /// Sleeps, logs its number and results in it.
+    Nap { id: u64, nap: cardio.Sleep }
+    /// Works for 0.1 ms at a time and is always ready again.
+    Spin
+    /// Waits for a `Nap` it starts.
+    Parent { id: u64, wait: Option<cardio.Join> }
+    /// Holds two waits at once and ends with the first.
+    Race { a: cardio.Sleep, b: cardio.Sleep }
+}
+
+/// What the script's `Main` does after a turn.
+@derive(Copy)
+enum Next { After { ms: i64 }, Again, End { v: u64 } }
+
+fn note(log: Shared<Mutex<Vec<str>>>, line: str) needs { std.sys.Clock } {
+    let ms = std.sys.Clock.now() / 1_000_000
+    Shared.with_mutex(log) { mut l => l.push("$ms $line") }
+}
+
+fn nap(id: u64, ms: i64) -> Job { .Nap { id, nap: cardio.sleep(std.time.millis(ms)) } }
+
+fn stop(move job: Job, log: Shared<Mutex<Vec<str>>>, mut cx: cardio.Cx<Job, u64>) needs { std.sys.Clock } {
+    match move job {
+        .Main { nap, kids, .. } => {
+            match move nap { .Some(s) => cardio.sleep_cancel(move s, mut cx), .None => () }
+            for h in move kids { h.cancel(mut cx) }
+            note(log, "main cancelled")
+        }
+        .Nap { id, nap } => { cardio.sleep_cancel(move nap, mut cx); note(log, "$id cancelled") }
+        .Spin => note(log, "spin cancelled")
+        .Parent { id, wait } => {
+            match move wait { .Some(w) => cardio.join_cancel(move w, mut cx), .None => () }
+            note(log, "$id cancelled")
+        }
+        .Race { a, b } => { cardio.sleep_cancel(move a, mut cx); cardio.sleep_cancel(move b, mut cx); note(log, "race cancelled") }
+    }
+}
+
+/// Steps every task but `Main`.
+fn go(move job: Job, log: Shared<Mutex<Vec<str>>>, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
+    match move job {
+        .Nap { id, nap } => match cardio.sleep_step(move nap, mut cx) {
+            .Wait(nap) => .Wait(.Nap { id, nap: move nap })
+            .Done(_) => { note(log, "$id done"); .Done(id) }
+        }
+        .Spin => { std.sys.Clock.sleep(std.time.nanos(100_000)); cx.wake(cx.me()); .Wait(.Spin) }
+        .Parent { id, wait } => {
+            let w = match move wait { .Some(w) => move w, .None => cardio.join(cx.spawn(nap(id + 1, 50))) }
+            match try cardio.join_step(move w, mut cx) {
+                .Ok(.Wait(w)) => .Wait(.Parent { id, wait: .Some(move w) })
+                .Ok(.Done(v)) => { note(log, "$id got $v"); .Done(id) }
+                .Err(_) => { note(log, "$id lost its child"); .Done(id) }
+            }
+        }
+        .Race { a, b } => match cardio.sleep_step(move a, mut cx) {
+            .Done(_) => { cardio.sleep_cancel(move b, mut cx); note(log, "a won"); .Done(1) }
+            .Wait(a) => match cardio.sleep_step(move b, mut cx) {
+                .Done(_) => { cardio.sleep_cancel(move a, mut cx); note(log, "b won"); .Done(2) }
+                .Wait(b) => .Wait(.Race { a: move a, b: move b })
+            }
+        }
+        .Main { turn, nap, kids } => { stop(.Main { turn, nap: move nap, kids: move kids }, log, mut cx); .Done(0) }
+    }
+}
+
+/// Runs a program whose main task calls `script(turn, ..)` with 0, 1, 2 and so on. Answers the main
+/// task's result, or `.None` when it was cancelled, and the log.
+fn play(script: (u64, mut Vec<cardio.Handle>, mut cardio.Cx<Job, u64>) -> Next) -> (Option<u64>, Vec<str>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.Stuck } {
+    let log = Shared.new_mutex<Vec<str>>([])
+    defer Shared.release_mutex(move log)
+    let first = Job.Main { turn: 0, nap: .None, kids: Vec.new_linear<cardio.Handle>() }
+    let ran: Option<u64> = try { Option.Some(cardio.run(move first, { move j, mut cx =>
+            match move j {
+                .Main { turn, nap, kids } => main_step(turn, move nap, move kids, script, mut cx)
+                .Nap { id, nap } => go(.Nap { id, nap: move nap }, log, mut cx)
+                .Spin => go(.Spin, log, mut cx)
+                .Parent { id, wait } => go(.Parent { id, wait: move wait }, log, mut cx)
+                .Race { a, b } => go(.Race { a: move a, b: move b }, log, mut cx)
+            }
+        }, { move j, mut cx => stop(move j, log, mut cx) })?) } catch { cardio.Cancelled { .. } => .None, _ => ? }
+    (ran, Shared.with_mutex(log) { mut l => std.mem.take(mut l) })
+}
+
+fn main_step(turn: u64, move nap: Option<cardio.Sleep>, move kids: Vec<cardio.Handle>, script: (u64, mut Vec<cardio.Handle>, mut cardio.Cx<Job, u64>) -> Next, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
+    match move nap {
+        .None => ()
+        .Some(s) => match cardio.sleep_step(move s, mut cx) {
+            .Wait(s) => { return .Wait(.Main { turn, nap: .Some(move s), kids: move kids }) }
+            .Done(_) => ()
+        }
+    }
+    match script(turn, mut kids, mut cx) {
+        .After(ms) => {
+            cx.wake(cx.me())
+            .Wait(.Main { turn: turn + 1, nap: .Some(cardio.sleep(std.time.millis(ms))), kids: move kids })
+        }
+        .Again => { cx.wake(cx.me()); .Wait(.Main { turn: turn + 1, nap: .None, kids: move kids }) }
+        .End(v) => { for h in move kids { let _ = h.detach(mut cx) }; .Done(v) }
+    }
+}
+
+test "tasks end in the order of their timers, exactly on time" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(7) }
+            for ms in [30i64, 10, 20] { let _ = cx.spawn_detached(nap(ms.to_u64(), ms)) }
+            let _ = cx.spawn_detached(nap(0, 0))
+            let _ = cx.spawn_detached(nap(1, -5))
+            Next.After(40)
+        })?
+        assert r == .Some(7)
+        assert log == ["0 0 done", "0 1 done", "10 10 done", "20 20 done", "30 30 done"]
+    }
+}
+
+test "join gives the result, before and after the task ended" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, log) = play({ turn, mut kids, mut cx =>
+            if turn == 0 { let _ = cx.spawn_detached(.Parent { id: 1, wait: .None }); return Next.After(60) }
+            if turn == 1 { kids.push_linear(cx.spawn(nap(5, 10))); return Next.After(40) }
+            let .Ok(h) = try kids.pop_linear() else { return Next.End(0) }
+            match try cardio.join_step(cardio.join(move h), mut cx) {
+                .Ok(.Done(v)) => Next.End(v)
+                .Ok(.Wait(w)) => { cardio.join_cancel(move w, mut cx); Next.End(0) }
+                .Err(_) => Next.End(0)
+            }
+        })?
+        assert r == .Some(5)
+        assert log == ["50 2 done", "50 1 got 2", "70 5 done"]
+    }
+}
+
+test "a cancelled task never runs again, and the one that joins it is told" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, log) = play({ turn, mut kids, mut cx =>
+            if turn == 0 { kids.push_linear(cx.spawn(nap(1, 50))); return Next.After(10) }
+            if turn == 1 { cx.cancel(kids[0].id()); cx.cancel(kids[0].id()); return Next.After(100) }
+            let .Ok(h) = try kids.pop_linear() else { return Next.End(0) }
+            match try cardio.join_step(cardio.join(move h), mut cx) {
+                .Ok(.Done(_)) => Next.End(1)
+                .Ok(.Wait(w)) => { cardio.join_cancel(move w, mut cx); Next.End(2) }
+                .Err(_) => Next.End(3)
+            }
+        })?
+        assert r == .Some(3)
+        assert log == ["10 1 cancelled"]
+    }
+}
+
+test "a task can be cancelled before its first step" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (_, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(0) }
+            cx.cancel(cx.spawn_detached(nap(1, 50)))
+            cx.spawn(nap(2, 50)).cancel(mut cx)
+            Next.After(100)
+        })?
+        assert log.len() == 2 && log.contains("0 1 cancelled") && log.contains("0 2 cancelled")
+    }
+}
+
+test "cancelling a task that waits in a join cancels the joined one too" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (_, log) = play({ turn, mut kids, mut cx =>
+            if turn == 0 { kids.push_linear(cx.spawn(.Parent { id: 1, wait: .None })); return Next.After(10) }
+            if turn == 1 { cx.cancel(kids[0].id()); return Next.After(100) }
+            Next.End(0)
+        })?
+        assert log == ["10 1 cancelled", "10 2 cancelled"]
+    }
+}
+
+test "a detached task runs on, and detaching after the end is fine" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, log) = play({ turn, mut kids, mut cx =>
+            if turn == 0 { kids.push_linear(cx.spawn(nap(1, 50))); kids.push_linear(cx.spawn(nap(2, 5))); return Next.After(10) }
+            if turn == 1 {
+                while (try kids.pop_linear()) is .Ok(h) { let _ = h.detach(mut cx) }
+                return Next.After(100)
+            }
+            Next.End(cx.live())
+        })?
+        assert r == .Some(1)
+        assert log == ["5 2 done", "50 1 done"]
+    }
+}
+
+test "an old ID does nothing to the task that took its slot" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let old: Option<cardio.TaskId> = .None
+        let (r, log) = play({ turn, mut _kids, mut cx =>
+            if turn == 0 { old = .Some(cx.spawn_detached(nap(1, 5))); return Next.After(10) }
+            if turn == 1 {
+                let newer = cx.spawn_detached(nap(2, 50))
+                if old is .Some(id) {
+                    if id == newer || cx.is_live(id) || !cx.is_live(newer) { return Next.End(1) }
+                    cx.cancel(id)
+                    cx.wake(id)
+                }
+                return Next.After(100)
+            }
+            Next.End(0)
+        })?
+        assert r == .Some(0)
+        assert log == ["5 1 done", "60 2 done"]
+    }
+}
+
+test "the end of the main task cancels everything that is left" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(9) }
+            let _ = cx.spawn_detached(nap(1, 500))
+            let _ = cx.spawn_detached(.Parent { id: 3, wait: .None })
+                let _ = cx.spawn_detached(.Race { a: cardio.sleep(std.time.seconds(5)), b: cardio.sleep_until(0) })
+            let _ = cx.spawn_detached(.Race { a: cardio.sleep(std.time.seconds(5)), b: cardio.sleep(std.time.seconds(6)) })
+            Next.After(10)
+        })?
+        assert r == .Some(9)
+        log.sort()
+        assert log == ["0 b won", "10 1 cancelled", "10 3 cancelled", "10 4 cancelled", "10 race cancelled"]
+    }
+}
+
+test "a program whose main task is cancelled says so" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, log) = play({ _turn, mut kids, mut cx => kids.push_linear(cx.spawn(nap(1, 50))); cx.cancel(cx.me()); Next.After(10) })?
+        assert r == .None
+        assert log.len() == 2 && log.contains("0 main cancelled") && log.contains("0 1 cancelled")
+    }
+}
+
+test "a task that ends in the step in which it cancels itself keeps its result" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, log) = play({ _turn, mut _kids, mut cx => cx.cancel(cx.me()); Next.End(4) })?
+        assert r == .Some(4)
+        assert log.is_empty()
+    }
+}
+
+test "one task can wait for two timers at once" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (_, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(0) }
+            let _ = cx.spawn_detached(.Race { a: cardio.sleep(std.time.millis(30)), b: cardio.sleep(std.time.millis(10)) })
+            let _ = cx.spawn_detached(.Race { a: cardio.sleep(std.time.millis(20)), b: cardio.sleep(std.time.millis(40)) })
+            // Starts after the second race's timers are free again, and must not inherit their deadlines.
+            let _ = cx.spawn_detached(.Parent { id: 1, wait: .None })
+            Next.After(100)
+        })?
+        assert log == ["10 b won", "20 a won", "50 2 done", "50 1 got 2"]
+    }
+}
+
+test "a wait can move to another task halfway" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (_, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(0) }
+            if cardio.sleep_step(cardio.sleep(std.time.millis(30)), mut cx) is .Wait(s) { let _ = cx.spawn_detached(.Nap { id: 1, nap: move s }) }
+            Next.After(100)
+        })?
+        assert log == ["30 1 done"]
+    }
+}
+
+test "waking a task many times before it runs counts once" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (r, _) = play({ turn, mut _kids, mut cx =>
+            if turn == 0 {
+                for _ in 0..5 { cx.wake(cx.me()) }
+                let _ = cx.spawn_detached(nap(1, 0))
+            }
+            // The nap ran between the first and the second of these turns.
+            if turn == 2 { return Next.End(cx.live()) }
+            Next.Again
+        })?
+        assert r == .Some(1)
+    }
+}
+
+test "a task that is always ready doesn't hold up timers or other tasks" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let late: u64 = 0
+        let (r, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { late = std.sys.Clock.now() / 100_000; return Next.End(1) }
+            let _ = cx.spawn_detached(.Spin)
+            Next.After(100)
+        })?
+        assert r == .Some(1)
+        assert log.len() == 1
+        // Due after 1,000 steps of the busy task; the loop looks at the timers every 61.
+        assert late >= 1000 && late <= 1062
+    }
+}
+
+test "an ID or handle from an earlier run touches nothing in a later one" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let old: Option<cardio.TaskId> = .None
+        let kept = Vec.new_linear<cardio.Handle>()
+        defer { for h in move kept { never_kept(move h) } }
+        let (r, _) = play({ turn, mut _kids, mut cx =>
+            // The last of ten has a number that the second run doesn't have at all.
+            for i in 0..10 { let h = cx.spawn(nap(i, 50)); if i == 0 || i == 9 { old = .Some(h.id()); kept.push_linear(move h) } else { let _ = h.detach(mut cx) } }
+            Next.End(turn)
+        })?
+        assert r == .Some(0)
+        let (r, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(cx.live()) }
+            let _ = cx.spawn_detached(nap(1, 50))
+            if old is .Some(id) { cx.wake(id); cx.cancel(id) }
+            let joined: u64 = 0
+            while (try kept.pop_linear()) is .Ok(h) {
+                cx.cancel(h.id())
+                if kept.is_empty_linear() {
+                    match try cardio.join_step(cardio.join(move h), mut cx) {
+                        .Ok(.Done(_)) => ()
+                        .Ok(.Wait(w)) => cardio.join_cancel(move w, mut cx)
+                        .Err(_) => { joined += 1 }
+                    }
+                } else { h.cancel(mut cx) }
+            }
+            if joined == 1 { Next.After(100) } else { Next.End(99) }
+        })?
+        assert r == .Some(1)
+        assert log == ["50 1 done"]
+    }
+}
+
+/// Takes the handles left in a list that must be empty.
+fn never_kept(move h: cardio.Handle) { assert false; never_kept(move h) }
+
+test "a sleep that began in an earlier run still ends on time" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let kept = Vec.new_linear<cardio.Sleep>()
+        defer { for s in move kept { never_slept(move s) } }
+        let _ = play({ _, mut _kids, mut cx =>
+            if cardio.sleep_step(cardio.sleep(std.time.millis(30)), mut cx) is .Wait(s) { kept.push_linear(move s) }
+            Next.End(0)
+        })?
+        let (_, log) = play({ turn, mut _kids, mut cx =>
+            if turn > 0 { return Next.End(0) }
+            // Its timer has the number that the old one had.
+            let _ = cx.spawn_detached(nap(1, 10))
+            if (try kept.pop_linear()) is .Ok(s) { let _ = cx.spawn_detached(.Nap { id: 2, nap: move s }) }
+            Next.After(100)
+        })?
+        assert log == ["10 1 done", "30 2 done"]
+    }
+}
+fn never_slept(move s: cardio.Sleep) { assert false; never_slept(move s) }
+
+/// How a program ended, and how its tasks did.
+fn outcome(log: Shared<Mutex<Vec<str>>>, step: (move Job, mut cardio.Cx<Job, u64>) -> cardio.Step<Job, u64>) -> str needs { std.sys.Poll, std.sys.Clock } {
+    try {
+        let v = cardio.run(Job.Spin, step, { move j, mut cx => stop(move j, log, mut cx) })?
+        "ended with $v"
+    } catch { cardio.Stuck { .. } => "stuck", cardio.Cancelled { .. } => "cancelled", std.sys.IoError { .. } => "failed" }
+}
+
+test "a program that nothing can wake fails instead of hanging, and cancels its tasks" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let log = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex(move log)
+        let started = false
+        let how = outcome(log, { move j, mut cx =>
+            match move j {
+                // The first task starts a nap, forgets to join it, and waits.
+                .Spin => {
+                    if !started {
+                        started = true
+                        let _ = cx.spawn_detached(nap(1, 20))
+                        // Cancelled waits don't count as something to wait for. The nap reuses one of these timers.
+                        let naps = Vec.new_linear<cardio.Sleep>()
+                        for _ in 0..2 { if cardio.sleep_step(cardio.sleep(std.time.millis(500)), mut cx) is .Wait(s) { naps.push_linear(move s) } }
+                        for s in move naps { cardio.sleep_cancel(move s, mut cx) }
+                    }
+                    cardio.Step.Wait(Job.Spin)
+                }
+                other => go(move other, log, mut cx)
+            }
+        })
+        assert how == "stuck"
+        assert Shared.with_mutex(log) { mut l => l.clone() } == ["20 1 done", "20 spin cancelled"]
+    }
+}
+
+/// A poller that breaks when it is asked to wait.
+priv layer BrokenPoll: std.sys.Poll needs { std.sys.Poll } {
+    fn wait(mut _p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, _timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        out.clear()
+        fail std.sys.io(std.sys.IoKind.Invalid, "broken")
+    }
+    ..
+}
+/// A poller that can't be opened.
+priv layer NoPoll: std.sys.Poll needs { std.sys.Poll } {
+    fn open() -> std.sys.Poller fails { std.sys.IoError } { fail std.sys.io(std.sys.IoKind.Invalid, "none") }
+    ..
+}
+
+test "every task is cancelled when the poller fails" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let log = Shared.new_mutex<Vec<str>>([])
+        defer Shared.release_mutex(move log)
+        provide { BrokenPoll } {
+            let started = false
+            assert outcome(log, { move j, mut cx =>
+                match move j {
+                    .Spin => { if !started { started = true; let _ = cx.spawn_detached(.Parent { id: 1, wait: .None }) }; cardio.Step.Wait(Job.Spin) }
+                    other => go(move other, log, mut cx)
+                }
+            }) == "failed"
+        }
+        provide { NoPoll } { assert outcome(log, { move j, mut cx => go(move j, log, mut cx) }) == "failed" }
+        let lines = Shared.with_mutex(log) { mut l => l.clone() }
+        lines.sort()
+        assert lines == ["0 1 cancelled", "0 2 cancelled", "0 spin cancelled", "0 spin cancelled"]
+    }
+}
+
+test "a task that a cancel function starts is cancelled too" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let started: u64 = 0
+        let ended: u64 = 0
+        cardio.run(2u64, { move _n, mut cx =>
+            let _ = cx.spawn_detached(2)
+            cardio.Step.Done(())
+        }, { move n, mut cx =>
+            ended += 1
+            if n > 0 { started += 1; let _ = cx.spawn_detached(n - 1) }
+        })?
+        assert started == 2 && ended == 3
+    }
+}
+
+// ---- every task ends exactly once ----
+
+/// A task that does random things. `n` is its place in the tally.
+struct Wild { n: u64, turns: u64, nap: Option<cardio.Sleep>, kids: Vec<cardio.Join> }
+
+/// At most this many tasks in one random program.
+const WILD: u64 = 400
+
+/// A new random task. `done` counts how often each task was stepped to its end.
+fn wild(mut done: Vec<u64>, turns: u64) -> Wild {
+    done.push(0)
+    Wild { n: done.len() - 1, turns, nap: .None, kids: Vec.new_linear<cardio.Join>() }
+}
+
+fn wild_step(move w: Wild, mut done: Vec<u64>, mut ids: Vec<cardio.TaskId>, mut rng: std.rand.Rng, mut cx: cardio.Cx<Wild, u64>) -> cardio.Step<Wild, u64> needs { std.sys.Clock } {
+    let Wild { n, turns, nap, kids } = move w
+    let next: Option<cardio.Sleep> = match move nap {
+        .None => .None
+        .Some(s) => match cardio.sleep_step(move s, mut cx) { .Wait(s) => .Some(move s), .Done(_) => .None }
+    }
+    if turns == 0 {
+        match move next { .Some(s) => cardio.sleep_cancel(move s, mut cx), .None => () }
+        for k in move kids { cardio.join_cancel(move k, mut cx) }
+        done[n] += 1
+        return .Done(n)
+    }
+    for _ in 0..3 {
+        match rng.next() % 9 {
+            0 | 1 => if done.len() < WILD {
+                let h = cx.spawn(wild(mut done, 1 + rng.next() % 12))
+                ids.push(h.id())
+                kids.push_linear(cardio.join(move h))
+            }
+            2 => if done.len() < WILD { ids.push(cx.spawn_detached(wild(mut done, 1 + rng.next() % 12))) }
+            // Often an old ID: that must do nothing.
+            3 => if ids.len() > 0 { cx.cancel(ids[rng.next() % ids.len()]) }
+            4 => if ids.len() > 0 { cx.wake(ids[rng.next() % ids.len()]) }
+            5 | 6 => if (try kids.pop_linear()) is .Ok(k) {
+                match try cardio.join_step(move k, mut cx) { .Ok(.Wait(k)) => kids.push_linear(move k), .Ok(.Done(_)) | .Err(_) => () }
+            }
+            7 => if (try kids.pop_linear()) is .Ok(k) { cardio.join_cancel(move k, mut cx) }
+            _ => ()
+        }
+    }
+    let nap = match move next { .Some(s) => move s, .None => cardio.sleep(std.time.millis((rng.next() % 20).to_i64())) }
+    match cardio.sleep_step(move nap, mut cx) {
+        .Wait(s) => .Wait(.{ n, turns: turns - 1, nap: .Some(move s), kids: move kids })
+        .Done(_) => { cx.wake(cx.me()); .Wait(.{ n, turns: turns - 1, nap: .None, kids: move kids }) }
+    }
+}
+
+test "random programs end every task exactly once" (seed: u64) {
+    let ended: u64 = 0
+    let stopped: u64 = 0
+    for round in 0..40 {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+            let rng = std.rand.seeded(seed * 1000 + round)
+            let done: Vec<u64> = []
+            let cancelled = Vec.filled<u64>(WILD, 0)
+            let ids: Vec<cardio.TaskId> = []
+            let first = wild(mut done, 40)
+            assert cardio.run(move first, { move w, mut cx => wild_step(move w, mut done, mut ids, mut rng, mut cx) }, { move w, mut cx =>
+                let Wild { n, nap, kids, .. } = move w
+                match move nap { .Some(s) => cardio.sleep_cancel(move s, mut cx), .None => () }
+                for k in move kids { cardio.join_cancel(move k, mut cx) }
+                cancelled[n] += 1
+            })? == 0
+            for i in 0..done.len() { assert done[i] + cancelled[i] == 1 }
+            for n in done { ended += n }
+            for n in cancelled { stopped += n }
+        }
+    }
+    // Both ways to end were really tried.
+    assert ended > 1000 && stopped > 1000
+}
+
+test "100,000 sleeping tasks run on one thread" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let ended: u64 = 0
+        let cancelled: u64 = 0
+        // Task 0 starts the others and ends after 300 ms; task `i` sleeps `i % 500` ms.
+        let first = Doze { i: 0, begun: false, nap: cardio.sleep(std.time.millis(300)) }
+        cardio.run(move first, { move d, mut cx => doze_step(move d, mut ended, mut cx) }, { move d, mut cx =>
+            let Doze { nap, .. } = move d
+            cardio.sleep_cancel(move nap, mut cx)
+            cancelled += 1
+        })?
+        assert ended + cancelled == 100_001
+        assert ended >= 60_000 && ended <= 60_201
+    }
+}
+struct Doze { i: u64, begun: bool, nap: cardio.Sleep }
+fn doze_step(move d: Doze, mut ended: u64, mut cx: cardio.Cx<Doze, ()>) -> cardio.Step<Doze, ()> needs { std.sys.Clock } {
+    let Doze { i, begun, nap } = move d
+    if i == 0 && !begun {
+        for k in 1..=100_000 { let _ = cx.spawn_detached(.{ i: k, begun: true, nap: cardio.sleep(std.time.millis((k % 500).to_i64())) }) }
+    }
+    match cardio.sleep_step(move nap, mut cx) {
+        .Wait(nap) => .Wait(.{ i, begun: true, nap: move nap })
+        .Done(_) => { ended += 1; .Done(()) }
+    }
+}

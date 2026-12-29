@@ -1,0 +1,63 @@
+/// Waiting for time to pass. Every wait has its own timer, so one task can hold several.
+namespace cardio
+
+/// The timers of a loop. `heap` keeps deadlines by timer, `owner` the task to wake.
+priv struct Timers { heap: std.sys.TimerHeap, all: Vec<Timer>, free: Vec<u32> }
+@derive(Copy)
+priv struct Timer { owner: u32, fired: bool }
+
+priv fn new_timers() -> Timers { Timers { heap: std.sys.TimerHeap.new(), all: [], free: [] } }
+
+/// A wait for a moment.
+pub linear struct Sleep { priv at: Moment }
+@derive(Copy)
+priv enum Moment { For { d: std.time.Duration }, Until { due: u64 }, Set { run: u32, timer: u32, due: u64 } }
+
+/// Waits for `d`, counted from the first step. It never ends early.
+pub fn sleep(d: std.time.Duration) -> Sleep { Sleep { at: .For(d) } }
+
+/// Waits until `std.sys.Clock.now()` reaches `due` nanoseconds. For a steady rhythm, add the period
+/// to the last `due` instead of calling [[sleep]] again.
+pub fn sleep_until(due: u64) -> Sleep { Sleep { at: .Until(due) } }
+
+@inline
+pub fn sleep_step<S: ?Discard, R>(move s: Sleep, mut cx: Cx<S, R>) -> Step<Sleep, ()> needs { std.sys.Clock } {
+    let Sleep { at } = move s
+    match at {
+        .For(d) => {
+            let now = std.sys.Clock.now()
+            arm(mut cx, now, if d.ns > 0 { now.saturating_add(d.ns.to_u64()) } else { now })
+        }
+        .Until(due) => arm(mut cx, std.sys.Clock.now(), due)
+        // A wait that began in another run starts over with the same end.
+        .Set { run, due, .. } if run != cx.run => arm(mut cx, std.sys.Clock.now(), due)
+        .Set { run, timer, due } => {
+            let t = timer.to_u64()
+            if cx.timers.all[t].fired { cx.timers.free.push(timer); return .Done(()) }
+            // The wait may have moved to another task since the last step.
+            cx.timers.all[t].owner = cx.current
+            .Wait(Sleep { at: .Set { run, timer, due } })
+        }
+    }
+}
+
+@inline
+fn arm<S: ?Discard, R>(mut cx: Cx<S, R>, now: u64, due: u64) -> Step<Sleep, ()> {
+    if now >= due { return .Done(()) }
+    let mine = Timer { owner: cx.current, fired: false }
+    let timer = if (try cx.timers.free.pop()) is .Ok(old) { cx.timers.all[old.to_u64()] = mine; old } else {
+        cx.timers.all.push(mine)
+        (cx.timers.all.len() - 1).to_u32()
+    }
+    cx.timers.heap.set(timer.to_u64(), .Some(due))
+    .Wait(Sleep { at: .Set { run: cx.run, timer, due } })
+}
+
+pub fn sleep_cancel<S: ?Discard, R>(move s: Sleep, mut cx: Cx<S, R>) {
+    let Sleep { at } = move s
+    match at {
+        .For(_) | .Until(_) => ()
+        .Set { run, .. } if run != cx.run => ()
+        .Set { timer, .. } => { cx.timers.heap.set(timer.to_u64(), .None); cx.timers.free.push(timer) }
+    }
+}

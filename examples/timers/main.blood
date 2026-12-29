@@ -1,0 +1,63 @@
+/// Starts N tasks that each sleep twice, all on one thread, and waits for every result:
+/// `blood run timers.main -- 100000`.
+namespace timers
+
+/// Every kind of task in this program.
+pub enum Job {
+    /// Starts the sleepers, then joins them one by one.
+    Start { n: u64 }
+    Collect { waits: Vec<cardio.Join>, sum: u64 }
+    Sleeper { i: u64, turns: u64, nap: cardio.Sleep }
+}
+
+fn sleeper(i: u64, turns: u64) -> Job { .Sleeper { i, turns, nap: cardio.sleep(std.time.millis(100 + (i % 400).to_i64())) } }
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
+    match move job {
+        .Start { n } => {
+            let waits = Vec.new_linear<cardio.Join>()
+            for i in 0..n { waits.push_linear(cardio.join(cx.spawn(sleeper(i, 2)))) }
+            collect(move waits, 0, mut cx)
+        }
+        .Collect { waits, sum } => collect(move waits, sum, mut cx)
+        .Sleeper { i, turns, nap } => match cardio.sleep_step(move nap, mut cx) {
+            .Wait(nap) => .Wait(.Sleeper { i, turns, nap: move nap })
+            .Done(_) if turns > 1 => step(sleeper(i, turns - 1), mut cx)
+            .Done(_) => .Done(i)
+        }
+    }
+}
+
+/// Adds up results until it must wait for one.
+fn collect(move waits: Vec<cardio.Join>, sum: u64, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> {
+    let total = sum
+    while (try waits.pop_linear()) is .Ok(w) {
+        match try cardio.join_step(move w, mut cx) {
+            .Ok(.Done(i)) => { total += i }
+            .Ok(.Wait(w)) => { waits.push_linear(move w); return .Wait(.Collect { waits: move waits, sum: total }) }
+            .Err(_) => ()
+        }
+    }
+    drop_all(move waits, mut cx)
+    .Done(total)
+}
+
+fn drop_all(move waits: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) { for w in move waits { cardio.join_cancel(move w, mut cx) } }
+
+/// What a cancelled task still holds goes back here.
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, u64>) {
+    match move job {
+        .Start { .. } => ()
+        .Collect { waits, .. } => drop_all(move waits, mut cx)
+        .Sleeper { nap, .. } => cardio.sleep_cancel(move nap, mut cx)
+    }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let args = std.os.args()
+    let n = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100_000 } else { 100_000 }
+    let begun = std.sys.Clock.now()
+    let sum = cardio.run(Job.Start { n }, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+    let ms = (std.sys.Clock.now() - begun) / 1_000_000
+    std.sys.Stdio.write_out("$n tasks, sum $sum, $ms ms\n")?
+}

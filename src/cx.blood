@@ -1,0 +1,186 @@
+/// Tasks and what a running task can do with others: start, join, cancel and wake them.
+namespace cardio
+
+priv const NOBODY: u32 = 0xffff_ffff
+
+/// Names a task, also after it ended: the ID of an ended task never names a newer one, not even in a
+/// later [[run]].
+@derive(Copy, Eq, Show)
+pub struct TaskId { priv run: u32, priv slot: u32, priv gen: u32 }
+
+/// A joined task was cancelled, or belonged to another [[run]], so there is no result.
+@derive(Copy, Eq, Show)
+pub struct Cancelled {}
+
+/// The right to a task's result. It ends in exactly one of [[join]], [[Handle.detach]] or
+/// [[Handle.cancel]].
+pub linear struct Handle { priv task: TaskId }
+
+/// `live` until the task has finished or been cancelled. `held` while its [[Handle]] exists.
+@derive(Copy)
+priv struct Slot { gen: u32, joiner: u32, queued: bool, live: bool, held: bool }
+
+/// A task, or what is left of it while its handle exists. `Empty` also while the task is stepped.
+priv enum Cell<S, R> { Empty, Live { s: S }, Finished { r: R }, Stopped }
+
+/// The event loop, as a step sees it. `S` is the program's task type, `R` what its tasks result in.
+pub linear struct Cx<S, R> {
+    /// Differs between the runs of a program.
+    priv run: u32,
+    priv current: u32,
+    priv live: u64,
+    priv cells: Vec<Cell<S, R>>,
+    priv slots: Vec<Slot>,
+    priv free: Vec<u32>,
+    priv ready: ReadyQueue,
+    priv cancels: Vec<TaskId>,
+    priv timers: Timers,
+}
+
+/// The running task. In a cancel function, the task being cancelled.
+@inline
+pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId {
+    TaskId { run: cx.run, slot: cx.current, gen: cx.slots[cx.current.to_u64()].gen }
+}
+
+/// How many tasks have neither finished nor been cancelled.
+pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64 { cx.live }
+
+/// Whether `id` has neither finished nor been cancelled.
+@inline
+pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool {
+    let i = id.slot.to_u64()
+    id.run == cx.run && cx.slots[i].gen == id.gen && cx.slots[i].live
+}
+
+/// Makes a task run again soon. Waking it twice before it runs counts once, and waking a task that
+/// ended does nothing.
+@inline
+pub fn Cx.wake<S: ?Discard, R>(mut cx: Cx<S, R>, id: TaskId) {
+    if cx.is_live(id) { wake_slot(mut cx, id.slot) }
+}
+
+@inline
+priv fn wake_slot<S: ?Discard, R>(mut cx: Cx<S, R>, slot: u32) {
+    let i = slot.to_u64()
+    if !cx.slots[i].queued { cx.slots[i].queued = true; push_ready(mut cx.ready, slot) }
+}
+
+/// Starts a task. It first runs after the running step returns.
+@inline
+pub fn Cx.spawn<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move task: S) -> Handle {
+    Handle { task: start(mut cx, move task, true) }
+}
+
+/// Starts a task whose result nobody wants.
+@inline
+pub fn Cx.spawn_detached<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move task: S) -> TaskId {
+    start(mut cx, move task, false)
+}
+
+@inline
+priv fn start<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move task: S, held: bool) -> TaskId {
+    cx.live += 1
+    let slot = if (try cx.free.pop()) is .Ok(old) {
+        let i = old.to_u64()
+        fill(mut cx, i, .Live(move task))
+        cx.slots[i].live = true
+        cx.slots[i].held = held
+        old
+    } else {
+        cx.cells.push_linear(.Live(move task))
+        cx.slots.push(Slot { gen: 0, joiner: NOBODY, queued: false, live: true, held })
+        (cx.slots.len() - 1).to_u32()
+    }
+    wake_slot(mut cx, slot)
+    TaskId { run: cx.run, slot, gen: cx.slots[slot.to_u64()].gen }
+}
+
+/// Puts `cell` where nothing is.
+@inline
+priv fn fill<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, i: u64, move cell: Cell<S, R>) {
+    let old: Cell<S, R> = std.mem.replace(mut cx.cells[i], move cell)
+    match move old { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () }
+}
+
+/// Cancels a task: its cancel function runs instead of its next step, right after the running step
+/// returns. A task that has ended by then keeps its result.
+pub fn Cx.cancel<S: ?Discard, R>(mut cx: Cx<S, R>, id: TaskId) {
+    if cx.is_live(id) { cx.cancels.push(id) }
+}
+
+/// The task's name, for [[Cx.cancel]] and [[Cx.wake]].
+@inline
+pub fn Handle.id(h: Handle) -> TaskId { h.task }
+
+/// Lets the task run on by itself and drops its result.
+pub fn Handle.detach<S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>) -> TaskId {
+    let Handle { task } = move h
+    if task.run != cx.run { return task }
+    let i = task.slot.to_u64()
+    if cx.slots[i].live { cx.slots[i].held = false; cx.slots[i].joiner = NOBODY } else { fill(mut cx, i, .Empty); release(mut cx, task.slot) }
+    task
+}
+
+/// Gives the handle up and cancels the task, as [[Cx.cancel]] does.
+pub fn Handle.cancel<S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>) {
+    let id = h.detach(mut cx)
+    cx.cancel(id)
+}
+
+/// A wait for another task's result.
+pub linear struct Join { priv h: Handle }
+
+/// Waits until a task ends. Cancelling the wait cancels the task: [[Handle.detach]] it instead of
+/// joining when it should outlive the one that started it.
+pub fn join(move h: Handle) -> Join { Join { h: move h } }
+
+/// The task's result, or `Cancelled`.
+@inline
+pub fn join_step<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mut cx: Cx<S, R>) -> Step<Join, R> fails { Cancelled } {
+    let task = j.h.task
+    let i = task.slot.to_u64()
+    if task.run == cx.run && cx.slots[i].live { cx.slots[i].joiner = cx.current; return .Wait(move j) }
+    let Join { h } = move j
+    let Handle { .. } = move h
+    if task.run != cx.run { fail Cancelled {} }
+    let left: Cell<S, R> = std.mem.replace(mut cx.cells[i], .Empty)
+    release(mut cx, task.slot)
+    match move left {
+        .Finished(r) => .Done(move r)
+        .Stopped => fail Cancelled {}
+        .Live(s) => { never(move s); fail Cancelled {} }
+        .Empty => { assert false; fail Cancelled {} }
+    }
+}
+
+pub fn join_cancel<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mut cx: Cx<S, R>) {
+    let Join { h } = move j
+    h.cancel(mut cx)
+}
+
+/// The task has ended. `left` waits for the handle, if there is one.
+@inline
+priv fn end<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot: u32, move left: Cell<S, R>) {
+    let i = slot.to_u64()
+    cx.live -= 1
+    cx.slots[i].live = false
+    if cx.slots[i].held {
+        fill(mut cx, i, move left)
+        let j = cx.slots[i].joiner
+        if j != NOBODY { cx.slots[i].joiner = NOBODY; wake_slot(mut cx, j) }
+    } else {
+        match move left { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () }
+        release(mut cx, slot)
+    }
+}
+
+/// Frees a slot. The new generation makes every old ID of it stale.
+@inline
+priv fn release<S: ?Discard, R>(mut cx: Cx<S, R>, slot: u32) {
+    let i = slot.to_u64()
+    cx.slots[i].gen = cx.slots[i].gen.wrapping_add(1)
+    cx.slots[i].held = false
+    cx.slots[i].joiner = NOBODY
+    cx.free.push(slot)
+}
