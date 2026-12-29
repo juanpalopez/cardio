@@ -173,7 +173,7 @@ The translator refuses what it knows it can't do and names the line. These come 
 | `await cardio.blocking(..)`, whose step takes the work as a function | [A wait of your own](waiting.md#an-operation-of-your-own) around it |
 
 - A connection, listener or channel handle needs a `defer` that closes it if it is held across a wait. Without one, Blood refuses the translated code.
-- It doesn't check your program: Blood does, when it compiles the `.blood` file, and its errors point there. A comment in that file says from which line each function comes. Now and then Blood refuses code that would be fine without the `await`. A simpler line, such as a `let` for the result, solves that.
+- It doesn't check your program: Blood does, when it compiles the `.blood` file. `cardio-await check`, `run`, `build`, `test` and `lint` show its errors with the place in your `.ablood` file. If you call `blood` yourself, they point at the `.blood` file, where a comment says from which line each function comes. Now and then Blood refuses code that would be fine without the `await`. A simpler line, such as a `let` for the result, solves that.
 - The whole header of an `async fn` has to be on one line.
 
 ## Mixing with tasks written by hand

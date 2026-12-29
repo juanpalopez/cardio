@@ -7,7 +7,8 @@ pub struct Bad { line: u64, why: str }
 pub struct Arm { pat: str, body: Vec<Node>, line: u64 }
 pub enum Node {
     Stmt { text: str, line: u64 },
-    Raw { lines: Vec<str>, line: u64 },
+    /// `from`: the source line of each.
+    Raw { lines: Vec<str>, from: Vec<u64>, line: u64 },
     Branch { cond: str, yes: Vec<Node>, no: Vec<Node>, line: u64 },
     Loop { cond: str, body: Vec<Node>, line: u64 },
     Each { name: str, ty: str, source: str, body: Vec<Node>, line: u64 },
@@ -143,6 +144,7 @@ fn must_split(b: Body, head: str) -> bool {
 }
 fn raw(mut b: Body, head: str, line: u64) -> Node {
     let kept: Vec<str> = [head.clone()]
+    let from: Vec<u64> = [line]
     let end = extent(b)
     let depth: i64 = 1
     while b.at < end {
@@ -152,8 +154,9 @@ fn raw(mut b: Body, head: str, line: u64) -> Node {
         for _ in 0..std.num.max(if t.starts_with("}") { depth - 1 } else { depth }, 0).to_u64() { pad.push("    ") }
         depth += depth_change(t, false)
         kept.push("$pad$t")
+        from.push(b.lines[b.at - 1].line)
     }
-    Node.Raw { lines: move kept, line }
+    Node.Raw { lines: move kept, from: move from, line }
 }
 
 /// Nodes up to the closing `}`, and that closing line.
@@ -497,7 +500,7 @@ fn check_names(nodes: Vec<Node>, outer: Vec<str>, own: Vec<str>, armed: Vec<str>
         let seen = outer.clone()
         add_all(mut seen, here)
         match n {
-            .Raw { lines, line } => { for v in declared(lines[0], line) { new_name(v, outer, held, line)?; add(mut here, v.clone()) } }
+            .Raw { lines, line, .. } => { for v in declared(lines[0], line) { new_name(v, outer, held, line)?; add(mut here, v.clone()) } }
             .Stmt { text, line } => {
                 if starts_word(text, "defer") { add_all(mut held, uses(tail(text, 6))) }
                 if leaves(text) { new_names(opened_by(text, line), seen, line)? }

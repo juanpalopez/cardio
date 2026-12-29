@@ -24,7 +24,7 @@ fn read(source: str, known: Vec<Sig>, auto: Option<Auto>) -> Unit fails { Bad } 
         let l = r.lines[r.at].clone()
         if quoted(l, mut within) {
             r.at += 1
-            u.gaps[u.gaps.len() - 1].push(move l)
+            u.gaps[u.gaps.len() - 1].push(at(l, r.at))
             continue
         }
         if l.starts_with("async fn ") || l.starts_with("pub async fn ") {
@@ -53,7 +53,7 @@ fn read(source: str, known: Vec<Sig>, auto: Option<Auto>) -> Unit fails { Bad } 
             cx = "cardio.Cx<${l[6..arrow].clone().trim()}, ${tail(l, arrow + 4).trim()}>"
             continue
         }
-        if !l.trim().is_empty() && (!l.starts_with("//") || l.starts_with("///")) { u.gaps[u.gaps.len() - 1].push(move l) }
+        if !l.trim().is_empty() && (!l.starts_with("//") || l.starts_with("///")) { u.gaps[u.gaps.len() - 1].push(at(l, r.at)) }
     }
     move u
 }
@@ -95,7 +95,8 @@ fn tell(mut units: Vec<Unit>, i: u64, name: str, needs: Vec<str>) {
 
 /// How every translation starts.
 const WRITTEN: str = "// Written by cardio_await"
-fn write(mut u: Unit) -> str fails { Bad } {
+/// The translated lines, which [[at]] gave their source lines.
+fn write(mut u: Unit) -> Vec<str> fails { Bad } {
     let out: Vec<str> = ["$WRITTEN. Edit the .ablood file instead."]
     for i in 0..u.fns.len() {
         // A doc comment right above belongs to the function that makes the wait.
@@ -108,11 +109,11 @@ fn write(mut u: Unit) -> str fails { Bad } {
     out.push("")
     if u.auto is .Some(a) {
         for i in 0..u.group.len() {
-            let code = std.text.join(group_code(u.group[i].0, a, u.sigs, u.group[i].1)?, "\n")
+            let code = at(std.text.join(group_code(u.group[i].0, a, u.sigs, u.group[i].1)?, "\n"), u.group[i].1)
             for k in 0..out.len() { if out[k] == "async enum $i" { out[k] = code.clone() } }
         }
     }
-    std.text.join(out, "\n")
+    move out
 }
 fn set_stop(mut sigs: Vec<Sig>, name: str, needs: Vec<str>) {
     for i in 0..sigs.len() { if sigs[i].name == "${name}_cancel" { sigs[i].needs = needs.clone() } }
@@ -150,7 +151,8 @@ pub fn known_from(source: str, others: Vec<str>) -> Vec<Sig> {
 }
 
 /// A file to translate or to read headers from. The text that comes out of [[translate_all]] has the same path.
-pub struct File { path: str, text: str }
+/// `from`: for each line of a translation the source line it is for, or 0.
+pub struct File { path: str, text: str, from: Vec<u64> = [] }
 /// A refusal in a file. Line 0 stands for the whole file.
 pub struct Refusal { path: str, line: u64, why: str }
 
@@ -236,7 +238,7 @@ pub fn translate_all(files: Vec<File>) -> (Vec<File>, Vec<Refusal>) {
     for i in 0..units.len() {
         let here = home == .Some(i)
         match try finish(mut units[i], if here || tests == .Some(i) { auto } else { .None }, texts, main_in is .Some(_), !here) {
-            .Ok(text) => out.push(File { path: from[i].clone(), text })
+            .Ok(made) => { let (text, lines) = unmarked(made); out.push(File { path: from[i].clone(), text: move text, from: move lines }) }
             .Err(b) => bad.push(Refusal { path: from[i].clone(), line: b.line, why: b.why.clone() })
         }
     }
@@ -278,11 +280,13 @@ fn home_unit(units: Vec<Unit>, from: Vec<str>, files: Vec<File>, main_in: Option
     for tests in [false, true] { for i in 0..units.len() { if units[i].space == a.home && from[i].ends_with("_tests.ablood") == tests { return .Some(i) } } }
     .None
 }
-priv fn finish(mut u: Unit, auto: Option<Auto>, texts: Vec<str>, has_main: bool, tests: bool) -> str fails { Bad } {
+priv fn finish(mut u: Unit, auto: Option<Auto>, texts: Vec<str>, has_main: bool, tests: bool) -> Vec<str> fails { Bad } {
     let more = match auto { .Some(a) => program_code(a, u.sigs, texts, has_main, tests)?, .None => [] }
     let text = write(mut u)?
     if more.is_empty() { return move text }
-    "$text\n${std.text.join(more, "\n")}\n"
+    text.push(std.text.join(more, "\n"))
+    text.push("")
+    move text
 }
 
 const HELP: str = "Translates `async fn` and `await` into plain Blood, for the Cardio library.
@@ -362,8 +366,8 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } 
         if !a.ends_with(".ablood") && !a.ends_with(".blood") { std.sys.Stdio.eprintln("$a isn't a command or a Blood file\n\n$HELP"); std.sys.Process.exit(2) }
         files.push(File { path: a.clone(), text: std.sys.Fs.read_text(a)? })
     }
+    let all: Vec<(str, File)> = []
     let (done, refused) = if names.is_empty() {
-        let all: Vec<(str, File)> = []
         walk(".", ".", mut all)?
         translate_project(all)
     } else { translate_all(files) }
@@ -382,10 +386,42 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } 
     }
     if bad { std.sys.Process.exit(1) }
     if then.is_empty() { return }
-    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str("blood"))]
-    for a in then { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
-    match std.sys.run_raw_inherit(std.sys.RawCommand { argv: move argv, cwd: "" }, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false })? {
-        .Code { code } => std.sys.Process.exit(code)
-        _ => std.sys.Process.exit(1)
+    let places = Places { files: [], file: .None, shown: 0 }
+    for f in done { for s in all { if s.1.path == f.path { places.files.push(Origin { path: target(f.path), source: s.1.text.split("\n"), made: f.text.split("\n"), from: f.from.clone() }) } } }
+    let code = call(then, mut places)?
+    std.sys.Process.exit(code)
+}
+
+/// Runs `blood` and shows its messages with places in the sources. What a program itself prints is left alone.
+fn call(args: Vec<str>, mut places: Places) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command("blood")
+    for a in args { std.sys.arg(mut cmd, a) }
+    let runs = args[0] == "run"
+    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: if runs { .Inherit } else { .Capture }, stderr: if runs { .Capture } else { .MergeStdout }
+        own_group: false, reset_sigpipe: false
+    })?
+    let read: Result<(), std.sys.IoError> = try pass_all(mut c, runs, mut places)
+    let end = c.close_exit()?
+    read?
+    match end { .Code { code } => code, _ => 1 }
+}
+fn pass_all(mut c: std.sys.IoChild, runs: bool, mut places: Places) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let rest = std.bytes.Bytes.new()
+    loop {
+        let more = std.bytes.Bytes.new()
+        let n = if runs { c.read_stderr_some(mut more)? } else { c.read_stdout_some(mut more)? }
+        for b in more.view_of() {
+            if b != '\n' { rest.push_byte(b); continue }
+            pass_on(rest, true, runs, mut places)?
+            rest = std.bytes.Bytes.new()
+        }
+        if n == 0 { break }
     }
+    if rest.len() > 0 { pass_on(rest, false, runs, mut places)? }
+}
+priv fn pass_on(line: std.bytes.Bytes, ends: bool, runs: bool, mut places: Places) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let text = places.line(std.text.from_utf8_lossy(line.view_of())) ?? return
+    let out = "$text${if ends { "\n" } else { "" }}"
+    if runs { std.sys.Stdio.write_err_bytes(out)? } else { std.sys.Stdio.write_out(out)? }
 }

@@ -7,7 +7,7 @@ const HEAD: str = "namespace app\ntasks Job -> str\nasync fn other(n: u64) -> u6
 fn translate(source: str, known: Vec<Sig>) -> str fails { Bad } {
     let units: Vec<Unit> = [read(source, known, .None)?]
     settle_stops(mut units)
-    write(mut units[0])?
+    unmarked(write(mut units[0])?).0.clone()
 }
 
 /// Expects `body`, the lines of an `async fn`, to be refused at its line `line` for a reason with `why` in it.
@@ -94,7 +94,7 @@ test "cancelling needs what the waits in other files need, and no more" {
     let two = "namespace lib\ntasks app.Job -> str\npub async fn b() -> () needs { std.sys.Clock, std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {\n    await cardio.sleep(1)\n    let c: cardio.Conn = await cardio.connect(x)?\n    c.close(mut cx)\n}\n"
     let units: Vec<Unit> = [read(one, known_from(one, [two.clone()]), .None)?, read(two, known_from(two, [one]), .None)?]
     settle_stops(mut units)
-    let text = write(mut units[0])?
+    let (text, _) = unmarked(write(mut units[0])?)
     assert text.contains("fn a_cancel(move state_: A, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {")
     assert text.contains("lib.b_cancel(move call_, mut cx)")
     assert text.contains("call_: lib.B }")
@@ -225,3 +225,30 @@ test "the bracket that closes one in a string isn't looked for outside it" {
     assert closing(l, 10) is .None
     assert closing(l, 3) == .Some(l.len() - 1)
 }
+
+/// The number of the made line that has `code`.
+fn made_line(f: File, code: str) -> u64 {
+    let lines = f.text.split("\n")
+    for i in 0..lines.len() { if lines[i].contains(code) { return i + 1 } }
+    0
+}
+
+test "Blood's messages point at the source" {
+    let source = "namespace app\n\n// A comment.\nasync fn main() {\n    let k = await two(1)\n    // Another.\n    let all = [\n        k,\n        nope\n    ]\n    cx.spawn(two(gone))\n}\nasync fn two(n: u64) -> u64 { n * bad }\nfn plain() -> u64 { wrong }\n"
+    let (done, bad) = translate_all([File { path: "app/m.ablood", text: source.clone() }])
+    assert bad.is_empty()
+    let made = done[0].text.split("\n")
+    let places = Places { files: [Origin { path: "app/m.blood", source: source.split("\n"), made: made.clone(), from: done[0].from.clone() }], file: .None, shown: 0 }
+    for (code, line, column) in [("nope", 9u64, 9u64), ("gone", 11u64, 18u64), ("bad", 13u64, 35u64), ("wrong", 14u64, 21u64)] {
+        let at = made_line(done[0], code)
+        let c = (made[at - 1].find(code) ?? 0) + 1
+        same_text(places.line("[load] rejected (app/m.blood) at app/m.blood:$at:$c") ?? "", "[load] rejected (app/m.blood) at app/m.ablood:$line:$column")
+        same_text(places.line("$at | ${made[at - 1]}") ?? "", "$line | ${source.split("\n")[line - 1]}")
+        // Said twice, shown once.
+        assert places.line("$at | ${made[at - 1]}") is .None
+    }
+    // What nobody wrote, and other files, stay as they are.
+    let own = made_line(done[0], "enum AsyncTask")
+    for l in ["at app/m.blood:$own:3", "$own | pub linear", "  --> other/m.blood:5:1", "5 | let x", "see m.blood", "x.blood:"] { same_text(places.line(l) ?? "", l) }
+}
+fn same_text(got: str, want: str) needs { std.test.Asserts } { if got != want { std.test.fail_msg("got:  $got\nwant: $want") } }
