@@ -271,18 +271,58 @@ test "a wait can move to another task halfway" {
 
 test "waking a task many times before it runs counts once" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
-        let (r, _) = play({ turn, mut _kids, mut cx =>
-            if turn == 0 {
-                for _ in 0..5 { cx.wake(cx.me()) }
-                let _ = cx.spawn_detached(nap(1, 0))
+        let steps: u64 = 0
+        cardio.run(Counted { main: .None, nap: cardio.sleep(std.time.millis(10)) }, { move c, mut cx =>
+            let Counted { main, nap } = move c
+            if main is .Some(id) {
+                match cardio.sleep_step(move nap, mut cx) {
+                    .Wait(nap) => cardio.Step.Wait(Counted { main: .Some(id), nap: move nap })
+                    .Done(_) => { cx.wake(id); cardio.Step.Done(()) }
+                }
+            } else {
+                steps += 1
+                if steps == 1 {
+                    for _ in 0..5 { cx.wake(cx.me()) }
+                    let _ = cx.spawn_detached(Counted { main: .Some(cx.me()), nap: cardio.sleep(std.time.millis(10)) })
+                }
+                if steps == 3 { cardio.sleep_cancel(move nap, mut cx); cardio.Step.Done(()) }
+                else { cardio.Step.Wait(Counted { main: .None, nap: move nap }) }
             }
-            // The nap ran between the first and the second of these turns.
-            if turn == 2 { return Next.End(cx.live()) }
-            Next.Again
-        })?
-        assert r == .Some(1)
+        }, { move c, mut cx => let Counted { nap, .. } = move c; cardio.sleep_cancel(move nap, mut cx) })?
+        // The third step came from the other task, not from an extra wake.
+        assert std.sys.Clock.now() == 10_000_000
     }
 }
+/// The main task, or one that wakes `main` after its nap.
+struct Counted { main: Option<cardio.TaskId>, nap: cardio.Sleep }
+
+test "tasks that are always ready are preferred, but nobody waits long" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let late: u64 = 5000
+        let runs: u64 = 0
+        let left = late
+        let main: Option<cardio.TaskId> = .None
+        cardio.run(Busy.Start, { move b, mut cx =>
+            match b {
+                .Start => {
+                    main = .Some(cx.me())
+                    for _ in 0..1000 { let _ = cx.spawn_detached(Busy.Greedy) }
+                    for _ in 0..late { let _ = cx.spawn_detached(Busy.Late) }
+                    cardio.Step.Wait(Busy.End)
+                }
+                .Greedy => { runs += 1; cx.wake(cx.me()); cardio.Step.Wait(Busy.Greedy) }
+                .Late => { left -= 1; if left == 0 { if main is .Some(id) { cx.wake(id) } }; cardio.Step.Done(()) }
+                .End => cardio.Step.Done(())
+            }
+        }, { move _b, mut _cx => () })?
+        // At most this many rounds of 1,024 runs, with 256 of each for the line.
+        assert runs <= ((late + 1000) / 256 + 2) * 1024
+        // First in, first out would have run each busy task about once.
+        assert runs > 5 * 1000
+    }
+}
+@derive(Copy)
+enum Busy { Start, Greedy, Late, End }
 
 test "a task that is always ready doesn't hold up timers or other tasks" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {

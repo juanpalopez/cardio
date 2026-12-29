@@ -16,9 +16,10 @@ pub struct Cancelled {}
 /// [[Handle.cancel]].
 pub linear struct Handle { priv task: TaskId }
 
-/// `live` until the task has finished or been cancelled. `held` while its [[Handle]] exists.
+/// `live` until the task has finished or been cancelled. `held` while its [[Handle]] exists. `ran` is the
+/// round of the [[ReadyQueue]] in which the task last ran.
 @derive(Copy)
-priv struct Slot { gen: u32, joiner: u32, queued: bool, live: bool, held: bool }
+priv struct Slot { gen: u32, joiner: u32, ran: u32, queued: bool, live: bool, held: bool }
 
 /// A task, or what is left of it while its handle exists. `Empty` also while the task is stepped.
 priv enum Cell<S, R> { Empty, Live { s: S }, Finished { r: R }, Stopped }
@@ -63,7 +64,7 @@ pub fn Cx.wake<S: ?Discard, R>(mut cx: Cx<S, R>, id: TaskId) {
 @inline
 priv fn wake_slot<S: ?Discard, R>(mut cx: Cx<S, R>, slot: u32) {
     let i = slot.to_u64()
-    if !cx.slots[i].queued { cx.slots[i].queued = true; push_ready(mut cx.ready, slot) }
+    if !cx.slots[i].queued { cx.slots[i].queued = true; push_ready(mut cx.ready, slot, cx.slots[i].ran) }
 }
 
 /// Starts a task. It first runs after the running step returns.
@@ -89,7 +90,7 @@ priv fn start<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, mov
         old
     } else {
         cx.cells.push_linear(.Live(move task))
-        cx.slots.push(Slot { gen: 0, joiner: NOBODY, queued: false, live: true, held })
+        cx.slots.push(Slot { gen: 0, joiner: NOBODY, ran: not_run(cx.ready), queued: false, live: true, held })
         (cx.slots.len() - 1).to_u32()
     }
     wake_slot(mut cx, slot)
@@ -182,5 +183,6 @@ priv fn release<S: ?Discard, R>(mut cx: Cx<S, R>, slot: u32) {
     cx.slots[i].gen = cx.slots[i].gen.wrapping_add(1)
     cx.slots[i].held = false
     cx.slots[i].joiner = NOBODY
+    cx.slots[i].ran = not_run(cx.ready)
     cx.free.push(slot)
 }

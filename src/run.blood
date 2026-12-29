@@ -56,6 +56,7 @@ priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
         while pop_ready(mut cx.ready) is .Some(slot) {
             let i = slot.to_u64()
             cx.slots[i].queued = false
+            cx.slots[i].ran = cx.ready.round
             if !cx.slots[i].live { continue }
             cx.current = slot
             let task: Cell<S, R> = std.mem.replace(mut cx.cells[i], .Empty)

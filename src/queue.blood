@@ -1,24 +1,46 @@
-/// The order in which ready tasks run. The loop knows only `push` and `pop`, so another order is a
-/// change to this file alone.
+/// The order in which ready tasks run. The loop knows only `push_ready` and `pop_ready`, and each
+/// slot keeps the round its task last ran in; another order is a change to this file.
+///
+/// Tasks run in rounds. A round first runs up to `OLDEST` tasks that have waited longest. The rest of
+/// its `ROUND` runs prefer tasks that already ran in it and are ready again, because what they use is
+/// still in the CPU's caches. However busy those are, a task with `n` others before it in the line
+/// starts within `n / OLDEST + 2` rounds.
 namespace cardio
 
-/// First in, first out: every ready task runs once before one that was woken meanwhile runs again.
-priv struct ReadyQueue { now: Vec<u32>, at: u64, next: Vec<u32> }
+priv const ROUND: u64 = 1024
+priv const OLDEST: u64 = 256
 
-priv fn new_queue() -> ReadyQueue { ReadyQueue { now: [], at: 0, next: [] } }
+/// `again` holds ready tasks that already ran in this round, `line` all others, both oldest first.
+priv struct ReadyQueue { again: std.VecDeque<u32>, line: std.VecDeque<u32>, round: u32, runs: u64 }
 
+priv fn new_queue() -> ReadyQueue {
+    ReadyQueue { again: std.VecDeque.new<u32>(), line: std.VecDeque.new<u32>(), round: 1, runs: 0 }
+}
+
+/// A round that is not the current one, for a task that has not run yet.
 @inline
-priv fn push_ready(mut q: ReadyQueue, slot: u32) { q.next.push(slot) }
+priv fn not_run(q: ReadyQueue) -> u32 { q.round.wrapping_sub(1) }
 
+/// `ran` is the round in which the task last ran.
+@inline
+priv fn push_ready(mut q: ReadyQueue, slot: u32, ran: u32) {
+    if ran == q.round { q.again.push_back(slot) } else { q.line.push_back(slot) }
+}
+
+/// The next task. It runs in round `q.round`.
 @inline
 priv fn pop_ready(mut q: ReadyQueue) -> Option<u32> {
-    if q.at == q.now.len() {
-        if q.next.is_empty() { return .None }
-        q.now.clear()
-        std.mem.swap(mut q.now, mut q.next)
-        q.at = 0
-    }
-    let slot = q.now[q.at]
-    q.at += 1
-    .Some(slot)
+    if q.runs == ROUND { next_round(mut q) }
+    let next: Option<u32> = if q.runs < OLDEST { q.line.pop_front() } else { .None }
+    if next.is_none() { next = q.again.pop_front() }
+    if next.is_none() { next = q.line.pop_front() }
+    if next.is_none() { next_round(mut q) } else { q.runs += 1 }
+    next
+}
+
+/// Whoever is ready again goes to the line, behind those that wait there.
+priv fn next_round(mut q: ReadyQueue) {
+    q.round = q.round.wrapping_add(1)
+    q.runs = 0
+    while q.again.pop_front() is .Some(slot) { q.line.push_back(slot) }
 }
