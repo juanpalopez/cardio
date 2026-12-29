@@ -7,7 +7,7 @@ An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio doe
 Early days: tasks, joins, timers, cancellation, TCP and waiting for several things at once work. Channels, several CPUs and the optional `await` translator are next. Needs Blood 0.0.26.
 
 ```sh
-blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net
+blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net
 ```
 
 ## A task is a step function
@@ -88,3 +88,5 @@ In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every functio
 ## Working on Cardio
 
 `blood test` runs all tests. The programs in the docs live in `examples/docs` and `examples/echo`; change a page and its program together, or a test fails.
+
+To release a version, change `version` in `package.blood` and the `blood pkg add` lines in the docs (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.

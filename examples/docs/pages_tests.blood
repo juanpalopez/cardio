@@ -21,3 +21,19 @@ test "every piece of Blood code in the pages is in a program here" {
         assert found >= 7
     }
 }
+
+test "the pages install the version in package.blood" {
+    provide { std.sys.SystemFs } {
+        let version = std.sys.Fs.read_text("package.blood")?.split("version: \"")[1].split("\"")[0]
+        let found: u64 = 0
+        for page in PAGES {
+            let parts = std.sys.Fs.read_text(page)?.split("blood pkg add ")
+            for i in 1..parts.len() {
+                let line = parts[i].split("\n")[0]
+                if !line.starts_with("github:juanpalopez/cardio@v$version ") { std.test.fail_msg("$page doesn't install v$version: blood pkg add $line") }
+                found += 1
+            }
+        }
+        assert found >= 2
+    }
+}
