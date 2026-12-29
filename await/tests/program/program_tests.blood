@@ -9,6 +9,7 @@ test "started tasks give their results" {
         assert run_at_once(at_once(true))? == 137
         assert run_at_once(at_once(false))? == 136
         assert "${run_half(half(12))?}" == "6"
+        same("a ${"b${run_half(half(4))?}"})", ("a b2)"))
         assert run_mixed(mixed(50))? == "2 40 1 3 10 50"
         assert run_mixed(mixed(5))? == "2 40 1 3 0 50"
     }
@@ -23,6 +24,8 @@ test "a failure reaches the one that awaits, as it was" {
         assert lost is .None
     }
 }
+fn later(a: u64, b: u64) -> u64 { a + b }
+fn same(got: str, want: str) needs { std.test.Asserts } { assert got == want }
 fn why(n: u64) -> str needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } {
     try { run_either(either(n))? } catch {
         Bad.Odd => "odd"
@@ -44,12 +47,17 @@ test "tasks nobody awaits outlive the one that started them, unless it is cancel
 test "tasks on several workers" {
     provide { std.tasks.PoolTasks, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Null } {
         assert run_sum_on(4, sum(13))? == 91
+        same("${run_half(half(12))?} and ${run_half_on(later(1, 1), half(6))?} x", ("6 and 3 x"))
     }
 }
 
 
 pub fn run_half(move first: Half) -> u64 needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { Bad, cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
     let out = cardio.run(AsyncTask.Half { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .Half { v } => move v?, _ => fail cardio.Cancelled {} }
+}
+pub fn run_half_on(workers: u64, move first: Half) -> u64 needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio, std.tasks.Tasks } fails { Bad, cardio.Cancelled, cardio.Stuck, std.sys.IoError } requires workers > 0 {
+    let out = cardio.run_on(workers, AsyncTask.Half { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
     match move out { .Half { v } => move v?, _ => fail cardio.Cancelled {} }
 }
 

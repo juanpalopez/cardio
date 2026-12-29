@@ -9,6 +9,7 @@ test "started tasks give their results" {
         assert cardio.run(at_once(true))? == 137
         assert cardio.run(at_once(false))? == 136
         assert "${cardio.run(half(12))?}" == "6"
+        same("a ${"b${cardio.run(half(4))?}"})", ("a b2)"))
         assert cardio.run(mixed(50))? == "2 40 1 3 10 50"
         assert cardio.run(mixed(5))? == "2 40 1 3 0 50"
     }
@@ -24,6 +25,8 @@ test "a failure reaches the one that awaits, as it was" {
         assert lost is .None
     }
 }
+fn later(a: u64, b: u64) -> u64 { a + b }
+fn same(got: str, want: str) needs { std.test.Asserts } { assert got == want }
 fn why(n: u64) -> str needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } {
     try { cardio.run(either(n))? } catch {
         Bad.Odd => "odd"
@@ -47,5 +50,6 @@ test "tasks nobody awaits outlive the one that started them, unless it is cancel
 test "tasks on several workers" {
     provide { std.tasks.PoolTasks, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Stdio.Null } {
         assert cardio.run_on(4, sum(13))? == 91
+        same("${cardio.run(half(12))?} and ${cardio.run_on(later(1, 1), half(6))?} x", ("6 and 3 x"))
     }
 }

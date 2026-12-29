@@ -219,3 +219,9 @@ test "names in the translation don't meet" {
     program_refused("async fn a(n: u64) {}\nasync fn a_on(n: u64) {}\nasync fn main() {\n    let x = cx.spawn(a_on(1))\n    let y = cx.spawn_on(0, a(1))\n}\n", 0, "rename")
     program_refused("async fn a() {\n    cx.spawn(\n        a())\n}\n", 3, "on the same line")
 }
+
+test "the bracket that closes one in a string isn't looked for outside it" {
+    let l = "say(\"$${run(e(4))} x\")"
+    assert closing(l, 10) is .None
+    assert closing(l, 3) == .Some(l.len() - 1)
+}

@@ -79,7 +79,7 @@ pub fn rewrite(text: str, home: str, sigs: Vec<Sig>, tests: bool, mut a: Auto) -
             let open = k + what.len() - 1
             let on = what.ends_with("_on(")
             let at = open + 1
-            if on { at = split_at(l, open, kind == 'h') ?? fail Bad { line: i + 1, why: "write the worker and the call it runs on this line" } }
+            if on { at = split_at(l, open) ?? fail Bad { line: i + 1, why: "write the worker and the call it runs on this line" } }
             if stands(l, at, "move ") { at += 5 }
             let call = callee_at(l, at)
             let known = !call.is_empty() && sigs.any({ s => s.name == "${call}_step" })
@@ -91,7 +91,9 @@ pub fn rewrite(text: str, home: str, sigs: Vec<Sig>, tests: bool, mut a: Auto) -
             }
             if sigs.any({ s => s.name == call && !s.generics.is_empty() }) { fail Bad { line: i + 1, why: "`$call` works with many types, so it can't be a task by itself: call it in an `async fn`" } }
             // With functions of its own behind the call, the loop is written by hand.
-            if runs && closing(l, at + call.len()) is .Some(end) && tail(l, end + 1).trim().starts_with(",") { continue }
+            // From the call on, so that this also reads a call inside a string.
+            let rest = tail(l, at)
+            if runs && closing(rest, call.len()) is .Some(end) && tail(rest, end + 1).trim().starts_with(",") { continue }
             let whole = full(own, call)
             let dot = last_dot(whole)
             let (space, fun) = (whole[0..dot].clone(), tail(whole, dot + 1))
@@ -125,9 +127,7 @@ fn last_dot(t: str) -> u64 {
     out
 }
 /// Where the second argument of the call opened at `open` starts.
-/// `text`: the call is in a string.
-fn split_at(l: str, open: u64, text: bool) -> Option<u64> {
-    if text { let comma: Option<u64> = try l.find_from(", ", open); return match comma { .Some(c) => .Some(c + 2), .None => .None } }
+fn split_at(l: str, open: u64) -> Option<u64> {
     let comma = find_top(tail(l, open + 1), ", ", 0) ?? return .None
     .Some(open + 1 + comma + 2)
 }
