@@ -46,6 +46,6 @@ The threads need the capability `Scheduler`, which is part of the [install comma
 - **Up to 512 threads work at once**, as in Tokio. More work waits in line.
 - **Every piece of work starts a new thread.** In our measurements that took about 0.09 ms from start to result. For many small pieces, start one thread and send it the work through a [channel](channels.md#other-threads).
 - **A trap in the work ends the program**, as it does anywhere in Blood.
-- **If the system has no thread left**, the step does the work itself and the other tasks wait meanwhile.
+- **If the system has no thread left**, the step does the work itself and the other tasks wait meanwhile. Work that then has to wait for a [channel](channels.md#other-threads) can't go on, because the task at the other end can't run. It traps with `this_thread_may_block` instead of hanging.
 
 Next: [Testing](testing.md)

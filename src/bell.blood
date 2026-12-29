@@ -5,20 +5,25 @@ namespace cardio
 priv const BELL: u64 = 0xffff_ffff_0000_0000
 
 /// What other threads leave for the loop. `outside` counts those who can still leave something: while
-/// there are any, a loop in which all tasks wait isn't stuck. `ended` counts blocking work that has ended.
-priv struct Letters { wakes: Vec<TaskId>, outside: u64, ended: u64 }
+/// there are any, a loop in which all tasks wait isn't stuck. `ended` counts blocking work that has ended. `over` is
+/// set when the loop has ended.
+priv struct Letters { wakes: Vec<TaskId>, outside: u64, ended: u64, over: bool }
 
-/// Held by whoever may wake a task from another thread. Each counts in `outside`.
-priv linear struct Bell { letters: Shared<Mutex<Letters>>, waker: std.sys.Waker }
+/// Held by whoever may wake a task from another thread. Each counts in `outside`. `thread` is
+/// the one that the loop runs on.
+priv linear struct Bell { letters: Shared<Mutex<Letters>>, waker: std.sys.Waker, thread: u64 }
 
-priv fn new_letters() -> Shared<Mutex<Letters>> { Shared.new_mutex(Letters { wakes: [], outside: 0, ended: 0 }) }
+priv fn new_letters() -> Shared<Mutex<Letters>> { Shared.new_mutex(Letters { wakes: [], outside: 0, ended: 0, over: false }) }
 
 priv fn new_bell<S: ?Discard, R>(mut cx: Cx<S, R>) -> Bell fails { std.sys.IoError } {
     if cx.poller.is_empty() { fail std.sys.io(std.sys.IoKind.Invalid, "no running loop") }
     let waker = cx.poller[0].waker(std.sys.Token { raw: BELL })?
     Shared.with_mutex(cx.letters) { mut l => l.outside += 1 }
-    Bell { letters: cx.letters.share(), waker: move waker }
+    Bell { letters: cx.letters.share(), waker: move waker, thread: std.perf.thread_id() }
 }
+
+/// Whether this is the thread of the loop, and the loop still runs.
+priv fn rings_here(b: Bell) -> bool { b.thread == std.perf.thread_id() && !Shared.with_mutex(b.letters, { mut l => l.over }) }
 
 /// Wakes a task of the loop.
 priv fn ring(b: Bell, id: TaskId) {
@@ -28,7 +33,7 @@ priv fn ring(b: Bell, id: TaskId) {
 
 /// Gives the bell up. The loop looks again whether it is stuck now.
 priv fn drop_bell(move b: Bell, ended: u64) {
-    let Bell { letters, waker } = move b
+    let Bell { letters, waker, .. } = move b
     Shared.with_mutex(letters) { mut l => l.outside -= 1; l.ended += ended }
     waker.wake()
     waker.release()

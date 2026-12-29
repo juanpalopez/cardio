@@ -444,3 +444,59 @@ test "a wait that moved to another task wakes that one" {
         assert cardio.run(Moved.Start { nap: cardio.sleep(std.time.millis(20)) }, { move m, mut cx => moved_step(move m, mut cx) }, { move m, mut cx => moved_cancel(move m, mut cx) })? == 321
     }
 }
+
+/// A thread and a task want the only item. The thread came first.
+linear enum Last {
+    Start
+    Nap { nap: cardio.Sleep, tx: cardio.Sender<u64>, rx: cardio.Receiver<u64> }
+    Take { rx: cardio.Receiver<u64>, w: cardio.Recv<u64> }
+    /// Waits for the thread, so that its end wakes this task and not the other.
+    Work { b: cardio.Blocking<End, u64> }
+}
+
+fn last_step(move l: Last, mut cx: cardio.Cx<Last, bool>) -> cardio.Step<Last, bool> needs { std.sys.Threads, std.sys.Clock } {
+    let now = move l
+    loop {
+        match move now {
+            .Start => {
+                let (tx, rx) = cardio.channel<u64>(1)
+                let e = End.Rx { rx: rx.to_thread(mut cx) ?? cardio.lost<cardio.ThreadReceiver<u64>>(), quit: 1 }
+                let _ = cx.spawn_detached(.Work { b: cardio.blocking<End, u64>(move e) })
+                now = .Nap { nap: cardio.sleep(std.time.millis(30)), tx: move tx, rx: move rx }
+            }
+            .Nap { nap, tx, rx } => match move cardio.sleep_step(move nap, mut cx) {
+                .Wait(nap) => { return .Wait(.Nap { nap: move nap, tx: move tx, rx: move rx }) }
+                .Done(_) => {
+                    assert tx.try_send(9, mut cx).is_ok()
+                    tx.close(mut cx)
+                    // The thread needs a moment to wake up, so this most likely gets in line.
+                    let w = cardio.recv(rx)
+                    now = .Take { rx: move rx, w: move w }
+                }
+            }
+            .Take { rx, w } => match move cardio.recv_step(move w, mut cx) {
+                .Wait(w) => { return .Wait(.Take { rx: move rx, w: move w }) }
+                .Done(v) => { rx.close(mut cx); return .Done(v.is_none()) }
+            }
+            .Work(b) => match move cardio.blocking_step(move b, mut cx, { move job => job.run(thread_end) }) {
+                .Wait(b) => { return .Wait(.Work { b: move b }) }
+                .Done(_) => { return .Done(true) }
+            }
+        }
+    }
+}
+
+fn last_cancel(move l: Last, mut cx: cardio.Cx<Last, bool>) {
+    match move l {
+        .Start => ()
+        .Nap { nap, tx, rx } => { cardio.sleep_cancel(move nap, mut cx); tx.close(mut cx); rx.close(mut cx) }
+        .Take { rx, w } => { cardio.recv_cancel(move w, mut cx); rx.close(mut cx) }
+        .Work(b) => cardio.blocking_cancel_with(move b, mut cx, { move e, mut _cx => close_end(move e) })
+    }
+}
+
+test "a thread that takes the last item wakes the tasks still in line" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live } {
+        for _ in 0..5 { assert cardio.run(Last.Start, { move l, mut cx => last_step(move l, mut cx) }, { move l, mut cx => last_cancel(move l, mut cx) })? }
+    }
+}

@@ -41,6 +41,7 @@ pub fn run<S: std.Storable + ?Discard, R: std.Storable>(
     }
     let Cx { cells, socks, letters, crew, .. } = move cx
     drop_crew(move crew)
+    Shared.with_mutex(letters) { mut l => l.over = true }
     Shared.release_mutex(move letters)
     drop_socks(move socks)
     for c in move cells { match move c { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () } }

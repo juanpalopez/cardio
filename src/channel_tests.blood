@@ -350,8 +350,9 @@ test "a busy channel leaves other tasks their turn" {
 /// Each of these must be used up exactly once.
 linear struct Item { id: u64 }
 
-/// How often each item ended, by its number, and all that were received, in order.
-struct Tally { ended: Vec<u64>, got: Vec<u64>, back: u64, dropped: u64 }
+/// How often each item ended, by its number, and all that were received, in order. `over` once a receiver was
+/// told that no more will come.
+struct Tally { ended: Vec<u64>, got: Vec<u64>, back: u64, dropped: u64, over: bool }
 
 /// `n` items per sender.
 const EACH: u64 = 30
@@ -427,8 +428,8 @@ fn wild_step(move j: Wild, tally: Shared<Mutex<Tally>>, mut rng: std.rand.Rng, m
             let now = match move w { .Some(w) => move w, .None => cardio.timeout(some_ms(mut rng, 6), cardio.recv(rx)) }
             match move (try cardio.timeout_step(move now, mut cx, cardio.recv_step<Item, Wild, ()>, cardio.recv_cancel<Item, Wild, ()>)) {
                 .Ok(.Wait(w)) => { return .Wait(.Get(WildGet { rx: move rx, left, nap: .None, w: .Some(move w) })) }
-                .Ok(.Done(.Some(x))) => { let id = used(move x, tally); Shared.with_mutex(tally) { mut t => t.got.push(id) } }
-                .Ok(.Done(.None)) => { close_wild(move rx, tally, mut cx); return .Done(()) }
+                .Ok(.Done(.Some(x))) => { let id = used(move x, tally); Shared.with_mutex(tally) { mut t => assert !t.over; t.got.push(id) } }
+                .Ok(.Done(.None)) => { Shared.with_mutex(tally) { mut t => t.over = true }; close_wild(move rx, tally, mut cx); return .Done(()) }
                 .Err(_) => ()
             }
             cx.wake(cx.me())
@@ -439,7 +440,7 @@ fn wild_step(move j: Wild, tally: Shared<Mutex<Tally>>, mut rng: std.rand.Rng, m
 }
 
 fn close_wild(move rx: cardio.Receiver<Item>, tally: Shared<Mutex<Tally>>, mut cx: cardio.Cx<Wild, ()>) {
-    rx.close_with(mut cx, { move x, mut _cx => let _ = used(move x, tally); Shared.with_mutex(tally) { mut t => t.dropped += 1 } })
+    rx.close_with(mut cx, { move x, mut _cx => let _ = used(move x, tally); Shared.with_mutex(tally) { mut t => assert !t.over; t.dropped += 1 } })
 }
 
 fn wild_cancel(move j: Wild, tally: Shared<Mutex<Tally>>, mut cx: cardio.Cx<Wild, ()>) {
@@ -473,7 +474,7 @@ test "in random programs every item ends exactly once, and each sender's items c
             let rng = std.rand.seeded(seed * 1000 + round)
             let senders = 1 + rng.below(5)
             let receivers = 1 + rng.below(5)
-            let tally = Shared.new_mutex(Tally { ended: Vec.filled<u64>(senders * EACH, 0), got: [], back: 0, dropped: 0 })
+            let tally = Shared.new_mutex(Tally { ended: Vec.filled<u64>(senders * EACH, 0), got: [], back: 0, dropped: 0, over: false })
             defer Shared.release_mutex(move tally)
             let begun = false
             let room = 1 + rng.below(4)
@@ -518,3 +519,125 @@ test "in random programs every item ends exactly once, and each sender's items c
     // All ways to end were really tried.
     assert received > 500 && back > 20 && dropped > 20
 }
+
+// ---- one task that steps several waits by hand ----
+
+/// Runs `play` as the only step of a program.
+fn by_hand(play: (mut cardio.Cx<u64, u64>) -> ()) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let _ = cardio.run(0u64, { move _s, mut cx => play(mut cx); cardio.Step.Done(0u64) }, { move _s, mut _cx => () })?
+}
+
+/// Steps a wait that must go on.
+fn still(move w: cardio.Recv<u64>, mut cx: cardio.Cx<u64, u64>) -> cardio.Recv<u64> {
+    match move cardio.recv_step(move w, mut cx) { .Wait(rest) => move rest, .Done(_) => { assert false; cardio.lost<cardio.Recv<u64>>() } }
+}
+
+/// Steps a wait that must end.
+fn ends(move w: cardio.Recv<u64>, mut cx: cardio.Cx<u64, u64>) -> Option<u64> {
+    match move cardio.recv_step(move w, mut cx) { .Done(v) => v, .Wait(rest) => { cardio.recv_cancel(move rest, mut cx); assert false; .None } }
+}
+
+test "a receiver waits while an item that was promised to another can still come back" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        by_hand({ mut cx =>
+            let (tx, rx) = cardio.channel<u64>(1)
+            let a = still(cardio.recv(rx), mut cx)
+            let b = still(cardio.recv(rx), mut cx)
+            assert tx.try_send(7, mut cx).is_ok()
+            tx.close(mut cx)
+            // One that was in line before, one that comes now, and one that doesn't wait.
+            b = still(move b, mut cx)
+            assert rx.try_recv(mut cx) is .Err(.Empty)
+            let c = still(cardio.recv(rx), mut cx)
+            let d = still(cardio.recv(rx), mut cx)
+            cardio.recv_cancel(move a, mut cx)
+            cardio.recv_cancel(move b, mut cx)
+            d = still(move d, mut cx)
+            assert ends(move c, mut cx) == .Some(7)
+            assert ends(move d, mut cx) is .None
+            assert rx.try_recv(mut cx) is .Err(.Closed)
+            rx.close(mut cx)
+        })?
+    }
+}
+
+test "whoever takes the last item of a closed channel wakes those still in line" {
+    for cancelled in [false, true] {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+            let kept = Shared.new_mutex<Vec<cardio.Recv<u64>>>(Vec.new_linear<cardio.Recv<u64>>())
+            let played: Option<Vec<str>> = try play(1, { turn, mut h, _log, mut cx =>
+                if turn == 0 {
+                    // The script itself is first in line, and a and b come after it.
+                    match move cardio.recv_step(cardio.recv(h.rxs[0]), mut cx) {
+                        .Wait(w) => Shared.with_mutex(kept) { mut k => k.push_linear(move w) }
+                        .Done(_) => { assert false }
+                    }
+                    let _ = cx.spawn_detached(get(h.rxs[0], "a", 0))
+                    let _ = cx.spawn_detached(get(h.rxs[0], "b", 0))
+                }
+                if turn == 1 { assert h.txs[0].try_send(7, mut cx).is_ok(); close_tx(mut h, mut cx) }
+                if turn == 3 {
+                    match move Shared.with_mutex(kept, { mut k => try k.pop_linear() }) {
+                        .Ok(w) => if cancelled {
+                            // Both are asleep. The item goes to a, which is cancelled too and passes it to b.
+                            cardio.recv_cancel(move w, mut cx)
+                        } else {
+                            match move cardio.recv_step(move w, mut cx) {
+                                .Done(v) => { assert v == .Some(7) }
+                                .Wait(w) => { cardio.recv_cancel(move w, mut cx); assert false }
+                            }
+                        }
+                        .Err(_) => { assert false }
+                    }
+                }
+                turn < 5
+            })
+            Shared.release_mutex_with(move kept) { move k => for w in move k { never_left(move w) } }
+            let log = played ?? ["failed"]
+            if cancelled { expect(log, ["30 a got 7", "30 a end", "30 b end"]) } else { expect(log, ["30 a end", "30 b end"]) }
+        }
+    }
+}
+fn never_left(move w: cardio.Recv<u64>) { assert false; never_left(move w) }
+
+test "try_recv wakes those still in line when it takes the last item" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        by_hand({ mut cx =>
+            let (tx, rx) = cardio.channel<u64>(2)
+            let a = still(cardio.recv(rx), mut cx)
+            assert tx.try_send(1, mut cx).is_ok()
+            assert tx.try_send(2, mut cx).is_ok()
+            tx.close(mut cx)
+            // Only the second is free.
+            assert rx.try_recv(mut cx) is .Ok(1)
+            assert rx.try_recv(mut cx) is .Err(.Empty)
+            assert ends(move a, mut cx) == .Some(2)
+            rx.close(mut cx)
+        })?
+    }
+}
+
+// ---- several loops ----
+
+test "a channel can go from one run to the next" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let (tx, rx) = cardio.channel<u64>(2)
+        let kept = Shared.new_mutex<Vec<cardio.Receiver<u64>>>(Vec.new_linear<cardio.Receiver<u64>>())
+        let first = Shared.new_mutex<Vec<cardio.Sender<u64>>>(Vec.new_linear<cardio.Sender<u64>>())
+        Shared.with_mutex(kept) { mut k => k.push_linear(move rx) }
+        Shared.with_mutex(first) { mut k => k.push_linear(move tx) }
+        let sent: Option<()> = try by_hand({ mut cx => match move Shared.with_mutex(first, { mut k => try k.pop_linear() }) {
+            .Ok(tx) => { assert tx.try_send(5, mut cx).is_ok(); tx.close(mut cx) }
+            .Err(_) => { assert false }
+        } })
+        let got: Option<()> = try by_hand({ mut cx => match move Shared.with_mutex(kept, { mut k => try k.pop_linear() }) {
+            .Ok(rx) => { assert ends(cardio.recv(rx), mut cx) == .Some(5); rx.close(mut cx) }
+            .Err(_) => { assert false }
+        } })
+        Shared.release_mutex_with(move kept) { move k => for r in move k { never_rx(move r) } }
+        Shared.release_mutex_with(move first) { move k => for t in move k { never_tx(move t) } }
+        assert sent is .Some(_) && got is .Some(_)
+    }
+}
+fn never_rx(move r: cardio.Receiver<u64>) { assert false; never_rx(move r) }
+fn never_tx(move t: cardio.Sender<u64>) { assert false; never_tx(move t) }

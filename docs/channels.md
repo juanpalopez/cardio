@@ -80,7 +80,7 @@ fn hang_up(move io: Ends, mut cx: cardio.Cx<Job, u64>) {
 
 ## How a channel ends
 
-- **When all senders are closed**, receivers get the items that are left, and then `.None`. Close the handles you don't need any more, as `Start` does above: a task that keeps a sender keeps the channel open.
+- **When all senders are closed**, receivers get the items that are left, and then `.None`. While the last item is promised to a receiver that hasn't taken it yet, the others go on waiting, because it comes back if that `recv` is cancelled. Close the handles you don't need any more, as `Start` does above: a task that keeps a sender keeps the channel open.
 - **When all receivers are closed**, items that are left are dropped, and every `send` gives its item back.
 - **Close a handle only after its waits have ended or were cancelled.** A `send` that outlives the last sender gives its item back.
 - **If all tasks wait for each other**, `run` fails with [`Stuck`](tasks.md#stuck) instead of hanging.
@@ -91,6 +91,8 @@ fn hang_up(move io: Ends, mut cx: cardio.Cx<Job, u64>) {
 - **Cancelling a `recv` loses nothing.** The item stays in the channel or goes to the next receiver. Cancelling a `send` drops the item, which was then not sent.
 - **A step can do 128 sends and receives**, counted together with [reads and writes](network.md). Then the others have their turn.
 - **For a single answer**, use a channel with room for one: send its `Sender` along with the question.
+
+- **The plain handles belong to the tasks of one `run` at a time.** Another `run` can use them once the first has ended. If one on another thread uses them while the first still goes on, the program traps with `channel_is_free_for_this_run`, because a loop can't wake another's tasks. If its tasks only wait for each other, the first `run` may fail with `Stuck` before that. Give the other thread a [handle of its own](#other-threads) instead.
 
 ## Linear items
 
@@ -107,5 +109,7 @@ A channel can carry `linear` values, such as a `Conn`. They can't just be droppe
 | `tx.close()`, `rx.close()` | Gives the handle up |
 
 Give such a handle to [blocking work](blocking.md) as its input, for example to read a large file piece by piece, or to a `std.sys.Thread` of your own. As long as one is open, `run` waits instead of failing with `Stuck`, because the thread may still send something.
+
+These handles never block the thread that runs the tasks: a `send` or `recv` in a step that would have to wait traps with `this_thread_may_block`. That can also happen to blocking work, [when the system has no thread left](blocking.md#what-to-expect).
 
 Next: [Blocking work](blocking.md)

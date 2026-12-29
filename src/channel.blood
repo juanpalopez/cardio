@@ -2,20 +2,22 @@
 /// tasks.
 ///
 /// Every item goes to one receiver. Senders wait while the channel is full and receivers while it is
-/// empty, each served in the order they came.
+/// empty, each served in the order they came. Tasks of one [[run]] at a time use the plain handles.
 namespace cardio
 
 /// What the handles of a channel share. The items are `front`, last one first, then `back`.
 ///
 /// While somebody stands in `to_recv`, all items are promised, and while somebody stands in `to_send`,
-/// all room is. Without senders or without receivers nobody waits any more: those in line find that out
-/// when they are woken.
+/// all room is. Without receivers nobody waits any more, and without senders only as long as there are
+/// items: one that is promised comes back when the wait it was promised to is cancelled.
 priv linear struct Lane<T> {
     front: Vec<T>, back: Vec<T>, room: u64,
     senders: u64, receivers: u64,
     to_send: Line, to_recv: Line,
     /// On these the threads in line sleep.
     parked: Vec<Option<Shared<std.sync.Semaphore>>>,
+    /// The [[run]] whose tasks use the channel, and its letters, which say whether it is over.
+    run: u32, home: Option<Shared<Mutex<Letters>>>,
 }
 
 /// The right to send to a channel. End it with [[Sender.close]].
@@ -29,6 +31,7 @@ pub fn channel<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Sender<
     let lane = Shared.new_mutex<Lane<T>>(Lane {
         front: Vec.new_linear<T>(), back: Vec.new_linear<T>(), room, senders: 1, receivers: 1,
         to_send: new_line(), to_recv: new_line(), parked: Vec.new_linear<Option<Shared<std.sync.Semaphore>>>(),
+        run: 0, home: .None,
     })
     (Sender { lane: lane.share() }, Receiver { lane: move lane })
 }
@@ -38,9 +41,36 @@ pub fn channel<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Sender<
 @inline
 priv fn count_items<T: ?Discard>(l: Lane<T>) -> u64 { l.front.len() + l.back.len() }
 
-/// What became of a try. `Later` leaves a ticket. `next` is a task to wake.
+/// Makes sure that the tasks that use the channel are of one loop, because no loop can wake another's.
+/// Sends and receives, which are many, only call it when they find another loop's number.
+priv fn claim<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(lane: Shared<Mutex<Lane<T>>>, cx: Cx<S, R>) {
+    let run = cx.run
+    if Shared.with_mutex(lane, { mut l => l.run }) == run { return }
+    let home: Option<Shared<Mutex<Letters>>> = .Some(cx.letters.share())
+    let (before, threads) = Shared.with_mutex(lane) { mut l =>
+        l.run = run
+        let threads = false
+        for p in l.parked { if p.is_some() { threads = true } }
+        (std.mem.replace(mut l.home, std.mem.replace(mut home, .None)), threads)
+    }
+    match move home { .Some(h) => Shared.release_mutex(move h), .None => () }
+    match move before {
+        .Some(h) => {
+            channel_is_free_for_this_run(!threads && Shared.with_mutex(h) { mut h => h.over })
+            Shared.release_mutex(move h)
+        }
+        .None => ()
+    }
+}
+
+/// Traps when a channel's plain handles are used in a [[run]] while another one that used them still goes
+/// on, or while one of its handles for threads is open. Its name is in the trap's message.
+priv fn channel_is_free_for_this_run(free: bool) requires free {}
+
+/// What became of a try. `Later` leaves a ticket. `next` is a task to wake. After `Last`, nothing will come
+/// any more and those still in line must be told. `Elsewhere` asks for [[claim]] and another try.
 @derive(Copy)
-priv enum Tried { Done { next: Option<TaskId> }, Later, Over }
+priv enum Tried { Done { next: Option<TaskId> }, Last, Later, Over, Elsewhere }
 
 /// Wakes a waiter if it is a thread, and answers it if it is a task.
 @inline
@@ -75,14 +105,14 @@ priv fn take_item<T: std.Storable + ?Discard>(mut l: Lane<T>, mut into: Option<T
     if l.receivers == 0 { return .Over }
     if ticket != NO_TICKET {
         if find_ticket(l.to_recv, ticket) is .Some(i) {
-            if l.senders == 0 { leave(mut l.to_recv, i); ticket = NO_TICKET; return .Over }
+            if l.senders == 0 && count_items(l) == 0 { leave(mut l.to_recv, i); ticket = NO_TICKET; return .Over }
             l.to_recv.all[i].who = who
             return .Later
         }
         l.to_recv.promised -= 1
         ticket = NO_TICKET
     } else if count_items(l) <= l.to_recv.promised {
-        if l.senders == 0 { return .Over }
+        if l.senders == 0 && count_items(l) == 0 { return .Over }
         ticket = line_up(mut l.to_recv, who)
         return .Later
     }
@@ -91,6 +121,7 @@ priv fn take_item<T: std.Storable + ?Discard>(mut l: Lane<T>, mut into: Option<T
         .Ok(x) => { let old: Option<T> = std.mem.replace(mut into, .Some(move x)); match move old { .Some(o) => never(move o), .None => () } }
         .Err(_) => { assert false }
     }
+    if l.senders == 0 && count_items(l) == 0 { return .Last }
     let next = serve(mut l.to_send)
     .Done(rouse(l, next))
 }
@@ -110,12 +141,19 @@ priv fn quit_receiving<T: ?Discard>(mut l: Lane<T>, ticket: u64) -> Option<TaskI
     rouse(l, next)
 }
 
-/// Everybody in line, once one side of the channel is gone.
+/// Everybody in line, once one side of the channel is gone, and again once the last item is.
 priv fn rouse_all<T: ?Discard>(l: Lane<T>) -> Vec<TaskId> {
     let tasks: Vec<TaskId> = []
     for w in l.to_send.all.slice(l.to_send.head, l.to_send.all.len()) { if rouse(l, .Some(w.who)) is .Some(id) { tasks.push(id) } }
     for w in l.to_recv.all.slice(l.to_recv.head, l.to_recv.all.len()) { if rouse(l, .Some(w.who)) is .Some(id) { tasks.push(id) } }
     tasks
+}
+
+/// Wakes whoever a try of a task says.
+@inline
+priv fn tell<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(lane: Shared<Mutex<Lane<T>>>, tried: Tried, mut cx: Cx<S, R>) {
+    if tried is .Done(.Some(id)) { cx.wake(id) }
+    if tried is .Last { for id in Shared.with_mutex(lane, { mut l => rouse_all(l) }) { cx.wake(id) } }
 }
 
 /// One sender less. Answers the tasks to wake.
@@ -139,7 +177,8 @@ priv fn end_receiver<T: std.Portable + std.Storable + ?Discard>(lane: Shared<Mut
 /// Lets go of the channel. The last one to do so finds it empty, because the last receiver took all.
 priv fn drop_lane<T: std.Portable + std.Storable + ?Discard>(move lane: Shared<Mutex<Lane<T>>>) {
     Shared.release_mutex_with(move lane) { move l =>
-        let Lane { front, back, parked, .. } = move l
+        let Lane { front, back, parked, home, .. } = move l
+        match move home { .Some(h) => Shared.release_mutex(move h), .None => () }
         for x in move front { never(move x) }
         for x in move back { never(move x) }
         for p in move parked { match move p { .Some(p) => Shared.release(move p), .None => () } }
@@ -157,6 +196,7 @@ pub fn Sender.share<T: std.Portable + std.Storable + ?Discard>(tx: Sender<T>) ->
 /// Gives the handle up. Once all senders are closed, receivers get what is left and then the end.
 pub fn Sender.close<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move tx: Sender<T>, mut cx: Cx<S, R>) {
     let Sender { lane } = move tx
+    claim(lane, cx)
     for id in end_sender(lane) { cx.wake(id) }
     drop_lane(move lane)
 }
@@ -164,6 +204,7 @@ pub fn Sender.close<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(m
 /// Sends `item` if there is room right now.
 pub fn Sender.try_send<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, move item: T, mut cx: Cx<S, R>) -> Result<(), std.sync.SendError<T>> {
     let hold: Option<T> = .Some(move item)
+    claim(tx.lane, cx)
     let tried = Shared.with_mutex(tx.lane) { mut l =>
         if count_items(l) + l.to_send.promised >= l.room && l.receivers > 0 { Tried.Later } else {
             let ticket = NO_TICKET
@@ -190,8 +231,13 @@ pub fn send_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move
     if !has_turn(mut cx) { return .Wait(move s) }
     let Send { lane, item, ticket } = move s
     let me = cx.me()
+    let run = cx.run
     let hold: Option<T> = .Some(move item)
-    let tried = Shared.with_mutex(lane) { mut l => put_item(mut l, mut hold, mut ticket, .Task(me)) }
+    let tried = Shared.with_mutex(lane) { mut l => if l.run != run { Tried.Elsewhere } else { put_item(mut l, mut hold, mut ticket, .Task(me)) } }
+    if tried is .Elsewhere {
+        claim(lane, cx)
+        tried = Shared.with_mutex(lane) { mut l => put_item(mut l, mut hold, mut ticket, .Task(me)) }
+    }
     if tried is .Done(.Some(id)) { cx.wake(id) }
     match move hold {
         .Some(item) => {
@@ -211,6 +257,7 @@ pub fn send_cancel<T: std.Portable + std.Storable, S: ?Discard, R>(move s: Send<
 pub fn send_cancel_with<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move s: Send<T>, mut cx: Cx<S, R>, drop: (move T, mut Cx<S, R>) -> ()) {
     let Send { lane, item, ticket } = move s
     if ticket != NO_TICKET {
+        claim(lane, cx)
         if Shared.with_mutex(lane, { mut l => quit_sending(mut l, ticket) }) is .Some(id) { cx.wake(id) }
     }
     drop_lane(move lane)
@@ -234,6 +281,7 @@ pub fn Receiver.close<T: std.Portable + std.Storable, S: ?Discard, R>(move rx: R
 /// [[Receiver.close]] for a channel of `linear` items. `drop` gets those that are left, oldest first.
 pub fn Receiver.close_with<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move rx: Receiver<T>, mut cx: Cx<S, R>, drop: (move T, mut Cx<S, R>) -> ()) {
     let Receiver { lane } = move rx
+    claim(lane, cx)
     let (wakes, back, front) = end_receiver(lane)
     for id in wakes { cx.wake(id) }
     drop_lane(move lane)
@@ -246,13 +294,14 @@ pub fn Receiver.close_with<T: std.Portable + std.Storable + ?Discard, S: ?Discar
 /// The oldest item, if there is one right now that no other task has been promised.
 pub fn Receiver.try_recv<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(rx: Receiver<T>, mut cx: Cx<S, R>) -> Result<T, std.sync.TryRecvError> {
     let got: Option<T> = .None
+    claim(rx.lane, cx)
     let tried = Shared.with_mutex(rx.lane) { mut l =>
-        if count_items(l) <= l.to_recv.promised && l.senders > 0 { Tried.Later } else {
+        if count_items(l) <= l.to_recv.promised && (l.senders > 0 || count_items(l) > 0) { Tried.Later } else {
             let ticket = NO_TICKET
             take_item(mut l, mut got, mut ticket, .Gone)
         }
     }
-    if tried is .Done(.Some(id)) { cx.wake(id) }
+    tell(rx.lane, tried, mut cx)
     match move got { .Some(x) => .Ok(move x), .None => .Err(if tried is .Over { std.sync.TryRecvError.Closed } else { std.sync.TryRecvError.Empty }) }
 }
 
@@ -269,9 +318,14 @@ pub fn recv_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move
     if !has_turn(mut cx) { return .Wait(move r) }
     let Recv { lane, ticket } = move r
     let me = cx.me()
+    let run = cx.run
     let got: Option<T> = .None
-    let tried = Shared.with_mutex(lane) { mut l => take_item(mut l, mut got, mut ticket, .Task(me)) }
-    if tried is .Done(.Some(id)) { cx.wake(id) }
+    let tried = Shared.with_mutex(lane) { mut l => if l.run != run { Tried.Elsewhere } else { take_item(mut l, mut got, mut ticket, .Task(me)) } }
+    if tried is .Elsewhere {
+        claim(lane, cx)
+        tried = Shared.with_mutex(lane) { mut l => take_item(mut l, mut got, mut ticket, .Task(me)) }
+    }
+    tell(lane, tried, mut cx)
     match move got {
         .Some(x) => { drop_lane(move lane); .Done(.Some(move x)) }
         .None => {
@@ -285,6 +339,7 @@ pub fn recv_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move
 pub fn recv_cancel<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move r: Recv<T>, mut cx: Cx<S, R>) {
     let Recv { lane, ticket } = move r
     if ticket != NO_TICKET {
+        claim(lane, cx)
         if Shared.with_mutex(lane, { mut l => quit_receiving(mut l, ticket) }) is .Some(id) { cx.wake(id) }
     }
     drop_lane(move lane)
@@ -302,6 +357,7 @@ pub linear struct ThreadReceiver<T> { priv lane: Shared<Mutex<Lane<T>>>, priv be
 /// tasks that wait don't count as [[Stuck]].
 pub fn Sender.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, mut cx: Cx<S, R>) -> ThreadSender<T> fails { std.sys.IoError } {
     let bell = new_bell(mut cx)?
+    claim(tx.lane, cx)
     let park = Shared.with_mutex(tx.lane) { mut l => l.senders += 1; add_park(mut l) }
     ThreadSender { lane: tx.lane.share(), bell: move bell, park }
 }
@@ -310,6 +366,7 @@ pub fn Sender.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, 
 /// tasks that wait don't count as [[Stuck]].
 pub fn Receiver.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(rx: Receiver<T>, mut cx: Cx<S, R>) -> ThreadReceiver<T> fails { std.sys.IoError } {
     let bell = new_bell(mut cx)?
+    claim(rx.lane, cx)
     let park = Shared.with_mutex(rx.lane) { mut l => l.receivers += 1; add_park(mut l) }
     ThreadReceiver { lane: rx.lane.share(), bell: move bell, park }
 }
@@ -332,37 +389,43 @@ priv fn drop_park<T: ?Discard>(mut l: Lane<T>, at: u32) {
     match move old { .Some(p) => Shared.release(move p), .None => () }
 }
 
+/// Traps when a handle for another thread would block the thread that runs the tasks, for ever if one of them
+/// is the other end. Its name is in the trap's message.
+priv fn this_thread_may_block(ok: bool) requires ok {}
+
 /// Sleeps until the thread is roused, which may be too early.
-priv fn park_here<T: std.Portable + std.Storable + ?Discard>(lane: Shared<Mutex<Lane<T>>>, at: u32) {
+priv fn park_here<T: std.Portable + std.Storable + ?Discard>(lane: Shared<Mutex<Lane<T>>>, at: u32, bell: Bell) {
+    this_thread_may_block(!rings_here(bell))
     let mine = Shared.with_mutex(lane) { mut l => if l.parked[at.to_u64()] is .Some(p) { Option.Some(p.share()) } else { Option.None } }
     match move mine { .Some(p) => { p.with { s => s.acquire(1) }; Shared.release(move p) }, .None => { assert false } }
 }
 
 /// Sends `item`, and blocks the thread while there is no room. It is `.Err(item)` when nobody will receive
-/// it. Never call it in a step.
+/// it. In a step it traps instead of blocking.
 pub fn ThreadSender.send<T: std.Portable + std.Storable + ?Discard>(tx: ThreadSender<T>, move item: T) -> Result<(), T> {
     let hold: Option<T> = .Some(move item)
     let ticket = NO_TICKET
     loop {
         match Shared.with_mutex(tx.lane, { mut l => put_item(mut l, mut hold, mut ticket, .Thread(tx.park)) }) {
             .Done(next) => { if next is .Some(id) { ring(tx.bell, id) }; break }
-            .Over => { break }
-            .Later => park_here(tx.lane, tx.park)
+            .Last | .Over | .Elsewhere => { break }
+            .Later => park_here(tx.lane, tx.park, tx.bell)
         }
     }
     match move hold { .None => .Ok(()), .Some(x) => .Err(move x) }
 }
 
-/// The next item. Blocks the thread until one comes, and gives `.None` when none will. Never call it in a
-/// step.
+/// The next item. Blocks the thread until one comes, and gives `.None` when none will. In a step it
+/// traps instead of blocking.
 pub fn ThreadReceiver.recv<T: std.Portable + std.Storable + ?Discard>(rx: ThreadReceiver<T>) -> Option<T> {
     let got: Option<T> = .None
     let ticket = NO_TICKET
     loop {
         match Shared.with_mutex(rx.lane, { mut l => take_item(mut l, mut got, mut ticket, .Thread(rx.park)) }) {
             .Done(next) => { if next is .Some(id) { ring(rx.bell, id) }; break }
-            .Over => { break }
-            .Later => park_here(rx.lane, rx.park)
+            .Last => { for id in Shared.with_mutex(rx.lane, { mut l => rouse_all(l) }) { ring(rx.bell, id) }; break }
+            .Over | .Elsewhere => { break }
+            .Later => park_here(rx.lane, rx.park, rx.bell)
         }
     }
     move got

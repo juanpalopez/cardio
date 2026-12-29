@@ -31,7 +31,8 @@ pub fn blocking<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std
 /// neither use a local of the surrounding function: whatever the work needs must be in its input.
 ///
 /// When the system has no thread left, or refuses them all as `std.sys.Threads.Denied` does, the
-/// step does the work itself, and all tasks wait for it.
+/// step does the work itself, and all tasks wait for it. Work that then has to wait for a channel would
+/// wait for ever, so it traps.
 pub fn blocking_step<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable, S: ?Discard, R>(
     move b: Blocking<A, T>, mut cx: Cx<S, R>, entry: (move Job<A, T>) -> (),
 ) -> Step<Blocking<A, T>, T> needs { std.sys.Threads } {
@@ -44,7 +45,8 @@ pub fn blocking_step<A: std.Portable + std.Storable + ?Discard, T: std.Portable 
             let out = Shared.new_mutex<Outcome<T>>(Outcome { v: .None, who: me })
             let bell: Option<Bell> = try new_bell(mut cx)
             let job = Job { arg: move arg, out: out.share(), bell: move bell }
-            cx.crew.busy += 1
+            // Without a bell the work runs right here, and its end isn't counted.
+            if job.bell.is_none() { offer_threads(mut cx) } else { cx.crew.busy += 1 }
             match move begin(move job, entry) { .Some(t) => cx.crew.threads.push_linear(move t), .None => () }
             finish(move out, me)
         }
