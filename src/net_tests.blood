@@ -1,0 +1,494 @@
+/// Sockets on a simulated network: no real ones are opened, and time jumps to the next event.
+namespace cardio.net_tests
+
+// ---- both ends of a connection, for a script ----
+
+/// The two ends of one connection. `client` made it, `server` accepted it.
+linear struct Ends { client: Option<cardio.Conn>, server: Option<cardio.Conn> }
+
+/// Listens, connects to that and accepts, then calls the script with 0, 1, 2 and so on.
+linear enum Job {
+    Open
+    Meet { l: cardio.Listener, dial: Option<cardio.Connect>, take: Option<cardio.Accept>, ends: Ends }
+    Script { turn: u64, nap: Option<cardio.Sleep>, ends: Ends }
+    /// Waits for a read of a connection that another task holds.
+    Reader { r: cardio.Read }
+    Writer { w: cardio.Write }
+}
+
+/// What the script's task does after a turn.
+@derive(Copy)
+enum Next { After { ms: i64 }, Forget, End }
+
+fn home() -> std.sys.SocketAddr { std.sys.SocketAddr.localhost(0) }
+
+fn open(mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Net, std.sys.Poll } {
+    let l = cardio.listen(home(), mut cx) ?? lost<cardio.Listener>()
+    let take = cardio.accept(l)
+    let dial = cardio.connect(std.sys.SocketAddr.localhost(l.port(cx) ?? 0))
+    meet(move l, .Some(move dial), .Some(move take), Ends { client: .None, server: .None }, mut cx)
+}
+
+fn meet(move l: cardio.Listener, move dial: Option<cardio.Connect>, move take: Option<cardio.Accept>, move ends: Ends, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Net, std.sys.Poll } {
+    let Ends { client, server } = move ends
+    let dialling: Option<cardio.Connect> = .None
+    let taking: Option<cardio.Accept> = .None
+    match move dial {
+        .None => ()
+        .Some(d) => match try cardio.connect_step(move d, mut cx) { .Ok(.Wait(d)) => put(mut dialling, move d), .Ok(.Done(c)) => put(mut client, move c), .Err(_) => { assert false } }
+    }
+    match move take {
+        .None => ()
+        .Some(t) => match try cardio.accept_step(move t, mut cx) { .Ok(.Wait(t)) => put(mut taking, move t), .Ok(.Done(c)) => put(mut server, move c), .Err(_) => { assert false } }
+    }
+    let both = client.is_some() && server.is_some()
+    let now = Ends { client: move client, server: move server }
+    if both {
+        l.close(mut cx)
+        nothing(move dialling)
+        nothing(move taking)
+        cx.wake(cx.me())
+        return .Wait(.Script { turn: 0, nap: .None, ends: move now })
+    }
+    .Wait(.Meet { l: move l, dial: move dialling, take: move taking, ends: move now })
+}
+
+fn put<T: std.Storable + ?Discard>(mut place: Option<T>, move v: T) { nothing(std.mem.replace(mut place, .Some(move v))) }
+fn nothing<T: ?Discard>(move o: Option<T>) { match move o { .None => (), .Some(v) => never(move v) } }
+fn never<T: ?Discard>(move v: T) { assert false; never(move v) }
+
+fn hang_up(move ends: Ends, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {
+    let Ends { client, server } = move ends
+    match move client { .Some(c) => c.close(mut cx), .None => () }
+    match move server { .Some(c) => c.close(mut cx), .None => () }
+}
+
+fn stop(move job: Job, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {
+    match move job {
+        .Open => ()
+        .Meet { l, dial, take, ends } => {
+            match move dial { .Some(d) => cardio.connect_cancel(move d, mut cx), .None => () }
+            match move take { .Some(t) => cardio.accept_cancel(move t, mut cx), .None => () }
+            l.close(mut cx)
+            hang_up(move ends, mut cx)
+        }
+        .Script { nap, ends, .. } => {
+            match move nap { .Some(s) => cardio.sleep_cancel(move s, mut cx), .None => () }
+            hang_up(move ends, mut cx)
+        }
+        .Reader { r } => cardio.read_cancel(move r, mut cx)
+        .Writer { w } => cardio.write_cancel(move w, mut cx)
+    }
+}
+
+/// Runs a script. Answers its notes, and checks that no socket is left open.
+fn play(script: (u64, mut Ends, mut Vec<str>, mut cardio.Cx<Job, str>) -> Next) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.NetCtrl } fails { std.sys.IoError } {
+    let log = play_on(script)?
+    assert std.sim.NetCtrl.open_socket_count() == 0
+    log
+}
+
+/// The same on any network.
+fn play_on(script: (u64, mut Ends, mut Vec<str>, mut cardio.Cx<Job, str>) -> Next) -> Vec<str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let log: Vec<str> = []
+    let how = try { cardio.run(Job.Open, { move j, mut cx =>
+        match move j {
+            .Open => open(mut cx)
+            .Meet { l, dial, take, ends } => meet(move l, move dial, move take, move ends, mut cx)
+            .Script { turn, nap, ends } => script_step(turn, move nap, move ends, script, mut log, mut cx)
+            .Reader { r } => match try cardio.read_step(move r, mut cx) {
+                .Ok(.Wait(r)) => cardio.Step.Wait(.Reader { r: move r })
+                .Ok(.Done(got)) => { log.push("reader got ${text(got)}"); cardio.Step.Done("read") }
+                .Err(e) => { log.push("reader failed ${e.kind}"); cardio.Step.Done("failed") }
+            }
+            .Writer { w } => match try cardio.write_step(move w, mut cx) {
+                .Ok(.Wait(w)) => cardio.Step.Wait(.Writer { w: move w })
+                .Ok(.Done(_)) => { log.push("all sent"); cardio.Step.Done("written") }
+                .Err(e) => { log.push("writer failed ${e.kind}"); cardio.Step.Done("failed") }
+            }
+        }
+    }, { move j, mut cx => stop(move j, mut cx) })? } catch { cardio.Stuck { .. } => "stuck", cardio.Cancelled { .. } => "cancelled", _ => ? }
+    log.push(how)
+    move log
+}
+fn lost<T: ?Discard>() -> T { assert false; lost<T>() }
+
+fn script_step(turn: u64, move nap: Option<cardio.Sleep>, move ends: Ends, script: (u64, mut Ends, mut Vec<str>, mut cardio.Cx<Job, str>) -> Next, mut log: Vec<str>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Job, str> needs { std.sys.Net, std.sys.Clock } {
+    match move nap {
+        .None => ()
+        .Some(s) => match move cardio.sleep_step(move s, mut cx) {
+            .Wait(s) => { return .Wait(.Script { turn, nap: .Some(move s), ends: move ends }) }
+            .Done(_) => ()
+        }
+    }
+    match script(turn, mut ends, mut log, mut cx) {
+        .After(ms) => { cx.wake(cx.me()); .Wait(.Script { turn: turn + 1, nap: .Some(cardio.sleep(std.time.millis(ms))), ends: move ends }) }
+        .Forget => .Wait(.Script { turn: turn + 1, nap: .None, ends: move ends })
+        .End => { hang_up(move ends, mut cx); .Done("ended") }
+    }
+}
+
+fn text(got: cardio.Got) -> str { if got.n == 0 { "end" } else { got.buf.to_str_range(0, got.buf.len()) ?? "?" } }
+
+/// Reads once and gives up when nothing is there.
+fn look(end: Option<cardio.Conn>, max: u64, mut cx: cardio.Cx<Job, str>) -> str needs { std.sys.Net } {
+    let .Some(c) = end else { return "gone" }
+    match try cardio.read_step(cardio.read(c, std.bytes.Bytes.new(), max), mut cx) {
+        .Ok(.Wait(r)) => { cardio.read_cancel(move r, mut cx); "nothing" }
+        .Ok(.Done(got)) => text(got)
+        .Err(e) => "failed ${e.kind}"
+    }
+}
+
+fn say(end: Option<cardio.Conn>, words: str, mut cx: cardio.Cx<Job, str>) -> str needs { std.sys.Net } {
+    let .Some(c) = end else { return "gone" }
+    let buf = std.bytes.Bytes.new()
+    buf.push_str(words)
+    match try cardio.write_step(cardio.write(c, move buf), mut cx) {
+        .Ok(.Wait(w)) => { cardio.write_cancel(move w, mut cx); "full" }
+        .Ok(.Done(buf)) => if buf.len() == 0 { "sent" } else { "kept" }
+        .Err(e) => "failed ${e.kind}"
+    }
+}
+
+test "what one end writes the other reads, up to the most it asks for" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert play({ turn, mut ends, mut log, mut cx =>
+            if turn == 0 {
+                log.push(look(ends.server, 9, mut cx))
+                log.push(say(ends.client, "hello", mut cx))
+                return Next.After(1)
+            }
+            log.push(look(ends.server, 3, mut cx))
+            log.push(look(ends.server, 3, mut cx))
+            log.push(look(ends.server, 3, mut cx))
+            log.push(look(ends.client, 3, mut cx))
+            Next.End
+        })? == ["nothing", "sent", "hel", "lo", "nothing", "nothing", "ended"]
+    }
+}
+
+test "a wait that was given up leaves the connection as it was" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        // Nothing wakes the script after its wait was cancelled, so the program is stuck.
+        assert play({ turn, mut ends, mut log, mut cx =>
+            if turn < 3 { log.push(look(ends.server, 9, mut cx)); return Next.After(5) }
+            if turn == 3 { log.push(say(ends.client, "late", mut cx)); return Next.After(1) }
+            log.push(look(ends.server, 9, mut cx))
+            log.push(look(ends.server, 9, mut cx))
+            Next.Forget
+        })? == ["nothing", "nothing", "nothing", "sent", "late", "nothing", "stuck"]
+    }
+}
+
+test "the end of the data is seen even when it comes with the last of it" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert play({ turn, mut ends, mut log, mut cx =>
+            if turn == 0 {
+                log.push(say(ends.client, "bye", mut cx))
+                if ends.client is .Some(c) { c.shutdown_write(cx) ?? () }
+                return Next.After(1)
+            }
+            if turn == 1 {
+                for _ in 0..3 { log.push(look(ends.server, 100, mut cx)) }
+                // The other direction still works.
+                log.push(say(ends.server, "wait", mut cx))
+                log.push(say(ends.client, "more", mut cx))
+                return Next.After(1)
+            }
+            log.push(look(ends.client, 100, mut cx))
+            Next.End
+        })? == ["sent", "bye", "end", "end", "sent", "failed Broken pipe", "wait", "ended"]
+    }
+}
+
+test "closing a connection fails the wait of another task, and an old wait doesn't touch a new connection" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let kept = Vec.new_linear<cardio.Read>()
+        defer { for r in move kept { never(move r) } }
+        assert play({ turn, mut ends, mut log, mut cx =>
+            if turn == 0 {
+                if ends.server is .Some(c) {
+                    let _ = cx.spawn_detached(.Reader { r: cardio.read(c, std.bytes.Bytes.new(), 9) })
+                    kept.push_linear(cardio.read(c, std.bytes.Bytes.new(), 9))
+                }
+                return Next.After(1)
+            }
+            if turn == 1 {
+                match move std.mem.replace(mut ends.server, Option<cardio.Conn>.None) { .Some(c) => c.close(mut cx), .None => () }
+                log.push("closed")
+                // The listener takes the place of the closed socket, which the old wait must not touch.
+                let l = cardio.listen(home(), mut cx) ?? lost<cardio.Listener>()
+                if (try kept.pop_linear()) is .Ok(r) {
+                    match try cardio.read_step(move r, mut cx) {
+                        .Ok(.Wait(r)) => cardio.read_cancel(move r, mut cx)
+                        .Ok(.Done(_)) => ()
+                        .Err(e) => log.push(e.path)
+                    }
+                }
+                l.close(mut cx)
+                return Next.After(1)
+            }
+            log.push(look(ends.client, 9, mut cx))
+            Next.End
+        })? == ["closed", "closed socket", "reader failed Invalid argument", "end", "ended"]
+    }
+}
+
+test "a task that has always something to read lets others run" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let log = play({ turn, mut ends, mut log, mut cx =>
+            if turn == 0 { let _ = say(ends.client, "x".repeat(1000), mut cx); return Next.After(1) }
+            let got: u64 = 0
+            while look(ends.server, 1, mut cx) == "x" { got += 1 }
+            log.push("$got")
+            if got > 0 { Next.After(0) } else { Next.End }
+        })?
+        assert log == ["128", "128", "128", "128", "128", "128", "128", "104", "0", "ended"]
+    }
+}
+
+test "a connection or a wait from an earlier run fails in a later one" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        let kept = Vec.new_linear<cardio.Read>()
+        defer { for r in move kept { never(move r) } }
+        let _ = play({ _, mut ends, mut _log, mut _cx =>
+            if ends.server is .Some(c) { kept.push_linear(cardio.read(c, std.bytes.Bytes.new(), 9)) }
+            Next.End
+        })?
+        let log = play({ turn, mut _ends, mut _log, mut cx =>
+            if turn > 0 { return Next.End }
+            if (try kept.pop_linear()) is .Ok(r) { let _ = cx.spawn_detached(.Reader { r: move r }) }
+            Next.After(1)
+        })?
+        assert log == ["reader failed Invalid argument", "ended"]
+    }
+}
+
+test "on a real network, a write waits for room and all of it arrives in order" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, std.sys.Poll.Live } {
+        let size: u64 = 20_000_000
+        let sum: u64 = 0
+        let got: u64 = 0
+        assert play_on({ turn, mut ends, mut log, mut cx =>
+            if turn == 0 {
+                let buf = std.bytes.Bytes.new()
+                let row: Vec<u8> = []
+                for i in 0..size { row.push((i % 251).to_u8()) }
+                buf.push_bytes(row.view_of())
+                if ends.client is .Some(c) {
+                    match try cardio.write_step(cardio.write(c, move buf), mut cx) {
+                        // Another task finishes what this one began.
+                        .Ok(.Wait(w)) => { log.push("no room"); let _ = cx.spawn_detached(.Writer { w: move w }) }
+                        .Ok(.Done(_)) | .Err(_) => log.push("wrong")
+                    }
+                }
+            }
+            if got == size { return Next.End }
+            loop {
+                let .Some(c) = ends.server else { return Next.End }
+                match try cardio.read_step(cardio.read(c, std.bytes.Bytes.new(), 65_536), mut cx) {
+                    .Ok(.Wait(r)) => { cardio.read_cancel(move r, mut cx); return Next.After(1) }
+                    .Ok(.Done(r)) => {
+                        for b in r.buf.view_of() { if b.to_u64() == got % 251 { sum += 1 }; got += 1 }
+                        if r.n == 0 { return Next.End }
+                    }
+                    .Err(_) => { return Next.End }
+                }
+            }
+        })? == ["no room", "all sent", "ended"]
+        assert got == size && sum == size
+    }
+}
+
+// ---- connecting ----
+
+/// Connects to `port` within `ms`.
+linear struct Dial { w: cardio.Timeout<cardio.Connect> }
+
+fn dial(port: u16, ms: i64) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sim.NetCtrl } fails { std.sys.IoError, cardio.Stuck, cardio.Cancelled } {
+    let first = Dial { w: cardio.timeout(std.time.millis(ms), cardio.connect(std.sys.SocketAddr.localhost(port))) }
+    let how = cardio.run(move first, { move d, mut cx =>
+        try { dial_step(move d, mut cx)? } catch {
+            cardio.TimedOut { .. } => .Done("too late")
+            std.sys.IoError { path, .. } => .Done("failed $path")
+        }
+    }, { move d, mut cx => let Dial { w } = move d; cardio.timeout_cancel(move w, mut cx, cardio.connect_cancel<Dial, str>) })?
+    assert std.sim.NetCtrl.open_socket_count() == 0
+    how
+}
+fn dial_step(move d: Dial, mut cx: cardio.Cx<Dial, str>) -> cardio.Step<Dial, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    let Dial { w } = move d
+    match move cardio.timeout_step(move w, mut cx, cardio.connect_step<Dial, str>, cardio.connect_cancel<Dial, str>)? {
+        .Wait(w) => .Wait(Dial { w: move w })
+        .Done(c) => { c.close(mut cx); .Done("connected") }
+    }
+}
+
+test "a connection that nobody takes fails and names the address" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert dial(81, 1000)? == "failed 127.0.0.1:81"
+    }
+}
+
+test "a connection that takes too long is given up and its socket closed" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        std.sim.NetCtrl.set_faults(std.sim.NetFaults { base_delay_ns: 50_000_000 })
+        assert dial(81, 10)? == "too late"
+        assert std.sys.Clock.now() < 50_000_000
+    }
+}
+
+// ---- many connections over a bad network ----
+
+/// An echo server and its clients. Each client sends messages of its own and checks what comes back.
+linear enum Net {
+    Main { clients: u64, begun: bool, joins: Vec<cardio.Join>, right: u64 }
+    Serve { l: cardio.Listener, w: cardio.Accept, left: u64 }
+    Echo { c: cardio.Conn, io: Io }
+    Dial { id: u64, w: cardio.Connect }
+    Client { c: cardio.Conn, io: Io, id: u64, round: u64, seen: std.bytes.Bytes }
+}
+linear enum Io { In { r: cardio.Read }, Out { w: cardio.Write } }
+
+fn message(id: u64, round: u64) -> str { "$id/$round;".repeat(1 + (id * 7 + round * 13) % 40) }
+fn out(c: cardio.Conn, words: str) -> Io { let b = std.bytes.Bytes.new(); b.push_str(words); .Out(cardio.write(c, move b)) }
+fn inp(c: cardio.Conn, move buf: std.bytes.Bytes) -> Io { .In(cardio.read(c, move buf, 64)) }
+
+const ROUNDS: u64 = 5
+
+/// 1 when a client got back all it sent.
+fn net_step(move n: Net, mut cx: cardio.Cx<Net, u64>) -> cardio.Step<Net, u64> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    match move n {
+        .Main { clients, begun, joins, right } => {
+            if !begun {
+                let l = cardio.listen(home(), mut cx) ?? lost<cardio.Listener>()
+                let to = std.sys.SocketAddr.localhost(l.port(cx) ?? 0)
+                let w = cardio.accept(l)
+                let _ = cx.spawn_detached(.Serve { l: move l, w: move w, left: clients })
+                for id in 0..clients { joins.push_linear(cardio.join(cx.spawn(.Dial { id, w: cardio.connect(to) }))) }
+            }
+            while (try joins.pop_linear()) is .Ok(j) {
+                match try cardio.join_step(move j, mut cx) {
+                    .Ok(.Wait(j)) => { joins.push_linear(move j); return .Wait(.Main { clients, begun: true, joins: move joins, right }) }
+                    .Ok(.Done(one)) => { right += one }
+                    .Err(_) => ()
+                }
+            }
+            for j in move joins { cardio.join_cancel(move j, mut cx) }
+            .Done(right)
+        }
+        .Serve { l, w, left } => {
+            let next = move w
+            let more = left
+            loop {
+                match try cardio.accept_step(move next, mut cx) {
+                    .Ok(.Wait(w)) => { return .Wait(.Serve { l: move l, w: move w, left: more }) }
+                    .Ok(.Done(c)) => {
+                        let io = inp(c, std.bytes.Bytes.new())
+                        let _ = cx.spawn_detached(.Echo { c: move c, io: move io })
+                        more -= 1
+                        if more == 0 { l.close(mut cx); return .Done(0) }
+                        next = cardio.accept(l)
+                    }
+                    .Err(_) => { l.close(mut cx); return .Done(0) }
+                }
+            }
+        }
+        .Dial { id, w } => match move cardio.connect_step(move w, mut cx)? {
+            .Wait(w) => .Wait(.Dial { id, w: move w })
+            .Done(c) => { let io = out(c, message(id, 0)); talk(move c, move io, id, 0, std.bytes.Bytes.new(), mut cx) }
+        }
+        .Client { c, io, id, round, seen } => talk(move c, move io, id, round, move seen, mut cx)
+        .Echo { c, io } => {
+            let now = move io
+            loop {
+                match move now {
+                    .In(r) => match try cardio.read_step(move r, mut cx) {
+                        .Ok(.Wait(r)) => { return .Wait(.Echo { c: move c, io: .In(move r) }) }
+                        .Ok(.Done(got)) => { if got.n == 0 { c.close(mut cx); return .Done(0) }; now = .Out(cardio.write(c, move got.buf)) }
+                        .Err(_) => { c.close(mut cx); return .Done(0) }
+                    }
+                    .Out(w) => match try cardio.write_step(move w, mut cx) {
+                        .Ok(.Wait(w)) => { return .Wait(.Echo { c: move c, io: .Out(move w) }) }
+                        .Ok(.Done(buf)) => { now = inp(c, move buf) }
+                        .Err(_) => { c.close(mut cx); return .Done(0) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn talk(move c: cardio.Conn, move io: Io, id: u64, round: u64, move seen: std.bytes.Bytes, mut cx: cardio.Cx<Net, u64>) -> cardio.Step<Net, u64> needs { std.sys.Net } {
+    let now = move io
+    let turn = round
+    let all = move seen
+    loop {
+        match move now {
+            .Out(w) => match try cardio.write_step(move w, mut cx) {
+                .Ok(.Wait(w)) => { return .Wait(.Client { c: move c, io: .Out(move w), id, round: turn, seen: move all }) }
+                .Ok(.Done(buf)) => { now = inp(c, move buf) }
+                .Err(_) => { c.close(mut cx); return .Done(0) }
+            }
+            .In(r) => match try cardio.read_step(move r, mut cx) {
+                .Ok(.Wait(r)) => { return .Wait(.Client { c: move c, io: .In(move r), id, round: turn, seen: move all }) }
+                .Ok(.Done(got)) => {
+                    all.push_bytes(got.buf.view_of())
+                    let want = message(id, turn)
+                    if got.n == 0 || all.len() > want.len() { c.close(mut cx); return .Done(0) }
+                    if all.len() < want.len() { now = inp(c, std.bytes.Bytes.new()) } else {
+                        let same = (all.to_str_range(0, all.len()) ?? "") == want
+                        turn += 1
+                        if !same || turn == ROUNDS { c.close(mut cx); return .Done(if same { 1 } else { 0 }) }
+                        all.clear()
+                        now = out(c, message(id, turn))
+                    }
+                }
+                .Err(_) => { c.close(mut cx); return .Done(0) }
+            }
+        }
+    }
+}
+
+fn net_cancel(move n: Net, mut cx: cardio.Cx<Net, u64>) needs { std.sys.Net } {
+    match move n {
+        .Main { joins, .. } => { for j in move joins { cardio.join_cancel(move j, mut cx) } }
+        .Serve { l, w, .. } => { cardio.accept_cancel(move w, mut cx); l.close(mut cx) }
+        .Dial { w, .. } => cardio.connect_cancel(move w, mut cx)
+        .Echo { c, io } | .Client { c, io, .. } => {
+            match move io { .In(r) => cardio.read_cancel(move r, mut cx), .Out(w) => cardio.write_cancel(move w, mut cx) }
+            c.close(mut cx)
+        }
+    }
+}
+
+fn many(clients: u64) -> u64 needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.Stuck, cardio.Cancelled } {
+    cardio.run(Net.Main { clients, begun: false, joins: Vec.new_linear<cardio.Join>(), right: 0 },
+        { move n, mut cx => try { net_step(move n, mut cx)? } catch { std.sys.IoError { .. } => .Done(0) } },
+        { move n, mut cx => net_cancel(move n, mut cx) })?
+}
+
+test "every byte arrives over a network that is slow and hands out pieces" (seed: u64) {
+    for round in 0..2 {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+            std.sim.TapeCtrl.seed(seed * 100 + round)
+            std.sim.NetCtrl.set_faults(std.sim.NetFaults { short_io: true, eagain_one_in: 4, base_delay_ns: 20_000, max_jitter_ns: 3_000_000 })
+            assert many(20)? == 20
+            assert std.sim.NetCtrl.open_socket_count() == 0
+        }
+    }
+}
+
+test "connections that break end their tasks and close their sockets" (seed: u64) {
+    let broke: u64 = 0
+    for round in 0..2 {
+        provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+            std.sim.TapeCtrl.seed(seed * 100 + round)
+            std.sim.NetCtrl.set_faults(std.sim.NetFaults { short_io: true, reset_one_in: 200, max_jitter_ns: 3_000_000 })
+            broke += 20 - many(20)?
+            assert std.sim.NetCtrl.open_socket_count() == 0
+        }
+    }
+    assert broke > 0
+}

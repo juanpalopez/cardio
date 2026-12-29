@@ -36,6 +36,11 @@ pub linear struct Cx<S, R> {
     priv ready: ReadyQueue,
     priv cancels: Vec<TaskId>,
     priv timers: Timers,
+    /// Empty until the loop starts, then holds one.
+    priv poller: Vec<std.sys.Poller>,
+    priv socks: Socks,
+    /// How much more the running step may read, write and accept.
+    priv turns: u32,
 }
 
 /// The running task. In a cancel function, the task being cancelled.

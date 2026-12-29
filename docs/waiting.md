@@ -17,6 +17,8 @@ A wait must be stepped until it is done or has failed, or be cancelled. The comp
 
 A task can hold several timers at once.
 
+Sockets have waits too: see [Network](network.md).
+
 ## Several things at once
 
 | Write | It is done when | Result |
@@ -112,4 +114,4 @@ fn cancel(move job: Job, mut cx: cardio.Cx<Job, str>) {
 - **Generic functions need their types** when passed by name: write `cardio.join_step<Job, str>`, or a closure.
 - **A step function can't hand itself on** to one of these: Blood 0.0.26 doesn't link it.
 
-Next: [Testing](testing.md)
+Next: [Network](network.md)

@@ -2,7 +2,7 @@
 
 An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks. In `examples/timers`, 100,000 tasks sleep at once on one thread with 14 MB.
 
-Early days: tasks, joins, timers, cancellation and waiting for several things at once work. Sockets, channels, several CPUs and the optional `await` translator are next. Needs Blood 0.0.26.
+Early days: tasks, joins, timers, cancellation, TCP and waiting for several things at once work. Channels, several CPUs and the optional `await` translator are next. Needs Blood 0.0.26.
 
 ```sh
 blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net
@@ -69,6 +69,7 @@ pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.s
 | [Getting started](docs/start.md) | Adding Cardio, and the program above piece by piece |
 | [Tasks](docs/tasks.md) | Starting, joining, cancelling and waking tasks, and the rules for steps |
 | [Waiting](docs/waiting.md) | Timers, `timeout`, `any`, `all`, and operations of your own |
+| [Network](docs/network.md) | TCP servers and clients |
 | [Testing](docs/testing.md) | Tests in which sleeping takes no time |
 | [Coming from Tokio](docs/tokio.md) | What each Tokio call becomes, and what behaves differently |
 
@@ -78,9 +79,10 @@ In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every functio
 
     blood run --release timers.main -- 100000
     blood run --release fastest.main -- 100000
+    blood run --release echo.main -- 7979
 
-`timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms.
+`timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms. `echo` is a TCP server that sends back what it gets.
 
 ## Working on Cardio
 
-`blood test` runs all tests. The programs in the docs live in `examples/docs`; change a page and its program together, or a test fails.
+`blood test` runs all tests. The programs in the docs live in `examples/docs` and `examples/echo`; change a page and its program together, or a test fails.

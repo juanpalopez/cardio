@@ -1,0 +1,313 @@
+/// TCP. The loop keeps every socket; tasks hold a [[Listener]] or a [[Conn]], and waits only name the
+/// socket they are for. So giving up a wait, by a [[timeout]] for example, leaves the connection open.
+///
+/// At most one task can wait to read from a socket and one to write to it. A second one takes the
+/// first one's place, and that one may then never wake.
+namespace cardio
+
+/// Reads, writes and accepts that one step can do before it must let other tasks run, as in Tokio.
+priv const TURNS: u32 = 128
+
+/// The sockets of a loop. `waiting` counts the tasks in `reader` and `writer` of all of them.
+priv linear struct Socks { all: Vec<Sock>, free: Vec<u32>, waiting: u64 }
+
+/// `readable` and `writable` hold until a call says otherwise, because the poller reports only changes.
+/// `ended` once the peer has stopped sending or the connection broke.
+priv linear struct Sock { fd: Option<std.os.Fd>, gen: u32, readable: bool, writable: bool, ended: bool, reader: u32, writer: u32 }
+
+/// Names a socket, also after it was closed.
+@derive(Copy)
+priv struct SockId { run: u32, at: u32, gen: u32 }
+
+/// Takes connections on an address. End it with [[Listener.close]].
+pub linear struct Listener { priv id: SockId }
+
+/// A TCP connection. End it with [[Conn.close]].
+pub linear struct Conn { priv id: SockId }
+
+priv fn new_socks() -> Socks { Socks { all: Vec.new_linear<Sock>(), free: [], waiting: 0 } }
+
+/// Lets go of all sockets when the loop ends. The tasks have closed theirs by then. One that was carried
+/// out of the run some other way stays open until the program ends.
+priv fn drop_socks(move socks: Socks) {
+    let Socks { all, .. } = move socks
+    for s in move all { let Sock { fd, .. } = move s; match move fd { .Some(fd) => { let _ = std.os.into_raw(move fd) }, .None => () } }
+}
+
+priv fn add_sock<S: ?Discard, R>(mut cx: Cx<S, R>, move fd: std.os.Fd, writable: bool) -> SockId needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let at = if (try cx.socks.free.pop()) is .Ok(old) { old } else {
+        cx.socks.all.push_linear(Sock { fd: .None, gen: 0, readable: false, writable: false, ended: false, reader: NOBODY, writer: NOBODY })
+        (cx.socks.all.len() - 1).to_u32()
+    }
+    match try register(mut cx, fd, at) {
+        .Ok(_) => ()
+        .Err(e) => { cx.socks.free.push(at); std.sys.Net.close_quiet(move fd); fail e }
+    }
+    let i = at.to_u64()
+    cx.socks.all[i].readable = true
+    cx.socks.all[i].writable = writable
+    cx.socks.all[i].ended = false
+    let old: Option<std.os.Fd> = std.mem.replace(mut cx.socks.all[i].fd, .Some(move fd))
+    match move old { .Some(x) => never(move x), .None => () }
+    SockId { run: cx.run, at, gen: cx.socks.all[i].gen }
+}
+
+priv fn register<S: ?Discard, R>(mut cx: Cx<S, R>, fd: std.os.Fd, at: u32) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if cx.poller.is_empty() { fail no_socket() }
+    let both = std.sys.Interest.of(.Readable).with(.Writable).with(.Edge)
+    std.sys.Poll.register(mut cx.poller[0], fd.borrow().raw_fd(), std.sys.Token { raw: at.to_u64() }, both)?
+}
+
+priv fn no_socket() -> std.sys.IoError { std.sys.io(std.sys.IoKind.Invalid, "closed socket") }
+
+@inline
+priv fn is_open<S: ?Discard, R>(cx: Cx<S, R>, id: SockId) -> bool { id.run == cx.run && cx.socks.all[id.at.to_u64()].gen == id.gen }
+
+/// The place of an open socket.
+@inline
+priv fn place<S: ?Discard, R>(cx: Cx<S, R>, id: SockId) -> u64 fails { std.sys.IoError } {
+    if !is_open(cx, id) { fail no_socket() }
+    id.at.to_u64()
+}
+
+priv fn close_sock<S: ?Discard, R>(mut cx: Cx<S, R>, id: SockId) needs { std.sys.Net } {
+    if !is_open(cx, id) { return }
+    let i = id.at.to_u64()
+    cx.socks.all[i].gen = cx.socks.all[i].gen.wrapping_add(1)
+    // Whoever still waits for it finds it closed.
+    wake_reader(mut cx, i)
+    wake_writer(mut cx, i)
+    let old: Option<std.os.Fd> = std.mem.replace(mut cx.socks.all[i].fd, .None)
+    match move old { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => () }
+    cx.socks.free.push(id.at)
+}
+
+/// The kernel says that something changed on socket `i`.
+@inline
+priv fn notice<S: ?Discard, R>(mut cx: Cx<S, R>, i: u64, e: std.sys.PollEvent) {
+    let over = e.hangup || e.error
+    if over { cx.socks.all[i].ended = true }
+    if e.readable || over { cx.socks.all[i].readable = true; wake_reader(mut cx, i) }
+    if e.writable || over { cx.socks.all[i].writable = true; wake_writer(mut cx, i) }
+}
+
+@inline
+priv fn wake_reader<S: ?Discard, R>(mut cx: Cx<S, R>, i: u64) {
+    let who = cx.socks.all[i].reader
+    if who != NOBODY { cx.socks.all[i].reader = NOBODY; cx.socks.waiting -= 1; wake_slot(mut cx, who) }
+}
+
+@inline
+priv fn wake_writer<S: ?Discard, R>(mut cx: Cx<S, R>, i: u64) {
+    let who = cx.socks.all[i].writer
+    if who != NOBODY { cx.socks.all[i].writer = NOBODY; cx.socks.waiting -= 1; wake_slot(mut cx, who) }
+}
+
+/// The running task wants to know when socket `i` can be read.
+@inline
+priv fn await_reading<S: ?Discard, R>(mut cx: Cx<S, R>, i: u64) {
+    if cx.socks.all[i].reader == NOBODY { cx.socks.waiting += 1 }
+    cx.socks.all[i].reader = cx.current
+}
+
+@inline
+priv fn await_writing<S: ?Discard, R>(mut cx: Cx<S, R>, i: u64) {
+    if cx.socks.all[i].writer == NOBODY { cx.socks.waiting += 1 }
+    cx.socks.all[i].writer = cx.current
+}
+
+priv fn stop_reading<S: ?Discard, R>(mut cx: Cx<S, R>, id: SockId) {
+    if !is_open(cx, id) { return }
+    let i = id.at.to_u64()
+    if cx.socks.all[i].reader == cx.current { cx.socks.all[i].reader = NOBODY; cx.socks.waiting -= 1 }
+}
+
+priv fn stop_writing<S: ?Discard, R>(mut cx: Cx<S, R>, id: SockId) {
+    if !is_open(cx, id) { return }
+    let i = id.at.to_u64()
+    if cx.socks.all[i].writer == cx.current { cx.socks.all[i].writer = NOBODY; cx.socks.waiting -= 1 }
+}
+
+/// False when the running step has done enough. Its task is then ready again, behind others.
+@inline
+priv fn has_turn<S: ?Discard, R>(mut cx: Cx<S, R>) -> bool {
+    if cx.turns == 0 { wake_slot(mut cx, cx.current); return false }
+    cx.turns -= 1
+    true
+}
+
+// ---- listening ----
+
+/// Listens on `addr`. With port 0 the system picks one; [[Listener.port]] tells which.
+pub fn listen<S: ?Discard, R>(addr: std.sys.SocketAddr, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    listen_with(addr, std.sys.ListenOptions { backlog: 1024 }, mut cx)?
+}
+
+/// [[listen]] with options of your own, such as `reuse_port` to share a port between processes.
+pub fn listen_with<S: ?Discard, R>(addr: std.sys.SocketAddr, options: std.sys.ListenOptions, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(addr, options)?
+    match try std.sys.Net.set_nonblocking(fd, true) {
+        .Ok(_) => Listener { id: add_sock(mut cx, move fd, true)? }
+        .Err(e) => { std.sys.Net.close_quiet(move fd); fail e }
+    }
+}
+
+/// The port it listens on.
+pub fn Listener.port<S: ?Discard, R>(l: Listener, cx: Cx<S, R>) -> u16 needs { std.sys.Net } fails { std.sys.IoError } {
+    match cx.socks.all[place(cx, l.id)?].fd { .Some(fd) => std.sys.Net.local_port(fd)?, .None => fail no_socket() }
+}
+
+/// Stops listening. Connections it has given stay open.
+pub fn Listener.close<S: ?Discard, R>(move l: Listener, mut cx: Cx<S, R>) needs { std.sys.Net } {
+    let Listener { id } = move l
+    close_sock(mut cx, id)
+}
+
+/// A wait for the next connection.
+pub linear struct Accept { priv id: SockId }
+
+/// Waits for the next connection. A failure, such as too many open files, doesn't end the listener:
+/// accept again, best after a short [[sleep]].
+pub fn accept(l: Listener) -> Accept { Accept { id: l.id } }
+
+pub fn accept_step<S: ?Discard, R>(move a: Accept, mut cx: Cx<S, R>) -> Step<Accept, Conn> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let Accept { id } = move a
+    let i = place(cx, id)?
+    loop {
+        if !cx.socks.all[i].readable { await_reading(mut cx, i); return .Wait(Accept { id }) }
+        if !has_turn(mut cx) { return .Wait(Accept { id }) }
+        match move take_next(cx, i) {
+            .Ok(fd) => { return .Done(Conn { id: add_sock(mut cx, move fd, true)? }) }
+            .Err(e) => match e.kind {
+                .WouldBlock => { cx.socks.all[i].readable = false }
+                // This client left before its turn came.
+                .Other { code } if code == std.os.ECONNABORTED => ()
+                _ => fail e
+            }
+        }
+    }
+}
+
+priv fn take_next<S: ?Discard, R>(cx: Cx<S, R>, i: u64) -> Result<std.os.Fd, std.sys.IoError> needs { std.sys.Net } {
+    match cx.socks.all[i].fd { .Some(l) => try std.sys.Net.accept_nonblocking(l), .None => .Err(no_socket()) }
+}
+
+pub fn accept_cancel<S: ?Discard, R>(move a: Accept, mut cx: Cx<S, R>) {
+    let Accept { id } = move a
+    stop_reading(mut cx, id)
+}
+
+// ---- connecting ----
+
+/// A wait for a connection to a server.
+pub linear struct Connect { priv addr: std.sys.SocketAddr, priv id: Option<SockId> }
+
+/// Connects to `addr`. The system can take minutes to give up, so put it in a [[timeout]].
+pub fn connect(addr: std.sys.SocketAddr) -> Connect { Connect { addr, id: .None } }
+
+pub fn connect_step<S: ?Discard, R>(move c: Connect, mut cx: Cx<S, R>) -> Step<Connect, Conn> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let Connect { addr, id } = move c
+    let begun: SockId = match id {
+        .Some(id) if is_open(cx, id) => id
+        _ => match move std.sys.Net.connect_start(addr)? {
+            .Connected(fd) => { return .Done(Conn { id: add_sock(mut cx, move fd, true)? }) }
+            .InProgress(fd) => add_sock(mut cx, move fd, false)?
+        }
+    }
+    let i = begun.at.to_u64()
+    if !cx.socks.all[i].writable { await_writing(mut cx, i); return .Wait(Connect { addr, id: .Some(begun) }) }
+    let ended: Result<(), std.sys.IoError> = match cx.socks.all[i].fd { .Some(fd) => try std.sys.Net.connect_finish(fd), .None => .Err(no_socket()) }
+    match ended {
+        .Ok(_) => .Done(Conn { id: begun })
+        .Err(e) => { close_sock(mut cx, begun); fail std.sys.IoError { kind: e.kind, path: addr.text() } }
+    }
+}
+
+pub fn connect_cancel<S: ?Discard, R>(move c: Connect, mut cx: Cx<S, R>) needs { std.sys.Net } {
+    let Connect { id, .. } = move c
+    if id is .Some(id) { stop_writing(mut cx, id); close_sock(mut cx, id) }
+}
+
+// ---- reading and writing ----
+
+/// What a [[read]] gives: its buffer, and how many bytes came. `n` is 0 when the peer sends no more.
+pub struct Got { buf: std.bytes.Bytes, n: u64 }
+
+/// A wait for data.
+pub linear struct Read { priv id: SockId, priv buf: std.bytes.Bytes, priv max: u64 }
+
+/// Waits until some data has come and adds up to `max` bytes of it to the end of `buf`. Cancelling it
+/// loses nothing that came, but drops `buf`: keep earlier data elsewhere if you need it after a [[timeout]].
+@inline
+pub fn read(c: Conn, move buf: std.bytes.Bytes, max: u64) -> Read requires max > 0 { Read { id: c.id, buf: move buf, max } }
+
+@inline
+pub fn read_step<S: ?Discard, R>(move r: Read, mut cx: Cx<S, R>) -> Step<Read, Got> needs { std.sys.Net } fails { std.sys.IoError } {
+    let Read { id, buf, max } = move r
+    let i = place(cx, id)?
+    if !cx.socks.all[i].readable { await_reading(mut cx, i); return .Wait(Read { id, buf: move buf, max }) }
+    if !has_turn(mut cx) { return .Wait(Read { id, buf: move buf, max }) }
+    let got: Result<u64, std.sys.IoError> = match cx.socks.all[i].fd { .Some(fd) => try std.sys.Net.recv_upto(fd, mut buf, max), .None => .Err(no_socket()) }
+    match got {
+        .Ok(n) => {
+            // Fewer than asked for: that was all, and the poller tells when more comes. It doesn't tell again
+            // that the peer has stopped sending, so then the next read must look.
+            if n < max && !cx.socks.all[i].ended { cx.socks.all[i].readable = n == 0 }
+            .Done(Got { buf: move buf, n })
+        }
+        .Err(e) if e.kind is .WouldBlock => {
+            cx.socks.all[i].readable = false
+            await_reading(mut cx, i)
+            .Wait(Read { id, buf: move buf, max })
+        }
+        .Err(e) => fail e
+    }
+}
+
+pub fn read_cancel<S: ?Discard, R>(move r: Read, mut cx: Cx<S, R>) {
+    let Read { id, .. } = move r
+    stop_reading(mut cx, id)
+}
+
+/// A wait until data is sent.
+pub linear struct Write { priv id: SockId, priv buf: std.bytes.Bytes, priv sent: u64 }
+
+/// Sends all of `buf` and gives it back empty, for the next use. When it is cancelled or fails, part of
+/// the data may have been sent.
+@inline
+pub fn write(c: Conn, move buf: std.bytes.Bytes) -> Write { Write { id: c.id, buf: move buf, sent: 0 } }
+
+@inline
+pub fn write_step<S: ?Discard, R>(move w: Write, mut cx: Cx<S, R>) -> Step<Write, std.bytes.Bytes> needs { std.sys.Net } fails { std.sys.IoError } {
+    let Write { id, buf, sent } = move w
+    let i = place(cx, id)?
+    let at = sent
+    while at < buf.len() {
+        if !cx.socks.all[i].writable { await_writing(mut cx, i); return .Wait(Write { id, buf: move buf, sent: at }) }
+        if !has_turn(mut cx) { return .Wait(Write { id, buf: move buf, sent: at }) }
+        let n: Result<u64, std.sys.IoError> = match cx.socks.all[i].fd { .Some(fd) => try std.sys.Net.send_from(fd, buf, at), .None => .Err(no_socket()) }
+        match n {
+            .Ok(n) => { at += n }
+            .Err(e) if e.kind is .WouldBlock => { cx.socks.all[i].writable = false }
+            .Err(e) => fail e
+        }
+    }
+    buf.clear()
+    .Done(move buf)
+}
+
+pub fn write_cancel<S: ?Discard, R>(move w: Write, mut cx: Cx<S, R>) {
+    let Write { id, .. } = move w
+    stop_writing(mut cx, id)
+}
+
+/// Tells the peer that no more data will come. It still can send, and what was written before arrives.
+pub fn Conn.shutdown_write<S: ?Discard, R>(c: Conn, cx: Cx<S, R>) needs { std.sys.Net } fails { std.sys.IoError } {
+    match cx.socks.all[place(cx, c.id)?].fd { .Some(fd) => std.sys.Net.shutdown_write(fd)?, .None => fail no_socket() }
+}
+
+/// Closes the connection. A wait of another task for it fails.
+pub fn Conn.close<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) needs { std.sys.Net } {
+    let Conn { id } = move c
+    close_sock(mut cx, id)
+}
