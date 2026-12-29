@@ -317,6 +317,8 @@ fn inside(ty: str) -> Vec<str> {
 pub fn handler(p: Plan, ty: str, end: str) -> Option<(Sig, Vec<Known>)> {
     for s in p.sigs {
         if !s.name.ends_with(end) || s.params.len() != 2 { continue }
+        // The tasks of another program.
+        if s.params[1].contains("AsyncTask") && s.params[1] != p.cx { continue }
         let found: Vec<Known> = []
         if bind(s.params[0], ty, s.generics, mut found) && (s.generics.is_empty() || bind(s.params[1], p.cx, s.generics, mut found)) { return .Some((s.clone(), move found)) }
     }

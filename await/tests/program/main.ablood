@@ -65,3 +65,19 @@ async fn unused() -> bool {
     let r: Result<u64, cardio.Cancelled> = await h
     r is .Err(_)
 }
+
+/// Waits that start tasks, for functions that take them.
+async enum Sharing { adds, picks }
+async fn adds(n: u64) -> u64 { await cx.spawn(half(n)) ?? 0 }
+async fn picks(n: u64) -> u64 { n }
+async fn share(s: Sharing) -> u64 needs { std.sys.Clock } { await cardio.timeout(std.time.millis(50), s) ?? 0 }
+async fn takes(w: Adds) -> u64 { await w }
+/// Starts tasks inside an expression, and gives one back.
+async fn at_once(more: bool) -> u64 needs { std.sys.Clock } fails { Bad, cardio.Cancelled } {
+    let t: cardio.Task<Half> = if more { cx.spawn(half(8)) } else { cx.spawn(half(6)) }
+    let u: cardio.Task<Half> = await given(20)
+    await cx.spawn(half(4))? + await t? + await u? + await share(adds_sharing(adds(40))) + await share(picks_sharing(picks(100))) + await takes(adds(2))
+}
+async fn given(n: u64) -> cardio.Task<Half> {
+    cx.spawn(half(n))
+}

@@ -11,7 +11,8 @@ pub const ANY_CX: str = "cardio.Cx<S_, R_>"
 pub struct Started { space: str, name: str, how: Vec<str> }
 /// What the files of one program have in common. `home`: the namespace that gets the generated code; empty
 /// when no function starts a task. `program`: the functions, `space.name`, that only work in this program.
-pub struct Auto { home: str, started: Vec<Started>, program: Vec<str>, group: Vec<Group> }
+/// `hidden`: functions of test files, which a program can't see.
+pub struct Auto { home: str, started: Vec<Started>, program: Vec<str>, group: Vec<Group>, hidden: Vec<str> = [] }
 /// `async enum Page { home, user }`: one type for the waits of several functions.
 pub struct Group { space: str, name: str, open: bool, of: Vec<str> }
 
@@ -60,30 +61,32 @@ pub fn rewrite(text: str, home: str, sigs: Vec<Sig>, tests: bool, mut a: Auto) -
     let within = false
     let inside = ""
     let before = ""
+    let gives = false
     for i in 0..lines.len() {
         if quoted(lines[i], mut within) { continue }
         let l = lines[i].clone()
         let name = async_name(l)
-        if !name.is_empty() { inside = move name }
+        if !name.is_empty() { inside = move name; gives = l.contains(" -> cardio.Task<") }
         if l.starts_with("}") { inside = "" }
         let k = l.len()
         while k > 0 {
             k -= 1
-            let m = mask(l)
-            if m.byte(k) != 'c' || k > 0 && (is_word(l.byte(k - 1)) || l.byte(k - 1) == '.') { continue }
+            let kind = marks(l).kinds.byte(k)
+            if l.byte(k) != 'c' || kind != 'c' && kind != 'h' || k > 0 && (is_word(l.byte(k - 1)) || l.byte(k - 1) == '.') { continue }
             let what = ""
             for w in ["cx.spawn(", "cx.spawn_on(", "cx.spawn_detached(", "cx.spawn_detached_on(", "cardio.run(", "cardio.run_on("] { if stands(l, k, w) { what = w.clone() } }
             if what.is_empty() { continue }
             let open = k + what.len() - 1
             let on = what.ends_with("_on(")
             let at = open + 1
-            if on { at = split_at(l, open) ?? fail Bad { line: i + 1, why: "write the worker and the call it runs on this line" } }
+            if on { at = split_at(l, open, kind == 'h') ?? fail Bad { line: i + 1, why: "write the worker and the call it runs on this line" } }
             if stands(l, at, "move ") { at += 5 }
             let call = callee_at(l, at)
             let known = !call.is_empty() && sigs.any({ s => s.name == "${call}_step" })
             let runs = what.starts_with("cardio.run")
             if !known {
                 if runs || inside.is_empty() { continue }
+                if uncommented(tail(l, at)).is_empty() { fail Bad { line: i + 1, why: "write the call that `${what}..)` starts on the same line" } }
                 fail Bad { line: i + 1, why: "start a call of an `async fn` here: `${what}echo(..))`. To start something else, put it in an `async fn`" }
             }
             if sigs.any({ s => s.name == call && !s.generics.is_empty() }) { fail Bad { line: i + 1, why: "`$call` works with many types, so it can't be a task by itself: call it in an `async fn`" } }
@@ -93,7 +96,8 @@ pub fn rewrite(text: str, home: str, sigs: Vec<Sig>, tests: bool, mut a: Auto) -
             let dot = last_dot(whole)
             let (space, fun) = (whole[0..dot].clone(), tail(whole, dot + 1))
             let end = if on { "_on" } else { "" }
-            let how = if runs { "${if tests && own == home { "check" } else { "run" }}$end" } else if what.starts_with("cx.spawn_detached") { "detached$end" } else if is_statement(l, k, open, before) { "aside$end" } else { "start$end" }
+            let how = if runs { "${if tests && own == home { "check" } else { "run" }}$end" } else if what.starts_with("cx.spawn_detached") { "detached$end" } else if kind == 'c' && is_statement(l, k, open, before) && !(gives && ends_function(lines, i, l)) { "aside$end" } else { "start$end" }
+            if a.hidden.contains(whole) { fail Bad { line: i + 1, why: "`$call` is declared in a test file, which the program can't see: move it to another file to start it" } }
             note(mut a, space, fun, how)
             let base = Auto { home: home.clone(), started: [], program: [], group: [] }
             let named = "$to${function(how, stem(base, space, fun))}"
@@ -121,15 +125,25 @@ fn last_dot(t: str) -> u64 {
     out
 }
 /// Where the second argument of the call opened at `open` starts.
-fn split_at(l: str, open: u64) -> Option<u64> {
+/// `text`: the call is in a string.
+fn split_at(l: str, open: u64, text: bool) -> Option<u64> {
+    if text { let comma: Option<u64> = try l.find_from(", ", open); return match comma { .Some(c) => .Some(c + 2), .None => .None } }
     let comma = find_top(tail(l, open + 1), ", ", 0) ?? return .None
     .Some(open + 1 + comma + 2)
+}
+/// Whether line `i` is the last of its function, so that it is what the function gives.
+fn ends_function(lines: Vec<str>, i: u64, l: str) -> bool {
+    if !async_name(l).is_empty() { return true }
+    for k in i + 1..lines.len() { if !uncommented(lines[k]).is_empty() { return lines[k].starts_with("}") } }
+    false
 }
 /// Whether the call at `k` is a statement by itself, so that nobody can ever wait for the task.
 /// Such a task is detached at once: its result isn't kept.
 fn is_statement(l: str, k: u64, open: u64, before: str) -> bool {
     if closing(l, open) is .Some(end) && end + 1 < l.len() && (l.byte(end + 1) == '.' || l.byte(end + 1) == '?') { return false }
     let left = l[0..k].clone().trim()
+    // `let h = if .. { cx.spawn(..) }` on one line.
+    if left.contains(" = if ") || left.contains(" = match ") { return false }
     if left.is_empty() { return !(before.ends_with("=") || before.ends_with("(") || before.ends_with(",") || before.ends_with("[")) }
     left.ends_with("{") || left.ends_with(";") || left.ends_with("=>") || left.ends_with("let _ =")
 }
@@ -161,7 +175,9 @@ pub fn spread(texts: Vec<str>, mut a: Auto) {
             let ties = b.2.contains("cardio.Task<") || b.2.contains("AsyncTask")
             for p in a.program {
                 let dot = last_dot(p)
-                if if p[0..dot] == b.0 { calls(b.2, tail(p, dot + 1)) } else { b.2.contains("$p(") } { ties = true }
+                let name = tail(p, dot + 1)
+                // It calls the function, or takes what its call gives.
+                if if p[0..dot] == b.0 { calls(b.2, name) || mentions(b.2, type_name(name)) } else { b.2.contains("$p(") || mentions(b.2, type_name(p)) } { ties = true }
             }
             if ties { add(mut a.program, move me); changed = true }
         }
@@ -287,6 +303,17 @@ pub fn group_code(g: Group, a: Auto, sigs: Vec<Sig>, line: u64) -> Vec<str> fail
     move o
 }
 
+/// Whether `body` has the type `ty`, as a whole word.
+fn mentions(body: str, ty: str) -> bool {
+    let from: u64 = 0
+    while (try body.find_from(ty, from)) is .Ok(at) {
+        let end = at + ty.len()
+        if (at == 0 || !is_word(body.byte(at - 1)) && body.byte(at - 1) != '.') && (end == body.len() || !is_word(body.byte(end))) { return true }
+        from = at + 1
+    }
+    false
+}
+
 /// The type of the event loop as a file of `own` writes it.
 pub fn cx_of(a: Auto, own: str) -> str { "cardio.Cx<${seen_from(own, a.home, "AsyncTask")}, ${seen_from(own, a.home, "AsyncResult")}>" }
 
@@ -359,6 +386,13 @@ priv fn program_code(a: Auto, sigs: Vec<Sig>, texts: Vec<str>, has_main: bool, t
         count += if fails.len() > 1 { fails.len() + 1 } else { 1 }
         kinds.push(Kind { variant: type_name(st), stem: move st, state: ret_of(sigs, name), name: move name, gives: move gives, fails: move fails, how: s.how.clone() })
     }
+    // `start_a_on` can be `a` on a worker, or `a_on`.
+    let made: Vec<str> = []
+    for k in kinds { for h in k.how { if !h.starts_with("check") {
+        let f = function(h, k.stem)
+        if made.contains(f) { fail Bad { line: 0, why: "two functions would both be called `$f` in the translation: rename the one that ends in `_on`, `_aside` or `_detached`" } }
+        made.push(move f)
+    } } }
     let cx = "cardio.Cx<AsyncTask, AsyncResult>"
     let o: Vec<str> = ["// ---- the program's tasks ----", "", "/// Every kind of task in this program.", "pub linear enum AsyncTask {"]
     for k in kinds { o.push("    ${k.variant} { w: ${k.state} }") }

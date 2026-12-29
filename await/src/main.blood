@@ -93,8 +93,10 @@ fn tell(mut units: Vec<Unit>, i: u64, name: str, needs: Vec<str>) {
     }
 }
 
+/// How every translation starts.
+const WRITTEN: str = "// Written by cardio_await"
 fn write(mut u: Unit) -> str fails { Bad } {
-    let out: Vec<str> = ["// Written by cardio_await. Edit the .ablood file instead."]
+    let out: Vec<str> = ["$WRITTEN. Edit the .ablood file instead."]
     for i in 0..u.fns.len() {
         // A doc comment right above belongs to the function that makes the wait.
         let docs = u.gaps[i].len()
@@ -120,16 +122,31 @@ fn space_of(lines: Vec<str>) -> str {
     for l in lines { if l.starts_with("namespace ") { return tail(l, 10).trim() } }
     ""
 }
+/// `ty` without `own.` before names of types.
+fn short(ty: str, own: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let from: u64 = 0
+    while (try ty.find_from("$own.", from)) is .Ok(at) {
+        from = at + own.len() + 1
+        if from >= ty.len() || ty.byte(from) < 'A' || ty.byte(from) > 'Z' || at > 0 && (is_word(ty.byte(at - 1)) || ty.byte(at - 1) == '.') { continue }
+        out.push(ty[done..at].clone())
+        done = from
+    }
+    out.push(tail(ty, done))
+    move out
+}
 /// The functions declared in `others`, spelled as `source` has to call them.
 pub fn known_from(source: str, others: Vec<str>) -> Vec<Sig> {
     let own = space_of(source.split("\n"))
-    let out: Vec<Sig> = []
+    let all: Vec<Sig> = []
     for text in others {
         let lines = text.split("\n")
         let space = space_of(lines)
-        signatures(lines, if space == own { "" } else { "$space." }, mut out)
+        signatures(lines, if space == own { "" } else { "$space." }, mut all)
     }
-    move out
+    // A file calls its own types by their short names.
+    all.map({ s => Sig { name: s.name.clone(), generics: s.generics.clone(), params: s.params.map({ t => short(t, own) }), ret: short(s.ret, own), needs: s.needs.clone(), fails: s.fails.map({ t => short(t, own) }) } })
 }
 
 /// A file to translate or to read headers from. The text that comes out of [[translate_all]] has the same path.
@@ -173,6 +190,12 @@ pub fn translate_all(files: Vec<File>) -> (Vec<File>, Vec<Refusal>) {
             known.push(move sigs)
         }
         if main_in is .Some(i) { a.home = space_of(texts[i].split("\n")) } else { a.home = home_of(files, texts, known) }
+        let seen = false
+        for i in 0..files.len() { if mine[i] && !files[i].path.ends_with("_tests.ablood") && space_of(texts[i].split("\n")) == a.home { seen = true } }
+        if seen { for i in 0..files.len() { if mine[i] && files[i].path.ends_with("_tests.ablood") {
+            let lines = texts[i].split("\n")
+            for l in lines { if !async_name(l).is_empty() { a.hidden.push("${space_of(lines)}.${async_name(l)}") } }
+        } } }
         for i in 0..files.len() {
             if !mine[i] { continue }
             match try rewrite(texts[i], a.home, known[i], files[i].path.ends_with("_tests.ablood"), mut a) {
@@ -285,6 +308,16 @@ fn walk(dir: str, pkg: str, mut out: Vec<(str, File)>) needs { std.sys.Fs } fail
 /// `x.ablood` -> `x.blood`.
 fn target(path: str) -> str { "${path[0..path.len() - 7].clone()}.blood" }
 
+/// The files of `done` whose translation would replace something a person wrote.
+fn by_hand(done: Vec<File>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in done {
+        let old: Option<str> = try std.sys.Fs.read_text(target(f.path))
+        if old is .Some(o) && !o.starts_with(WRITTEN) { out.push(f.path.clone()) }
+    }
+    move out
+}
+
 /// Translates each package of a project as a program of its own.
 pub fn translate_project(all: Vec<(str, File)>) -> (Vec<File>, Vec<Refusal>) {
     let sources = all.filter({ f => f.1.path.ends_with(".ablood") })
@@ -337,6 +370,9 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } 
     if done.is_empty() && refused.is_empty() && then.is_empty() { std.sys.Stdio.eprintln("there are no .ablood files here\n\n$HELP"); std.sys.Process.exit(2) }
     let bad = !refused.is_empty()
     for r in refused { std.sys.Stdio.eprintln("${r.path}:${if r.line > 0 { "${r.line}:" } else { "" }} ${r.why}") }
+    // Look at all of them before writing one.
+    for f in by_hand(done) { bad = true; std.sys.Stdio.eprintln("$f: the translation would replace ${target(f)}, which cardio-await didn't write: rename one of them") }
+    if bad { std.sys.Process.exit(1) }
     for f in done {
         let to = target(f.path)
         let old: Option<str> = try std.sys.Fs.read_text(to)

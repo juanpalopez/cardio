@@ -75,6 +75,8 @@ async fn sum(n: u64) -> u64 fails { program.lib.Lost, cardio.Cancelled } {
 
 You may drop a `cardio.Task`. The task then runs on. It belongs to the one that started it: only that one can await it, and when that one is cancelled, the tasks it never awaited are cancelled too.
 
+The result of a task you keep in a `let` stays in memory until you await it or the task that started it ends. In a loop that runs for long, such as one that accepts connections, start tasks you don't await with `cx.spawn(..)` on a line of its own, or with `let _ = cx.spawn(..)`. Those leave nothing behind.
+
 `async fn main` runs on one CPU. For more, start the loop yourself in a plain `main`: `provide { std.tasks.PoolTasks } { cardio.run_on(8, serve())? }`. `cardio.run(serve())` does the same on one, also in tests:
 
 ```blood

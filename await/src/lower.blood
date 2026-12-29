@@ -605,6 +605,9 @@ fn resolve(mut p: Plan) fails { Bad } {
             if w.callee == "cardio.own" { fail Bad { line, why: "write the type of `${tail(w.args, 5)}` where it is made, so that it can be awaited" } }
             ty = type_name(w.callee)
         }
+        if sig_of(p, "${w.callee}_step") is .Some(s) && s.params.len() == 2 && s.params[1].contains("AsyncTask") && s.params[1] != p.cx {
+            fail Bad { line, why: "`${w.callee}` starts tasks, so only the program that has them can await it" }
+        }
         let a = answer(p, ty)
         if w.callee == "cardio.blocking" { fail Bad { line, why: "`cardio.blocking` takes its work in the step: write a wait of your own around it, and `await` that" } }
         if !a.ret.is_empty() && a.fails.is_empty() {
@@ -622,13 +625,15 @@ fn resolve(mut p: Plan) fails { Bad } {
             w.args = "{ let list_: Vec<${one[0]}> = ${w.args}; move list_ }"
         }
         w.by = w.callee.clone()
+        // `await cx.spawn(..)`: the call gives a wait that has another name.
+        if w.callee != "cardio.own" && inside(ty).is_empty() && sig_of(p, "${w.callee}_step") is .None && handler(p, ty, "_step") is .Some(h) { w.by = h.0.name[0..h.0.name.len() - 5].clone() }
         if w.callee == "cardio.own" {
             // A wait or a task that was made before.
             let (of, _) = parts(ty)
             w.by = if !inside(ty).is_empty() { "cardio.${match of { "cardio.Timeout" => "timeout", "cardio.Any" => "any", "cardio.All" => "all", "cardio.AnyOf" => "any_of", _ => "all_of" }}" } else {
                 match move handler(p, ty, "_step") {
                     .Some(h) => h.0.name[0..h.0.name.len() - 5].clone()
-                    .None => fail Bad { line, why: "`${tail(w.args, 5)}` is a `$ty`, which can't be awaited here. A started task is awaited in the program that starts it" }
+                    .None => fail Bad { line, why: "`${tail(w.args, 5)}` is a `$ty`, which can't be awaited here. A started task is awaited in the program that starts it, and its `cx.spawn(..)` has to be the value of a `let` or an argument" }
                 }
             }
         }

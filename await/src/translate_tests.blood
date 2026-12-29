@@ -177,3 +177,45 @@ test "tests alone get everything they need" {
     assert done[0].text.contains("pub fn run_a(")
     program_refused("async fn a(h: cardio.Task<B>) {\n    await h?\n}\nasync fn b() {\n    cx.spawn(a(cx.spawn(b())))\n}\n", 0, "belongs to the one that started it")
 }
+
+test "a file that a person wrote is never replaced" {
+    provide { std.sys.SystemFs } {
+        // `hand.blood` is written by hand, `waits.blood` isn't, and `none.blood` doesn't exist.
+        let left = by_hand([
+            File { path: "await/tests/waits/hand.ablood", text: "" }
+            File { path: "await/tests/waits/waits.ablood", text: "" }
+            File { path: "await/tests/waits/none.ablood", text: "" }
+        ])
+        assert left == ["await/tests/waits/hand.ablood"]
+    }
+}
+
+test "a function of a test file can't be a task of the program" {
+    let (_, bad) = translate_all([
+        File { path: "main.ablood", text: "namespace app\nasync fn main() { cx.spawn(b()) }\nasync fn b() {}\n" }
+        File { path: "main_tests.ablood", text: "namespace app\nasync fn only(n: u64) {}\ntest \"x\" {\n    cardio.run(b())?\n    cardio.run(only(1))?\n}\n" }
+    ])
+    assert bad.len() == 1 && bad[0].path == "main_tests.ablood" && bad[0].line == 5 && bad[0].why.contains("declared in a test file")
+}
+
+test "two programs start the same function of a library" {
+    let lib = "namespace lib\npub async fn fetch(n: u64) -> u64 { n }\npub async fn both() { cx.spawn(fetch(1)) }\n"
+    let one = "namespace one\nasync fn main() {\n    let h = cx.spawn(lib.fetch(1))\n    await h ?? 0\n}\n"
+    let all: Vec<(str, File)> = [
+        ("a", File { path: "a/lib.ablood", text: lib })
+        ("b", File { path: "b/one.ablood", text: one.clone() })
+        ("c", File { path: "c/two.ablood", text: one.replace("namespace one", "namespace two") })
+    ]
+    let (done, bad) = translate_project(all)
+    assert bad.is_empty() && done.len() == 3
+    for f in done { assert f.path == "a/lib.ablood" || f.text.contains("match lib_fetch_task_step(") || f.text.contains("try lib_fetch_task_step(") }
+    // `both` starts a task of the program that `lib` is for itself.
+    all.push(("d", File { path: "d/three.ablood", text: "namespace three\nasync fn main() {\n    await lib.both()\n}\n" }))
+    let (_, refused) = translate_project(all)
+    assert refused.len() == 1 && refused[0].line == 3 && refused[0].why.contains("only the program that has them")
+}
+
+test "names in the translation don't meet" {
+    program_refused("async fn a(n: u64) {}\nasync fn a_on(n: u64) {}\nasync fn main() {\n    let x = cx.spawn(a_on(1))\n    let y = cx.spawn_on(0, a(1))\n}\n", 0, "rename")
+    program_refused("async fn a() {\n    cx.spawn(\n        a())\n}\n", 3, "on the same line")
+}
