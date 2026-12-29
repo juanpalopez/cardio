@@ -1,0 +1,7 @@
+/// Turns `async fn` and `await` into step functions for Cardio. Optional: Cardio doesn't need it.
+Package {
+    name: "cardio_await"
+    src: "src"
+    entry: "cardio_await.main"
+    caps: [.Fs, .Env, .Stdio, .Process]
+}

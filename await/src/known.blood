@@ -1,0 +1,372 @@
+/// What the translator knows about the functions a program calls, read from their headers.
+namespace cardio_await
+
+/// A function's header. A wait `x` is known by the headers of `x`, `x_step` and `x_cancel`.
+pub struct Sig { name: str, generics: Vec<str>, params: Vec<str>, ret: str, needs: Vec<str>, fails: Vec<str> }
+
+/// Cardio's own functions, so nobody has to list its files. A test compares this with `src/`. `timeout`,
+/// `any`, `all` and their like are missing here: they take other waits, which [[state_of]] and
+/// [[answer]] know about. `blocking` is missing because its step takes the work as a function.
+const CARDIO: [str; 66] = [
+    "pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId",
+    "pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
+    "pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool",
+    "pub fn Cx.wake<S: ?Discard, R>(mut cx: Cx<S, R>, id: TaskId)",
+    "pub fn Cx.spawn<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move task: S) -> Handle",
+    "pub fn Cx.spawn_detached<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move task: S) -> TaskId",
+    "pub fn Cx.cancel<S: ?Discard, R>(mut cx: Cx<S, R>, id: TaskId)",
+    "pub fn Handle.id(h: Handle) -> TaskId",
+    "pub fn Handle.detach<S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>) -> TaskId",
+    "pub fn Handle.cancel<S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>)",
+    "pub fn join(move h: Handle) -> Join",
+    "pub fn join_step<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mut cx: Cx<S, R>) -> Step<Join, R> fails { Cancelled }",
+    "pub fn join_cancel<S: std.Storable + ?Discard, R: std.Storable>(move j: Join, mut cx: Cx<S, R>)",
+    "pub fn sleep(d: std.time.Duration) -> Sleep",
+    "pub fn sleep_until(due: u64) -> Sleep",
+    "pub fn sleep_step<S: ?Discard, R>(move s: Sleep, mut cx: Cx<S, R>) -> Step<Sleep, ()> needs { std.sys.Clock }",
+    "pub fn sleep_cancel<S: ?Discard, R>(move s: Sleep, mut cx: Cx<S, R>)",
+    "pub fn listen<S: ?Discard, R>(addr: std.sys.SocketAddr, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn listen_with<S: ?Discard, R>(addr: std.sys.SocketAddr, options: std.sys.ListenOptions, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn Listener.port<S: ?Discard, R>(l: Listener, cx: Cx<S, R>) -> u16 needs { std.sys.Net } fails { std.sys.IoError }",
+    "pub fn Listener.close<S: ?Discard, R>(move l: Listener, mut cx: Cx<S, R>) needs { std.sys.Net }",
+    "pub fn accept(l: Listener) -> Accept",
+    "pub fn accept_step<S: ?Discard, R>(move a: Accept, mut cx: Cx<S, R>) -> Step<Accept, Conn> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn accept_cancel<S: ?Discard, R>(move a: Accept, mut cx: Cx<S, R>)",
+    "pub fn connect(addr: std.sys.SocketAddr) -> Connect",
+    "pub fn connect_step<S: ?Discard, R>(move c: Connect, mut cx: Cx<S, R>) -> Step<Connect, Conn> needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn connect_cancel<S: ?Discard, R>(move c: Connect, mut cx: Cx<S, R>) needs { std.sys.Net }",
+    "pub fn read(c: Conn, move buf: std.bytes.Bytes, max: u64) -> Read requires max > 0",
+    "pub fn read_step<S: ?Discard, R>(move r: Read, mut cx: Cx<S, R>) -> Step<Read, Got> needs { std.sys.Net } fails { std.sys.IoError }",
+    "pub fn read_cancel<S: ?Discard, R>(move r: Read, mut cx: Cx<S, R>)",
+    "pub fn write(c: Conn, move buf: std.bytes.Bytes) -> Write",
+    "pub fn write_step<S: ?Discard, R>(move w: Write, mut cx: Cx<S, R>) -> Step<Write, std.bytes.Bytes> needs { std.sys.Net } fails { std.sys.IoError }",
+    "pub fn write_cancel<S: ?Discard, R>(move w: Write, mut cx: Cx<S, R>)",
+    "pub fn Conn.shutdown_write<S: ?Discard, R>(c: Conn, cx: Cx<S, R>) needs { std.sys.Net } fails { std.sys.IoError }",
+    "pub fn Conn.close<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) needs { std.sys.Net }",
+    "pub fn channel<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Sender<T>, Receiver<T>) requires room > 0",
+    "pub fn Sender.share<T: std.Portable + std.Storable + ?Discard>(tx: Sender<T>) -> Sender<T>",
+    "pub fn Sender.close<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move tx: Sender<T>, mut cx: Cx<S, R>)",
+    "pub fn Sender.try_send<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, move item: T, mut cx: Cx<S, R>) -> Result<(), std.sync.SendError<T>>",
+    "pub fn send<T: std.Portable + std.Storable + ?Discard>(tx: Sender<T>, move item: T) -> Send<T>",
+    "pub fn send_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move s: Send<T>, mut cx: Cx<S, R>) -> Step<Send<T>, Result<(), T>>",
+    "pub fn send_cancel<T: std.Portable + std.Storable, S: ?Discard, R>(move s: Send<T>, mut cx: Cx<S, R>)",
+    "pub fn send_cancel_with<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move s: Send<T>, mut cx: Cx<S, R>, drop: (move T, mut Cx<S, R>) -> ())",
+    "pub fn Receiver.share<T: std.Portable + std.Storable + ?Discard>(rx: Receiver<T>) -> Receiver<T>",
+    "pub fn Receiver.close<T: std.Portable + std.Storable, S: ?Discard, R>(move rx: Receiver<T>, mut cx: Cx<S, R>)",
+    "pub fn Receiver.close_with<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move rx: Receiver<T>, mut cx: Cx<S, R>, drop: (move T, mut Cx<S, R>) -> ())",
+    "pub fn Receiver.try_recv<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(rx: Receiver<T>, mut cx: Cx<S, R>) -> Result<T, std.sync.TryRecvError>",
+    "pub fn recv<T: std.Portable + std.Storable + ?Discard>(rx: Receiver<T>) -> Recv<T>",
+    "pub fn recv_step<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move r: Recv<T>, mut cx: Cx<S, R>) -> Step<Recv<T>, Option<T>>",
+    "pub fn recv_cancel<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move r: Recv<T>, mut cx: Cx<S, R>)",
+    "pub fn Sender.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, mut cx: Cx<S, R>) -> ThreadSender<T> fails { std.sys.IoError }",
+    "pub fn Receiver.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(rx: Receiver<T>, mut cx: Cx<S, R>) -> ThreadReceiver<T> fails { std.sys.IoError }",
+    "pub fn ThreadSender.send<T: std.Portable + std.Storable + ?Discard>(tx: ThreadSender<T>, move item: T) -> Result<(), T>",
+    "pub fn ThreadReceiver.recv<T: std.Portable + std.Storable + ?Discard>(rx: ThreadReceiver<T>) -> Option<T>",
+    "pub fn ThreadSender.close<T: std.Portable + std.Storable + ?Discard>(move tx: ThreadSender<T>)",
+    "pub fn ThreadReceiver.close<T: std.Portable + std.Storable>(move rx: ThreadReceiver<T>)",
+    "pub fn ThreadReceiver.close_with<T: std.Portable + std.Storable + ?Discard>(move rx: ThreadReceiver<T>, drop: (move T) -> ())",
+    "pub fn Cx.workers<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
+    "pub fn Cx.worker<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
+    "pub fn Cx.next_worker<S: ?Discard, R>(mut cx: Cx<S, R>) -> u64",
+    "pub fn Cx.spawn_on<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, worker: u64, move task: S) -> Handle requires worker < cx.workers.to_u64()",
+    "pub fn Cx.spawn_detached_on<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, worker: u64, move task: S) requires worker < cx.workers.to_u64()",
+    "pub fn Join.id(j: Join) -> TaskId",
+    "pub fn Conn.detach<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) -> LooseConn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn LooseConn.attach<S: ?Discard, R>(move l: LooseConn, mut cx: Cx<S, R>) -> Conn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn LooseConn.close(move l: LooseConn) needs { std.sys.Net }",
+]
+
+/// Cardio's functions.
+pub fn cardio_sigs() -> Vec<Sig> {
+    let out: Vec<Sig> = []
+    let lines: Vec<str> = []
+    for l in CARDIO { lines.push(l.clone()) }
+    signatures(lines, "cardio.", mut out)
+    out
+}
+
+/// Splits at the commas outside every bracket, `<..>` included.
+pub fn split_types(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let m = mask(text)
+    let depth: i64 = 0
+    let from: u64 = 0
+    for i in 0..text.len() {
+        let b = m.byte(i)
+        if b == '(' || b == '[' || b == '{' || b == '<' { depth += 1 }
+        if b == ')' || b == ']' || b == '}' || b == '>' && !(i > 0 && (m.byte(i - 1) == '-' || m.byte(i - 1) == '=')) { depth -= 1 }
+        if b == ',' && depth == 0 { out.push(text[from..i].clone().trim()); from = i + 1 }
+    }
+    let last = tail(text, from).trim()
+    if !last.is_empty() { out.push(move last) }
+    move out
+}
+
+/// Adds the functions that `lines` declare. `space` is `lib.` for a file of the namespace `lib`, and
+/// nothing for the file being translated and others of its namespace.
+pub fn signatures(lines: Vec<str>, space: str, mut out: Vec<Sig>) {
+    let i: u64 = 0
+    while i < lines.len() {
+        let l = lines[i].clone()
+        i += 1
+        let waits = false
+        if l.starts_with("pub ") { l = tail(l, 4) }
+        if l.starts_with("priv ") { l = tail(l, 5) }
+        if l.starts_with("async ") { l = tail(l, 6); waits = true }
+        if !l.starts_with("fn ") { continue }
+        // A header may span lines.
+        while depth_change(l[0..find_top(l, "{", 0) ?? l.len()].clone(), true) > 0 && i < lines.len() { l = "$l ${lines[i].trim()}"; i += 1 }
+        if signature(l, waits, space) is .Some(s) {
+            for old in [s.name.clone(), "${s.name}_step", "${s.name}_cancel"] { if waits || old == s.name { out = out.filter({ o => o.name != old }) } }
+            if waits {
+                // What the translator will write for it.
+                let state = type_name(s.name)
+                let cx = "cardio.Cx<S_, R_>"
+                let both: Vec<str> = ["S_", "R_"]
+                out.push(Sig { name: "${s.name}_step", generics: both.clone(), params: [state.clone(), cx.clone()], ret: "cardio.Step<$state, ${s.ret}>", needs: s.needs.clone(), fails: s.fails.clone() })
+                out.push(Sig { name: "${s.name}_cancel", generics: move both, params: [state.clone(), move cx], ret: "()", needs: s.needs.clone(), fails: [] })
+                out.push(Sig { name: s.name.clone(), generics: [], params: s.params.clone(), ret: move state, needs: [], fails: [] })
+            } else { out.push(move s) }
+        }
+    }
+}
+/// Reads one header that starts with `fn`.
+fn signature(l: str, waits: bool, space: str) -> Option<Sig> {
+    let at = 3u64
+    while at < l.len() && (is_word(l.byte(at)) || l.byte(at) == '.') { at += 1 }
+    let name = l[3..at].clone()
+    let generics: Vec<str> = []
+    let open = l.find_from("(", at) ?? return .None
+    if l.byte(at) == '<' {
+        // Bounds hold no brackets, so the first `>(` ends the list.
+        let end = l.find_from(">(", at) ?? return .None
+        for g in split_types(l[at + 1..end].clone()) { generics.push(g[0..word_end(g, 0)].clone()) }
+        open = end + 1
+    }
+    let shut = closing(l, open) ?? return .None
+    let params: Vec<str> = []
+    for p in split_types(l[open + 1..shut].clone()) {
+        let c = p.find(": ") ?? return .None
+        let ty = tail(p, c + 2)
+        params.push(qualified(ty[0..find_top(ty, " = ", 0) ?? ty.len()].clone(), space, generics))
+    }
+    let rest = tail(l, shut + 1)
+    let end = rest.len()
+    for w in [" requires ", " ensures ", " needs {", " fails {", " {"] { end = std.num.min(end, find_top(rest, w, 0) ?? end) }
+    let ret = if rest.starts_with(" -> ") && end > 4 { qualified(rest[4..end].clone(), space, generics) } else { "()" }
+    .Some(Sig {
+        name: "$space$name", generics: generics.clone(), params: move params, ret: move ret,
+        needs: split_types(qualified(between(rest, " needs { ", " }"), space, generics)),
+        fails: split_types(qualified(between(rest, " fails { ", " }"), space, generics)),
+    })
+}
+/// Spells a namespace's own type names in full.
+fn qualified(ty: str, space: str, generics: Vec<str>) -> str {
+    if space.is_empty() { return ty.clone() }
+    let out = ""
+    let i: u64 = 0
+    while i < ty.len() {
+        let to = word_end(ty, i)
+        if to == i { out.push(ty[i..i + 1].clone()); i += 1; continue }
+        let w = ty[i..to].clone()
+        let b = ty.byte(i)
+        let common = w == "Vec" || w == "Option" || w == "Result" || w == "Map" || w == "Set"
+        if b >= 'A' && b <= 'Z' && !common && !generics.contains(w) && !(i > 0 && ty.byte(i - 1) == '.') { out.push(space) }
+        out.push(w)
+        i = to
+    }
+    move out
+}
+
+/// `Vec<str>` -> `Vec` and `str`.
+fn parts(ty: str) -> (str, Vec<str>) {
+    let open = ty.find("<") ?? return (ty.clone(), [])
+    if !ty.ends_with(">") || ty.starts_with("(") { return (ty.clone(), []) }
+    (ty[0..open].clone(), split_types(ty[open + 1..ty.len() - 1].clone()))
+}
+pub struct Known { name: str, ty: str }
+/// Finds what the generic names in `pattern` stand for when it describes `ty`.
+fn bind(pattern: str, ty: str, generics: Vec<str>, mut found: Vec<Known>) -> bool {
+    if generics.contains(pattern) {
+        for k in found { if k.name == pattern { return k.ty == ty } }
+        found.push(Known { name: pattern.clone(), ty: ty.clone() })
+        return true
+    }
+    let (a, xs) = parts(pattern)
+    let (b, ys) = parts(ty)
+    if a != b || xs.len() != ys.len() { return false }
+    for i in 0..xs.len() { if !bind(xs[i], ys[i], generics, mut found) { return false } }
+    true
+}
+/// `ty` with the generic names replaced, or nothing when one is still unknown.
+fn filled(ty: str, generics: Vec<str>, found: Vec<Known>) -> str {
+    let out = ""
+    let i: u64 = 0
+    while i < ty.len() {
+        let to = word_end(ty, i)
+        if to == i { out.push(ty[i..i + 1].clone()); i += 1; continue }
+        let w = ty[i..to].clone()
+        if generics.contains(w) && !(i > 0 && ty.byte(i - 1) == '.') {
+            let is = ""
+            for k in found { if k.name == w { is = k.ty.clone() } }
+            if is.is_empty() { return "" }
+            w = move is
+        }
+        out.push(w)
+        i = to
+    }
+    move out
+}
+
+pub fn sig_of(p: Plan, name: str) -> Option<Sig> {
+    for s in p.sigs { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+/// The function a call names, and what it calls it on: `conn.close` is `cardio.Conn.close` on `conn`.
+fn called(p: Plan, name: str) -> Option<(Sig, str)> {
+    if sig_of(p, name) is .Some(s) { return .Some((move s, "")) }
+    let dot = name.find(".") ?? return .None
+    let on = name[0..dot].clone()
+    let (ty, _) = parts(type_of(p, on))
+    if ty.is_empty() { return .None }
+    let s = sig_of(p, "$ty${tail(name, dot)}") ?? return .None
+    .Some((move s, move on))
+}
+/// What a call that doesn't wait gives, or nothing when that isn't known.
+fn result_of(p: Plan, call: str) -> str {
+    let open = call.find("(") ?? return ""
+    let (s, on) = called(p, call[0..open].clone()) ?? return ""
+    if s.generics.is_empty() { return s.ret.clone() }
+    let args: Vec<str> = []
+    if !on.is_empty() { args.push(move on) }
+    for a in split_top(call[open + 1..call.len() - 1].clone(), ",") { args.push(a.clone()) }
+    let found: Vec<Known> = []
+    for i in 0..std.num.min(args.len(), s.params.len()) {
+        let ty = type_of(p, args[i])
+        if !ty.is_empty() { let _ = bind(s.params[i], ty, s.generics, mut found) }
+    }
+    filled(s.ret, s.generics, found)
+}
+/// The services that `text`, which runs when a block ends, needs. `row` when it calls something unknown.
+pub fn defer_needs(p: Plan, text: str, row: Vec<str>) -> Vec<str> {
+    let m = mask(text)
+    let out: Vec<str> = []
+    for i in 1..text.len() {
+        if m.byte(i) != '(' { continue }
+        let from = i
+        while from > 0 && (is_word(m.byte(from - 1)) || m.byte(from - 1) == '.') { from -= 1 }
+        // A method of a call's result: nothing tells which one.
+        if m.byte(from) == '.' && from + 1 < i && m.byte(from + 1) >= 'a' && m.byte(from + 1) <= 'z' { return row.clone() }
+        if from == i || m.byte(from) == '.' { continue }
+        let (s, _) = called(p, text[from..i].clone()) ?? return row.clone()
+        add_all(mut out, s.needs)
+    }
+    move out
+}
+
+/// The type of the wait that `text` makes: `cardio.timeout(d, ask(1))` -> `cardio.Timeout<Ask>`.
+pub fn state_of(p: Plan, text: str) -> str {
+    let t = text.trim()
+    if t.starts_with("move ") { t = tail(t, 5) }
+    if t.starts_with("cardio.own(") { return state_of(p, t[11..t.len() - 1].clone()) }
+    if word_end(t, 0) == t.len() { return type_of(p, t) }
+    let open = t.find("(") ?? return ""
+    let args = split_top(t[open + 1..(closing(t, open) ?? (open + 1))].clone(), ",")
+    let inner = args.map({ a => state_of(p, a) })
+    let name = t[0..open].clone()
+    if name == "cardio.timeout" && args.len() == 2 { return if inner[1].is_empty() { "" } else { "cardio.Timeout<${inner[1]}>" } }
+    if (name == "cardio.any" || name == "cardio.all") && args.len() == 2 {
+        if inner[0].is_empty() || inner[1].is_empty() { return "" }
+        if name == "cardio.any" { return "cardio.Any<${inner[0]}, ${inner[1]}>" }
+        let a = answer(p, inner[0])
+        let b = answer(p, inner[1])
+        return if a.ret.is_empty() || b.ret.is_empty() { "" } else { "cardio.All<${inner[0]}, ${a.ret}, ${inner[1]}, ${b.ret}>" }
+    }
+    if (name == "cardio.any_of" || name == "cardio.all_of") && args.len() == 1 {
+        let (list, one) = parts(inner[0])
+        if list != "Vec" || one.len() != 1 { return "" }
+        if name == "cardio.any_of" { return "cardio.AnyOf<${one[0]}>" }
+        let a = answer(p, one[0])
+        return if a.ret.is_empty() { "" } else { "cardio.AllOf<${one[0]}, ${a.ret}>" }
+    }
+    result_of(p, t)
+}
+
+/// What waiting on a state gives. `ret` is empty when that isn't known.
+pub struct Answer { ret: str, fails: Vec<str> }
+
+/// The waits inside `timeout` and its like, in order. Nothing for other types.
+fn inside(ty: str) -> Vec<str> {
+    let (name, args) = parts(ty)
+    match name {
+        "cardio.Timeout" | "cardio.AnyOf" | "cardio.AllOf" => [args[0].clone()]
+        "cardio.Any" => [args[0].clone(), args[1].clone()]
+        "cardio.All" => [args[0].clone(), args[2].clone()]
+        _ => []
+    }
+}
+/// The header of the function that advances (`_step`) or ends (`_cancel`) a state, and its generic names.
+fn handler(p: Plan, ty: str, end: str) -> Option<(Sig, Vec<Known>)> {
+    for s in p.sigs {
+        if !s.name.ends_with(end) || s.params.len() != 2 { continue }
+        let found: Vec<Known> = []
+        if bind(s.params[0], ty, s.generics, mut found) && (s.generics.is_empty() || bind(s.params[1], p.cx, s.generics, mut found)) { return .Some((s.clone(), move found)) }
+    }
+    .None
+}
+pub fn answer(p: Plan, ty: str) -> Answer {
+    let waits = inside(ty)
+    if waits.is_empty() {
+        let (s, found) = handler(p, ty, "_step") ?? return Answer { ret: "", fails: [] }
+        let (_, two) = parts(s.ret)
+        return Answer { ret: if two.len() == 2 { filled(two[1], s.generics, found) } else { "" }, fails: s.fails.clone() }
+    }
+    let each = waits.map({ w => answer(p, w) })
+    let fails: Vec<str> = []
+    for a in each {
+        if a.ret.is_empty() { return Answer { ret: "", fails: [] } }
+        add_all(mut fails, a.fails)
+    }
+    let (name, _) = parts(ty)
+    let ret = match name {
+        "cardio.Timeout" => { add(mut fails, "cardio.TimedOut"); each[0].ret.clone() }
+        "cardio.Any" => "cardio.Either<${each[0].ret}, ${each[1].ret}>"
+        "cardio.All" => "(${each[0].ret}, ${each[1].ret})"
+        "cardio.AnyOf" => "(u64, ${each[0].ret})"
+        _ => "Vec<${each[0].ret}>"
+    }
+    Answer { ret: move ret, fails: move fails }
+}
+/// The services that cancelling a state needs.
+pub fn stop_needs(p: Plan, ty: str) -> Vec<str> {
+    let waits = inside(ty)
+    if waits.is_empty() {
+        let (s, _) = handler(p, ty, "_cancel") ?? return []
+        return s.needs.clone()
+    }
+    let out: Vec<str> = []
+    for w in waits { add_all(mut out, stop_needs(p, w)) }
+    move out
+}
+/// Names the functions for the waits inside `ty`, as `timeout_step` (`both`) or `timeout_cancel` takes
+/// them. A wait that has waits inside gets functions of its own, which [[emit]] writes.
+pub fn handlers(mut p: Plan, ty: str, both: bool, line: u64) -> str fails { Bad } {
+    let out = ""
+    for w in inside(ty) {
+        if inside(w).is_empty() {
+            for end in ["_step", "_cancel"] {
+                if end == "_step" && !both { continue }
+                let (s, found) = handler(p, w, end) ?? fail Bad { line, why: "no function here takes a `$w` as `x$end` does: name the file that has it after this one" }
+                let own = s.generics.contains("S_")
+                let given = if s.generics.is_empty() || own { "" } else { "<${std.text.join(s.generics.map({ g => filled(g, s.generics, found) }), ", ")}>" }
+                out.push(", ${s.name}$given")
+            }
+        } else {
+            let k: u64 = 0
+            while k < p.helpers.len() && p.helpers[k] != w { k += 1 }
+            if k == p.helpers.len() { p.helpers.push(w.clone()) }
+            out.push("${if both { ", ${p.name}_part${k + 1}_step" } else { "" }}, ${p.name}_part${k + 1}_cancel")
+        }
+    }
+    move out
+}

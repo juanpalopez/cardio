@@ -1,0 +1,73 @@
+name: Docs
+
+# Builds the documentation site on every pull request, and publishes it from `main` to GitHub Pages.
+# That needs "GitHub Actions" as the source under Settings, Pages.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # all commits, for the day each page last changed
+
+      # As in test.yml.
+      - name: Install Blood
+        run: |
+          version=$(sed -nE 's/^ *toolchain: "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' workspace.blood)
+          test -n "$version" || { echo "::error file=workspace.blood::no toolchain version found"; exit 1; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" \
+            "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      # For a new version, take its checksum from SHA256SUMS in its release.
+      - name: Install blud
+        env:
+          VERSION: 0.3.0
+          SHA256: ca701a7ac87ef16ea3c6c6ffdf4c17a0b47f629ec7cc12d9220d250484a6cf75
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/blud.tar.gz" \
+            "https://github.com/ryuzcorp/blud/releases/download/v$VERSION/blud-$VERSION-linux-amd64.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/blud.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/blud"
+          tar -xzf "$RUNNER_TEMP/blud.tar.gz" -C "$RUNNER_TEMP/blud" blud
+          echo "$RUNNER_TEMP/blud" >> "$GITHUB_PATH"
+
+      - name: Build the site
+        run: blud build
+
+      - if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: site
+          include-hidden-files: true # .well-known, where agents look
+
+  deploy:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - id: deploy
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

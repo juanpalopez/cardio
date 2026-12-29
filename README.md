@@ -4,7 +4,7 @@
 
 An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks, and a program can use all CPUs. In `examples/timers`, 100,000 tasks sleep at once on one thread with 14 MB.
 
-Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. The optional `await` translator is next. Needs Blood 0.0.26.
+Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Needs Blood 0.0.26.
 
 ```sh
 blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net,Scheduler
@@ -64,7 +64,11 @@ pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.s
 }
 ```
 
+If you'd rather write `await`, an optional [translator](docs/await.md) turns `async fn`s into step functions like these.
+
 ## Documentation
+
+Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/), with a page for every type and function and a search, or here:
 
 | Page | Covers |
 |---|---|
@@ -75,6 +79,7 @@ pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.s
 | [Channels](docs/channels.md) | Passing values between tasks, and to and from other threads |
 | [Blocking work](docs/blocking.md) | Reading files and other work that would hold up all tasks |
 | [Several CPUs](docs/workers.md) | Workers, spreading tasks and connections over them |
+| [`await`](docs/await.md) | Optional: writing tasks as `async fn`s |
 | [Testing](docs/testing.md) | Tests in which sleeping takes no time |
 | [Coming from Tokio](docs/tokio.md) | What each Tokio call becomes, and what behaves differently |
 
@@ -85,9 +90,14 @@ In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every functio
     blood run --release timers.main -- 100000
     blood run --release fastest.main -- 100000
     blood run --release echo.main -- 7979
+    blood run --release awaiting.main -- 7979
 
-`timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms. `echo` is a TCP server on all CPUs that sends back what it gets.
+`timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms. `echo` is a TCP server on all CPUs that sends back what it gets, and `awaiting` is the same server on one CPU, written with `await`.
 
 ## Working on Cardio
+
+The site is made from this README, `docs/` and the `///` comments by [blud](https://github.com/ryuzcorp/blud) (Linux only). `blud build` writes it to `site/`, and `blud.toml` has its options. A new page in `docs/` needs a `title`, a `description` and an `order` at its top. A merge to `main` publishes the site.
+
+The `await` translator is in `await/`. `docs/await.md` shows `examples/await`. After a change to the translator or to an `.ablood` file, run `await/update.sh`. When Cardio gets a new function or wait, add its header to `await/src/known.blood`. A test fails when either is forgotten.
 
 `blood test` runs all tests. The programs in the docs live in `examples/docs` and `examples/echo`; change a page and its program together, or a test fails.

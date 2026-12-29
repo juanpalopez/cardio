@@ -1,0 +1,617 @@
+/// Every shape of code the translator takes apart. `twin_tests.blood` has the same functions in plain
+/// Blood, and compares the answers.
+namespace cases
+tasks Job -> str
+
+@derive(Copy, Eq, Show) pub enum Bad { Odd, Big }
+pub enum Shape { Dot, Line { len: u64 }, Named { name: str, at: u64 } }
+fn shape(n: u64) -> Shape { if n % 3 == 0 { .Dot } else if n % 3 == 1 { .Line { len: n } } else { .Named { name: "s$n", at: n } } }
+fn names(n: u64) -> Vec<str> { let v: Vec<str> = []; for i in 0..n { v.push("n$i") }; move v }
+pub linear struct File { id: u64 }
+fn open(id: u64) -> File { File { id } }
+fn shut(move f: File) { let File { .. } = move f }
+struct Team { people: Vec<str>, size: u64 }
+
+async fn checked(n: u64) -> u64 fails { Bad } {
+    let x = await tick(n)
+    if x > 90 { fail .Big }
+    if x % 2 == 1 { fail .Odd }
+    x
+}
+async fn maybe(n: u64) -> Option<str> {
+    let x = await tick(n)
+    if x == 0 { .None } else { .Some("v$x") }
+}
+async fn listing(n: u64) -> Vec<str> {
+    let x = await tick(n)
+    names(x)
+}
+
+// for over a range, with break, continue and nesting
+async fn ranges(n: u64) -> u64 {
+    let t: u64 = 0
+    for i in 0..n {
+        if i == 2 { continue }
+        if i == 6 { break }
+        let x = await tick(i)
+        t += x * 10
+        for j in 1..=i {
+            if j == 4 { break }
+            let y = await tick(j)
+            t += y
+        }
+    }
+    t
+}
+// for over a borrowed list, still used afterwards
+async fn list(n: u64) -> str {
+    let all: Vec<str> = names(n)
+    let out: str = ""
+    for name: str in all {
+        let k = await tick(name.len())
+        out.push("$name:$k ")
+    }
+    "$out${all.len()}"
+}
+// the element is only used before the wait, so it needs no type
+async fn list_untyped(n: u64) -> u64 {
+    let team: Team = Team { people: names(n), size: n }
+    let t: u64 = 0
+    for p in team.people {
+        t += await_len(p)
+        let k = await tick(p.len())
+        t += k
+    }
+    t + team.size
+}
+fn await_len(s: str) -> u64 { s.len() }
+async fn list_moved(n: u64) -> str {
+    let all: Vec<str> = names(n)
+    let out: str = ""
+    for name: str in move all {
+        let k = await tick(1)
+        if name == "n3" { break }
+        out.push("$name$k")
+    }
+    out
+}
+async fn list_awaited(n: u64) -> str {
+    let out: str = ""
+    for name: str in await listing(n) {
+        let _ = await tick(1)
+        out.push(name)
+    }
+    out
+}
+async fn list_called(n: u64) -> str {
+    let out: str = ""
+    for name: str in names(n) {
+        let _ = await tick(1)
+        out.push(name)
+    }
+    out
+}
+// match: waits in arms, bound values, guards, a value, one-line arms
+async fn shapes(n: u64) -> str {
+    let s: Shape = shape(n)
+    match s {
+        .Dot => "dot ${n}"
+        .Line { len } if len > 5 => {
+            let k = await tick(len)
+            "long $k"
+        }
+        .Line { len: u64 } => {
+            let k = await tick(1)
+            "line ${len + k}"
+        }
+        .Named { name, at } => {
+            let k = await tick(name.len() + at)
+            "named $k"
+        }
+    }
+}
+async fn shapes_moved(n: u64) -> str {
+    let s: Shape = shape(n)
+    let text: str = match move s {
+        .Named { name: str, at: at } => {
+            let k = await tick(at)
+            "$name/$k"
+        }
+        .Line { .. } => await label(n)
+        .Dot => "dot"
+    }
+    "<$text>"
+}
+async fn label(n: u64) -> str {
+    let k = await tick(n)
+    "label$k"
+}
+async fn results(n: u64) -> str {
+    match await checked(n) {
+        .Ok(x: u64) => {
+            let k = await tick(1)
+            "ok ${x + k}"
+        }
+        .Err(.Odd) => "odd"
+        .Err(e) => { let k = await tick(7); "err $k" }
+    }
+}
+async fn options(n: u64) -> str {
+    match await maybe(n) {
+        .Some(v: str) => { let k = await tick(3); "$v+$k" }
+        .None => "none"
+    }
+}
+async fn if_is(n: u64) -> str {
+    let out: str = "-"
+    if await maybe(n) is .Some(v: str) {
+        let k = await tick(2)
+        out = "$v$k"
+    } else if n == 0 {
+        let k = await tick(9)
+        out = "zero$k"
+    }
+    out
+}
+async fn while_is(n: u64) -> u64 {
+    let left: u64 = n
+    let t: u64 = 0
+    while await maybe(left) is .Some(v) {
+        t += v.len()
+        left -= 1
+        if left == 3 { let k = await tick(100); t += k; continue }
+        if t > 160 { break }
+    }
+    t
+}
+// typed errors out of a loop inside a match, and early return
+async fn mixed(n: u64) -> u64 fails { Bad } {
+    let t: u64 = 0
+    for i in 0..n {
+        match i % 4 {
+            0 => { let x = await checked(i)?; t += x }
+            1 => { if n == 7 { return t }; let _ = await tick(1); t += 1 }
+            2 => continue
+            _ => {
+                match shape(i) {
+                    .Dot => { let k = await tick(5); t += k }
+                    _ => {}
+                }
+                if i == 11 { let y = await checked(i)?; t += y }
+            }
+        }
+        t += 1000
+    }
+    t
+}
+async fn value_if(n: u64) -> u64 {
+    let x: u64 = if n > 3 { await tick(n) } else { n * 100 }
+    if x > 400 { return 1 }
+    await tick(x + 1)
+}
+async fn forever(n: u64) -> u64 {
+    let i: u64 = 0
+    loop {
+        i += 1
+        let k = await tick(i)
+        if k > n { return k }
+    }
+}
+// plain blocks stay as written
+async fn plain(n: u64) -> u64 {
+    let t: u64 = 0
+    for i in 0..n {
+        match i {
+            0 => {}
+            3 => break
+            _ => { t += i }
+        }
+    }
+    let k = await tick(t)
+    k
+}
+// files opened per turn, released on every way out
+async fn files(n: u64) -> u64 fails { Bad } {
+    let t: u64 = 0
+    for i in 0..n {
+        let f: File = open(i)
+        defer shut(move f)
+        let k: u64 = await tick(f.id)
+        if k == 2 { continue }
+        if k == 9 { let _ = await checked(9)?; t += 1 }
+        if n == 13 { if k == 5 { break } }
+        if n == 14 && k == 5 { return t }
+        match k {
+            4 => {
+                let g: File = open(100)
+                defer shut(move g)
+                let z = await tick(1)
+                t += z + g.id
+            }
+            _ => {}
+        }
+        t += k
+    }
+    t
+}
+// a linear value handed from one arm to another handler
+async fn handed(n: u64) -> u64 {
+    match shape(n) {
+        .Dot => {
+            let f: File = open(n)
+            let k = await use_file(move f)
+            k
+        }
+        _ => 0
+    }
+}
+async fn use_file(f: File) -> u64 {
+    defer shut(move f)
+    let k = await tick(1)
+    k + f.id
+}
+async fn recursive(n: u64) -> u64 {
+    if n == 0 { return 0 }
+    let k = await recursive(n - 1)
+    k + 1
+}
+async fn assigned(n: u64) -> u64 {
+    let t: u64 = 0
+    match n {
+        0 | 1 => t = await tick(5)
+        x if x > 9 => { t += await tick(x) }
+        _ => {
+            for i in 1..3 { t += await tick(i) }
+        }
+    }
+    t
+}
+async fn failing(n: u64) -> str fails { Bad } {
+    match await checked(n) {
+        .Ok(x) if x == 4 => {
+            let _ = await tick(1)
+            fail .Big
+        }
+        .Ok(x) => "fine $x"
+        .Err(e: Bad) => {
+            let _ = await tick(1)
+            fail e
+        }
+    }
+}
+// waits inside larger expressions
+fn twice(n: u64) -> u64 { n * 2 }
+fn glue(a: str, move b: str) -> str { "$a|$b" }
+fn note(mut log: Vec<str>, what: str, n: u64) -> u64 { log.push("$what$n"); n }
+struct Pair { a: u64, b: str }
+async fn text(n: u64) -> str {
+    let k = await tick(n)
+    "t$k"
+}
+async fn yes(rest: u64, n: u64) -> bool {
+    let k = await tick(n)
+    k % 2 == rest
+}
+async fn sums(n: u64) -> u64 {
+    let x: u64 = 1 + await tick(n) * 2
+    let y = await tick(x) + await tick(n + 1) + twice(await tick(3))
+    y + twice(x) + await tick(twice(await tick(n)))
+}
+async fn order(n: u64) -> str {
+    let log: Vec<str> = []
+    let t: u64 = note(mut log, "a", n) + await tick(note(mut log, "b", 2)) + note(mut log, "c", 3) * await tick(note(mut log, "d", 4))
+    let u: u64 = twice(note(mut log, "e", t)) + twice(await tick(note(mut log, "f", 1)))
+    log.push(await text(n))
+    log.push(glue(await text(1), await text(2)))
+    let len = log.len() + await tick(note(mut log, "g", 9))
+    "$t $u $len ${std.text.join(log, ",")}"
+}
+async fn strings(n: u64) -> str {
+    let a = "x"
+    "$a ${twice(n)} ${await tick(n)} {} ${await text(n + 1)} ${twice(await tick(2))}"
+}
+async fn built(n: u64) -> str {
+    let p: Pair = Pair { a: await tick(n), b: await text(n) }
+    let v: Vec<str> = [await text(1), "m", await text(2)]
+    let o: Option<str> = .Some(await text(p.a))
+    let last = (await text(n)).len()
+    "${p.a}${p.b}${std.text.join(v, "-")}${o ?? "none"}$last"
+}
+// what `&&`, `||` and `??` skip stays skipped
+async fn skips(n: u64) -> str {
+    let log: Vec<str> = []
+    if n > 3 && await yes(note(mut log, "p", 1), n) || n == 2 && !await yes(note(mut log, "q", 0), 1) {
+        log.push("in")
+    } else if (await yes(0, n) || n == 1) && await tick(n) < 3 {
+        log.push("else")
+    }
+    let b: bool = n > 5 && await yes(1, note(mut log, "r", n)) && n < 12
+    let c = n < 5 || await yes(0, note(mut log, "s", n))
+    let k: u64 = 0
+    while k < 3 && await tick(note(mut log, "w", k)) != n { k += 1 }
+    "$b $c $k ${std.text.join(log, ",")}"
+}
+async fn defaults(n: u64) -> str {
+    let log: Vec<str> = []
+    let a: str = await maybe(n) ?? "zero"
+    let first: Option<u64> = if n % 2 == 0 { .Some(n) } else { .None }
+    let b: u64 = first ?? await tick(note(mut log, "b", 50))
+    let c = await checked(n) ?? 77
+    let d: str = await maybe(0) ?? await text(note(mut log, "d", n))
+    let bound = await maybe(n) is .Some(v) && v.len() > 2
+    "$a $b $c $d $bound ${std.text.join(log, ",")}"
+}
+async fn bound(n: u64) -> str {
+    if await maybe(n) is .Some(v: str) && await tick(v.len()) == 2 { return "$v two" }
+    "no"
+}
+// leaving from the right of `??`, and `let .. else`
+async fn leaving(n: u64) -> u64 {
+    let half: Option<u64> = if n % 3 == 0 { .None } else { .Some(n) }
+    let x = half ?? return 4
+    let t: u64 = 0
+    for i in 0..n {
+        let s = await maybe(i) ?? continue
+        t += s.len() + x
+        let small: Option<u64> = if i < 8 { .Some(i) } else { .None }
+        let y: u64 = small ?? break
+        t += await tick(y)
+    }
+    let .Some(w: str) = await maybe(t % 5) else { return t * 1000 }
+    let z: u64 = await checked(n) ?? {
+        let k = await tick(3)
+        k + 1
+    }
+    let .Some(v) = await maybe(z) else {
+        let k = await tick(1)
+        return k + t
+    }
+    t + w.len() + v.len()
+}
+// waits in guards
+async fn guards(n: u64) -> str {
+    let s: Shape = shape(n)
+    match s {
+        .Dot if n == 3 => "three"
+        .Line { len } if await yes(0, len) => "even $len"
+        .Line { len: u64 } if len > 6 && await tick(len) != 13 => { let k = await tick(1); "big ${len + k}" }
+        .Named { name, at } if at > 4 && await yes(1, name.len()) => "named $name"
+        .Line { len } => "line $len"
+        .Dot => await text(n)
+        .Named { at, .. } => "at $at"
+    }
+}
+async fn guards_moved(n: u64) -> str {
+    let got: str = match shape(n) {
+        .Named { name: str, at } if await yes(0, at) => { let k = await tick(1); "$name$k" }
+        .Line { .. } if await yes(1, n) => "odd line"
+        .Named { name: str, .. } => { let k = await tick(2); "$name:$k" }
+        _ => "other"
+    }
+    "<$got>"
+}
+async fn guards_waited(n: u64) -> u64 fails { Bad } {
+    match await maybe(n) {
+        .Some(v) if await checked(v.len())? == 2 => v.len() * 100
+        .None => 1
+        .Some(v) => v.len()
+    }
+}
+async fn guards_open(n: u64) -> str {
+    let f: File = open(n)
+    defer shut(move f)
+    match await maybe(n) {
+        .Some(v: str) if (await checked(v.len() + f.id) ?? 9) > 6 => { let k = await tick(f.id); "$v $k" }
+        .Some(v) => v.clone()
+        .None => "none"
+    }
+}
+async fn guards_result(n: u64) -> u64 {
+    match await checked(n) {
+        .Ok(0) => 1000
+        .Ok(x) if x > 4 && await yes(0, x / 2) => x * 10
+        .Ok(x) => x
+        .Err(_) => 7
+    }
+}
+// editing a list
+async fn edits(n: u64) -> str {
+    let all: Vec<str> = names(n)
+    for s in mut all {
+        if s == "n2" { continue }
+        s.push("+")
+        let k = await tick(s.len())
+        s.push("$k")
+        if s == "n4+3" { break }
+    }
+    std.text.join(all, " ")
+}
+async fn spans(n: u64) -> u64 {
+    let t: u64 = 0
+    for i in await tick(1)..twice(await tick(n)) { t += i }
+    for i in await tick(1)..=await tick(n) { t += await tick(i) }
+    t
+}
+// a list of open files: the rest is closed on every way out
+async fn many_files(n: u64) -> u64 fails { Bad } {
+    let open_files: Vec<File> = some_files(n)
+    defer for f in move open_files { shut(move f) }
+    let t: u64 = 0
+    while (try open_files.pop()) is .Ok(f: File) {
+        defer shut(move f)
+        let k = await tick(f.id)
+        if k == 6 { continue }
+        if n == 9 && k == 5 { return t }
+        if n == 11 { t += await checked(k)? }
+        t += k
+    }
+    t
+}
+fn some_files(n: u64) -> Vec<File> {
+    let v: Vec<File> = Vec.new_linear<File>()
+    for i in 0..n { v.push_linear(open(i)) }
+    move v
+}
+// a value given to a wait and got back, or replaced
+async fn renewed(n: u64) -> str {
+    let a: str = "a"
+    let b: str = "b"
+    for i in 0..n {
+        a = await longer(move a, i)
+        if i == 3 { b = "c" } else { b.push("$i") }
+        if i % 2 == 0 { a = "$a${await tick(i)}" }
+    }
+    "$a $b"
+}
+async fn longer(s: str, n: u64) -> str {
+    let k = await tick(n)
+    "$s$k"
+}
+async fn counted(n: u64, more: Map<str, u64>) -> u64 {
+    let k = await tick(n)
+    k + more.len()
+}
+// comments in every place that has a meaning
+async fn notes(n: u64) -> u64 {
+    let t: u64 = 0 // the sum
+    if n > 2 { // some
+        let k = await tick(1) // one
+        t += k
+    } else { // few
+        t += 10
+    }
+    t += 100 // always; not a second statement
+    loop { // once
+        t += await tick( // here
+            n // and there
+        )
+        break // out
+    }
+    t
+}
+// blocks and statements that share a line
+async fn close_by(n: u64) -> u64 {
+    let t: u64 = 0
+    if n > 12 { return await tick(1) }; t += 7
+    if n > 9 { t += await tick(2) } else { t += 20 }; t += 1000
+    if n == 3 { t += 1 } else if n == 4 { t += await tick(300) } else { t += 2 }
+    if n == 5 { t += 3 } else {
+        t += await tick(4)
+    }
+    if n == 6 {
+        t += await tick(5)
+    } else { t += 6 }
+    match n {
+        8 => if t > 2 { t += 1 } else {
+            t += await tick(2)
+        }
+        9 => { t += 1; t += await tick(3) },
+        _ => { t += 5 }
+    }
+    let v: u64 = match n { 2 => await tick(3), _ => 0 }
+    t + v
+}
+// statements over several lines
+async fn over_lines(n: u64) -> str {
+    let k: u64 = await tick(n)
+        + 3
+    let all: Vec<str> = [
+        "a$k"
+        "b"
+    ]
+    let s: str =
+        std.text.join(
+            all,
+            "-",
+        )
+    if n > 3
+        && await tick(n) > 5
+    {
+        s.push("!")
+    }
+    else {
+        s.push("?")
+    }
+    s
+        .clone()
+}
+// every way to change a value
+async fn changes(n: u64) -> u64 {
+    let t: u64 = 100 + n
+    assert await tick(n) == n
+    t %= await tick(7)
+    t |= await tick(8)
+    t &= await tick(13)
+    t ^= await tick(3)
+    t <<= await tick(4)
+    t >>= await tick(1)
+    t /= await tick(2)
+    t
+}
+async fn quoted(n: u64) -> str {
+    let k = await tick(n)
+    let a: str = r"\"; let b: str = r#"x" $k"#
+    let c: u8 = '"'; let d: u64 = await tick(k + 1)
+    let e: str = "${"é$d"} \" ${await tick(3)} $$k"
+    let what = match e.len() { 1 => "é", _ => "ü" }
+    match await longer(move what, 1) {
+        "é1" => "one"
+        "ü1" if k > 3 => "$a $b $c $e = \" = \""
+        _ => "$k = $d"
+    }
+}
+// up to the largest number of a type
+async fn to_the_top(n: u64) -> u64 {
+    let t: u64 = 0
+    let low: u8 = 250
+    for b in low..=255 {
+        if b == 252 { continue }
+        t += await tick(b.to_u64())
+    }
+    for _i: u64 in n..=5 { t += await tick(1) }
+    t
+}
+// values that a block without waits makes
+async fn made(n: u64) -> str {
+    let a: str = if n > 3 {
+        "big"
+    } else {
+        "small"
+    }
+    let team: Team = Team {
+        people: names(n)
+        size: n
+    }
+    let (x: u64, y: str) = (await tick(n), "y")
+    let k = await tick(1)
+    "$a ${team.people.len()} ${team.size} $x $y $k"
+}
+// a parameter whose `defer` isn't the first line
+async fn lent(move f: File) -> u64 {
+    let id: u64 = f.id
+    defer shut(move f)
+    let k = await tick(id)
+    k + f.id
+}
+async fn moved_later(n: u64) -> u64 {
+    let s: str = "abc"
+    let k: u64 = s.len()
+    k + await sized(move s) + n
+}
+async fn sized(s: str) -> u64 {
+    let k = await tick(1)
+    s.len() + k
+}
+async fn verdict(n: u64) -> Result<u64, str> {
+    let k = await tick(n)
+    if k > 4 { .Ok(k) } else { .Err("low") }
+}
+// a result that is a `Result` by itself
+async fn verdicts(n: u64) -> str {
+    let r: Result<u64, str> = await verdict(n)
+    let one: str = match r { .Ok(k) => "$k", .Err(e) => "$e" }
+    match await verdict(n + 1) {
+        .Ok(k) => { let j = await tick(k); "$one $j" }
+        .Err(e) => "$one $e"
+    }
+}
