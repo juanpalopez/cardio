@@ -392,36 +392,97 @@ pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } 
     std.sys.Process.exit(code)
 }
 
-/// Runs `blood` and shows its messages with places in the sources. What a program itself prints is left alone.
-fn call(args: Vec<str>, mut places: Places) -> u8 needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
-    let cmd = std.sys.command("blood")
-    for a in args { std.sys.arg(mut cmd, a) }
+/// Runs `blood` and shows its messages with places in the sources.
+fn call(args: Vec<str>, mut places: Places) -> u8 needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let runs = args[0] == "run"
-    let c = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
-        stdin: .Inherit, stdout: if runs { .Inherit } else { .Capture }, stderr: if runs { .Capture } else { .MergeStdout }
-        own_group: false, reset_sigpipe: false
+    if runs && build_first(args, mut places)? is .Some(code) { return code }
+    let c = std.sys.spawn_io(command(args), std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: if runs { .Inherit } else { .Capture }, stderr: .Capture, own_group: false, reset_sigpipe: false
     })?
-    let read: Result<(), std.sys.IoError> = try pass_all(mut c, runs, mut places)
+    let read: Result<(), std.sys.IoError> = try { if runs { pass_run(mut c, mut places)? } else { pass_both(mut c, mut places)? } }
     let end = c.close_exit()?
     read?
-    match end { .Code { code } => code, _ => 1 }
+    code_of(end)
 }
-fn pass_all(mut c: std.sys.IoChild, runs: bool, mut places: Places) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let rest = std.bytes.Bytes.new()
+/// `blood run` doesn't say where its own messages end and the program's begin. So the mistakes in the code are
+/// shown from a build, and what `run` writes can then pass as it is. Answers the exit code if there are any.
+/// When the build fails for another reason, such as a wrong flag, `run` says it better.
+fn build_first(args: Vec<str>, mut places: Places) -> Option<u8> needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    let build: Vec<str> = ["build"]
+    for a in args[1..args.len()] { if a == "--" { break }; build.push(a.clone()) }
+    let dir = std.test.TempDir.with_prefix("cardio-await")?
+    build.push("-o")
+    build.push("${dir.path()}/program")
+    let got: Result<std.sys.Output, std.sys.IoError> = try output(build)
+    dir.close_quiet()
+    let o = got?
+    let code = code_of(o.status)
+    if code == 0 || !o.stderr.contains(".blood:") { return .None }
+    let text = std.bytes.Bytes.new()
+    text.push_str(o.stderr)
+    std.sys.Stdio.write_err_bytes(lines_of(mut text, true, mut places).view_of())?
+    .Some(code)
+}
+fn output(args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let c = std.sys.spawn_io(command(args), std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: false })?
+    c.close()?
+}
+fn command(args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command("blood")
+    for a in args { std.sys.arg(mut cmd, a) }
+    move cmd
+}
+fn code_of(end: std.sys.Exit) -> u8 { match end { .Code { code } => code, _ => 1 } }
+
+/// Shows what a running program writes to stderr as soon as it comes.
+fn pass_run(mut c: std.sys.IoChild, mut places: Places) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let traps = Traps.new()
     loop {
         let more = std.bytes.Bytes.new()
-        let n = if runs { c.read_stderr_some(mut more)? } else { c.read_stdout_some(mut more)? }
-        for b in more.view_of() {
-            if b != '\n' { rest.push_byte(b); continue }
-            pass_on(rest, true, runs, mut places)?
-            rest = std.bytes.Bytes.new()
-        }
-        if n == 0 { break }
+        let n = c.read_stderr_some(mut more)?
+        let out = traps.feed(more.view_of(), mut places)
+        if n == 0 { traps.flush(mut places, mut out) }
+        if out.len() > 0 { std.sys.Stdio.write_err_bytes(out.view_of())? }
+        if n == 0 { return }
     }
-    if rest.len() > 0 { pass_on(rest, false, runs, mut places)? }
 }
-priv fn pass_on(line: std.bytes.Bytes, ends: bool, runs: bool, mut places: Places) needs { std.sys.Stdio } fails { std.sys.IoError } {
-    let text = places.line(std.text.from_utf8_lossy(line.view_of())) ?? return
-    let out = "$text${if ends { "\n" } else { "" }}"
-    if runs { std.sys.Stdio.write_err_bytes(out)? } else { std.sys.Stdio.write_out(out)? }
+/// Shows Blood's messages, each on the stream it came from.
+fn pass_both(mut c: std.sys.IoChild, mut places: Places) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let of_err = places.clone()
+    let (out, err) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+    let (more_out, more_err) = (true, true)
+    while more_out || more_err {
+        if more_err {
+            let was = err.len()
+            more_err = more_to_come(try c.read_stderr_within(mut err, if more_out { 0 } else { WAIT }))?
+            if err.len() > was || !more_err { std.sys.Stdio.write_err_bytes(lines_of(mut err, !more_err, mut of_err).view_of())? }
+        }
+        if more_out {
+            let was = out.len()
+            more_out = more_to_come(try c.read_stdout_within(mut out, if more_err { SOON } else { WAIT }))?
+            if out.len() > was || !more_out { std.sys.Stdio.write_out(lines_of(mut out, !more_out, mut places).view_of())? }
+        }
+    }
+}
+/// How long to wait for one stream while the other may write too, and alone. In nanoseconds.
+const SOON: u64 = 10_000_000
+const WAIT: u64 = 1_000_000_000
+/// Whether more can come after a read. A read that got nothing in time says so by failing.
+fn more_to_come(read: Result<u64, std.sys.IoError>) -> bool fails { std.sys.IoError } {
+    match read {
+        .Ok(n) => n > 0
+        .Err(e) => { if e.kind is .TimedOut { return true }; fail e.clone() }
+    }
+}
+/// Takes the complete lines out of `held`, or all of it at the end.
+fn lines_of(mut held: std.bytes.Bytes, all: bool, mut places: Places) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    for b in held.view_of() {
+        line.push_byte(b)
+        if b == '\n' { shown(line, mut places, mut out); line = std.bytes.Bytes.new() }
+    }
+    if all && line.len() > 0 { shown(line, mut places, mut out); line = std.bytes.Bytes.new() }
+    held = move line
+    move out
 }

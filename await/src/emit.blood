@@ -128,14 +128,15 @@ pub fn emit(f: AsyncFn, mut p: Plan, stops: Vec<str>, docs: Vec<str>, mut o: Vec
     o.push("// From line ${f.line}.")
     // Blood wants a `linear` type to hold something.
     let bare = !p.states.any({ s => s.reached && (!s.inline && !s.live.is_empty() || s.next is .Wait { .. }) })
-    o.push("pub ${if bare { "" } else { "linear " }}enum $ty {")
+    // What a value has to be is known from the function, so mistakes in its types are shown there.
+    o.push(at("pub ${if bare { "" } else { "linear " }}enum $ty {", f.line))
     for i in 0..p.states.len() {
         if !p.states[i].reached { continue }
-        if !p.states[i].inline { o.push(declare(f, p, "B$i", p.states[i].live, "", mut structs)) }
-        if p.states[i].next is .Wait { wait, to } { o.push(declare(f, p, "W$i", without(p.states[to].live, wait.name), "call_: ${wait.state}", mut structs)) }
+        if !p.states[i].inline { o.push(at(declare(f, p, "B$i", p.states[i].live, "", mut structs), f.line)) }
+        if p.states[i].next is .Wait { wait, to } { o.push(at(declare(f, p, "W$i", without(p.states[to].live, wait.name), "call_: ${wait.state}", mut structs), f.line)) }
     }
     o.push("}")
-    for x in structs { o.push(x.clone()) }
+    for x in structs { o.push(at(x, f.line)) }
     for d in docs { o.push(d.clone()) }
     let vis = if f.open { "pub " } else { "" }
     o.push(at("${vis}fn $name(${std.text.join(ps, ", ")}) -> $ty { ${make(f, p, "B0", p.states[0].live, false)} }", f.line))

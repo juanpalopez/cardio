@@ -252,3 +252,29 @@ test "Blood's messages point at the source" {
     for l in ["at app/m.blood:$own:3", "$own | pub linear", "  --> other/m.blood:5:1", "5 | let x", "see m.blood", "x.blood:"] { same_text(places.line(l) ?? "", l) }
 }
 fn same_text(got: str, want: str) needs { std.test.Asserts } { if got != want { std.test.fail_msg("got:  $got\nwant: $want") } }
+
+test "what a program writes passes as it is, and at once" {
+    let places = Places { files: [Origin { path: "app/m.blood", source: ["one", "two", "three"], made: ["a", "b", "c", "d"], from: [0, 0, 3, 2] }], file: .None, shown: 0 }
+    let traps = Traps.new()
+    // An unfinished line, and lines that look like Blood's.
+    for text in ["name? ", "Ann\n", "at app/m.blood:3:1\n 3 | my table\n", "blood", " is red\n", "\n"] {
+        // `blood` may still become `blood trap:`.
+        let now = traps.feed(text, mut places)
+        same_text(std.text.from_utf8_lossy(now.view_of()), if text == "blood" { "" } else if text == " is red\n" { "blood is red\n" } else { text })
+    }
+    let raw: [u8; 3] = [255, 254, 10]
+    let same = traps.feed(raw, mut places)
+    assert same.len() == 3 && same.byte(0) == 255 && same.byte(1) == 254
+    // A message of Blood, in two pieces.
+    assert traps.feed("blood trap: bounds_check at app/m.bl", mut places).len() == 0
+    same_text(std.text.from_utf8_lossy(traps.feed("ood:3: index 3\n", mut places).view_of()), "blood trap: bounds_check at app/m.ablood:3: index 3\n")
+}
+
+test "a line that only looks like code of a place stays" {
+    let places = Places { files: [Origin { path: "app/m.blood", source: ["one", "two", "three"], made: ["a", "b", "c", "d"], from: [0, 0, 3, 2] }], file: .None, shown: 0 }
+    same_text(places.line("  --> app/m.blood:3:1") ?? "", "  --> app/m.ablood:3")
+    same_text(places.line("   |") ?? "", "   |")
+    same_text(places.line("3 | c") ?? "", "3 | three")
+    same_text(places.line("done") ?? "", "done")
+    same_text(places.line("4 | my table") ?? "", "4 | my table")
+}
