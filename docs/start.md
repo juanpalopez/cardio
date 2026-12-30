@@ -8,7 +8,7 @@ order: 10
 
 ## Add Cardio
 
-In a Blood package (`blood new app` makes one), with Blood 0.0.25 or 0.0.26:
+In a Blood package (`blood new app` makes one), with Blood 0.0.25 to 0.0.28:
 
 ```sh
 blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net,Scheduler
