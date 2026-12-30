@@ -265,7 +265,10 @@ pub fn defer_needs(p: Plan, text: str, row: Vec<str>) -> Vec<str> {
         // A method of a call's result: nothing tells which one.
         if m.byte(from) == '.' && from + 1 < i && m.byte(from + 1) >= 'a' && m.byte(from + 1) <= 'z' { return row.clone() }
         if from == i || m.byte(from) == '.' { continue }
-        let (s, _) = called(p, text[from..i].clone()) ?? return row.clone()
+        let name: str = text[from..i].clone()
+        // The usual end of data that tasks share.
+        if name.ends_with(".release") && type_of(p, name[0..name.len() - 8].clone()).starts_with("std.sync.Shared<") { continue }
+        let (s, _) = called(p, name) ?? return row.clone()
         add_all(mut out, s.needs)
     }
     move out

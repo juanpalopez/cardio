@@ -1,0 +1,33 @@
+/// Four workers take numbers from one channel and send what they make of them to another.
+namespace guide.channels
+
+/// Sends the pages 1 to `last` to the workers.
+async fn list(pages: cardio.Sender<u64>, last: u64) {
+    defer pages.close(mut cx)
+    for page in 1..last + 1 { let _ = await cardio.send(pages, page) }
+}
+
+/// Takes pages until there are no more, and sends the size of each. The sleep stands in for the work.
+async fn worker(pages: cardio.Receiver<u64>, sizes: cardio.Sender<u64>) needs { std.sys.Clock } {
+    defer pages.close(mut cx)
+    defer sizes.close(mut cx)
+    while await cardio.recv(pages) is .Some(page) {
+        await cardio.sleep(std.time.millis(20))
+        let _ = await cardio.send(sizes, page * 10)
+    }
+}
+
+/// Adds up the sizes until all workers have closed their sender.
+pub async fn crawl(last: u64) -> u64 {
+    let (page_tx: cardio.Sender<u64>, page_rx: cardio.Receiver<u64>) = cardio.channel<u64>(8)
+    let (size_tx: cardio.Sender<u64>, size_rx: cardio.Receiver<u64>) = cardio.channel<u64>(8)
+    defer size_rx.close(mut cx)
+    for _ in 0..4 { cx.spawn(worker(page_rx.share(), size_tx.share())) }
+    // The workers have handles of their own now.
+    page_rx.close(mut cx)
+    size_tx.close(mut cx)
+    cx.spawn(list(move page_tx, last))
+    let sum: u64 = 0
+    while await cardio.recv(size_rx) is .Some(size) { sum += size }
+    sum
+}

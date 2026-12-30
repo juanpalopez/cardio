@@ -1,0 +1,46 @@
+// Written by cardio_await. Edit the .ablood file instead.
+namespace guide
+test "the tasks of the pages" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied, std.sys.SystemFs, std.sys.Stdio.Null } {
+        let begun = std.sys.Clock.now()
+        assert run_guide_tasks_crew(guide.tasks.crew(1000))? == 499_500
+        // They all sleep at the same time.
+        assert std.sys.Clock.now() - begun == 20_000_000
+        assert run_guide_waiting_first_answer(guide.waiting.first_answer(100))? == "answer from b"
+        assert run_guide_waiting_first_answer(guide.waiting.first_answer(10))? == "too late"
+        assert run_guide_channels_crawl(guide.channels.crawl(100))? == 50_500
+        let lines = std.sys.Fs.read_text("LICENSE")?.split("\n").len() - 1
+        assert run_guide_blocking_both(guide.blocking.both("LICENSE", "not there"))? == lines
+    }
+}
+test "the echo server" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied, std.sys.SystemFs, std.sys.Stdio.Null } {
+        assert run_guide_network_try_out(guide.network.try_out(7979))? == "ping"
+    }
+}
+
+
+pub fn run_guide_tasks_crew(move first: guide.tasks.Crew) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.GuideTasksCrew { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .GuideTasksCrew { v } => move v?, _ => fail cardio.Cancelled {} }
+}
+
+pub fn run_guide_waiting_first_answer(move first: guide.waiting.FirstAnswer) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.GuideWaitingFirstAnswer { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .GuideWaitingFirstAnswer { v } => move v, _ => fail cardio.Cancelled {} }
+}
+
+pub fn run_guide_channels_crawl(move first: guide.channels.Crawl) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.GuideChannelsCrawl { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .GuideChannelsCrawl { v } => move v, _ => fail cardio.Cancelled {} }
+}
+
+pub fn run_guide_blocking_both(move first: guide.blocking.Both) -> u64 needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.GuideBlockingBoth { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .GuideBlockingBoth { v } => move v, _ => fail cardio.Cancelled {} }
+}
+
+pub fn run_guide_network_try_out(move first: guide.network.TryOut) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } fails { cardio.Cancelled, cardio.Stuck, cardio.TimedOut, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.GuideNetworkTryOut { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .GuideNetworkTryOut { v } => move v, .GuideNetworkTryOutFail1 { e } => fail move e, .GuideNetworkTryOutFail2 { e } => fail move e, _ => fail cardio.Cancelled {} }
+}

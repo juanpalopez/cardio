@@ -1,0 +1,61 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Counts the lines of a file. Another thread reads it, so other tasks can go on meanwhile.
+namespace guide.blocking
+/// The blocking part. It runs on a thread of its own.
+fn count_lines(move path: str) -> Option<u64> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match move text { .Some(t) => .Some(t.split("\n").len() - 1), .None => .None }
+}
+/// A wait for it.
+pub linear struct Lines { priv w: cardio.Blocking<str, Option<u64>> }
+pub fn lines(path: str) -> Lines { Lines { w: cardio.blocking(path.clone()) } }
+pub fn lines_step<S: ?Discard, R>(move l: Lines, mut cx: cardio.Cx<S, R>) -> cardio.Step<Lines, Option<u64>> needs { std.sys.Threads, std.sys.Fs } {
+    let Lines { w } = move l
+    match move cardio.blocking_step(move w, mut cx, { move job => job.run(count_lines) }) {
+        .Wait(w) => .Wait(Lines { w: move w })
+        .Done(n) => .Done(n)
+    }
+}
+pub fn lines_cancel<S: ?Discard, R>(move l: Lines, mut cx: cardio.Cx<S, R>) {
+    let Lines { w } = move l
+    cardio.blocking_cancel(move w, mut cx)
+}
+// From line 26.
+pub linear enum Both {
+    B0 { kept_: BothB0 }
+    W0 { call_: cardio.All<Lines, Option<u64>, Lines, Option<u64>> }
+}
+pub linear struct BothB0 { a: str, b: str }
+/// The lines of two files, read at the same time.
+pub fn both(move a: str, move b: str) -> Both { .B0 { kept_: BothB0 { a: move a, b: move b } } }
+
+pub fn both_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Both, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Both, u64> needs { std.sys.Threads, std.sys.Fs } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let BothB0 { a, b } = move kept_
+                let call_ = cardio.all(lines(a), lines(b))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.all_step(move call_, mut cx, lines_step<S_, R_>, lines_cancel<S_, R_>, lines_step<S_, R_>, lines_cancel<S_, R_>) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let (x, y) = move got_1
+                        let out_: u64 = (x ?? 0) + (y ?? 0)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn both_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Both, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { kept_ } => { let BothB0 { .. } = move kept_ }
+        .W0 { call_ } => { cardio.all_cancel(move call_, mut cx, lines_cancel<S_, R_>, lines_cancel<S_, R_>) }
+    }
+}
+

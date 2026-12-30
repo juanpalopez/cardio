@@ -76,6 +76,17 @@ test "cancelling needs what a chained call in a `defer` may need" {
     assert text.contains(".B0 { b, .. } => { b.out().close(mut cx) }") || text.contains(".B0 { b } => { b.out().close(mut cx) }")
 }
 
+test "giving back shared data needs no service" {
+    let text = translate("namespace app\ntasks Job -> str\nasync fn a(b: std.sync.Shared<u64>) needs { std.sys.Net, std.sys.Clock } {\n    defer b.release()\n    await cardio.sleep(5)\n}\n", [])?
+    assert text.contains("fn a_cancel(move state_: A, mut cx: cardio.Cx<Job, str>) {")
+}
+
+test "a connection from another worker is closed when its task never ran" {
+    let text = translate("namespace app\ntasks Job -> str\nasync fn a(l: cardio.LooseConn) needs { std.sys.Net, std.sys.Poll } {\n    let c = l.attach(mut cx) ?? return\n    defer c.close(mut cx)\n    await cardio.sleep(5)\n}\n", [])?
+    assert text.contains("fn a_cancel(move state_: A, mut cx: cardio.Cx<Job, str>) needs { std.sys.Net } {")
+    assert text.contains(".B0 { l } => { cardio.LooseConn.close(move l) }")
+}
+
 test "waits on several things need to be known" {
     refused("    await cardio.timeout(n, elsewhere(n)) ?? 0", 1, "can't tell what `timeout` waits for")
     refused("    match await cardio.timeout(n, other(n)) {\n        .Ok(v) => v\n        .Err(_) => 0\n    }", 1, "2 ways")

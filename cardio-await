@@ -1,0 +1,39 @@
+#!/bin/sh
+# Runs the `await` translator that belongs to the version of Cardio in this project's package.lock.
+# The first run for a version builds it from Cardio's source. `install-await.sh` installs this file.
+set -eu
+say() { echo "cardio-await: $*" >&2; exit 1; }
+
+command -v blood >/dev/null || say "can't find blood in your PATH"
+info=$(blood --json pkg info cardio 2>/dev/null) || say "the package in this folder doesn't use cardio, or its package.lock is missing"
+field() { printf '%s\n' "$info" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+url=$(field url)
+commit=$(field commit)
+[ -n "$url" ] && [ -n "$commit" ] || say "cardio isn't a Git dependency here: build cardio_await.main in its folder instead"
+
+kept="${XDG_CACHE_HOME:-$HOME/.cache}/cardio-await/$commit"
+if [ ! -x "$kept/translator" ]; then
+    echo "cardio-await: building the translator, once for this version of Cardio" >&2
+    mkdir -p "$kept"
+    tmp=$(mktemp -d "$kept/build.XXXXXX")
+    clean() { chmod -R u+w "$tmp"; rm -rf "$tmp"; }
+    trap clean EXIT
+    trap 'exit 1' HUP INT TERM
+    # A package of its own fetches the source, so that this project needs no second dependency.
+    mkdir "$tmp/fetch"
+    printf 'Package { name: "fetch" }\n' > "$tmp/fetch/package.blood"
+    build() {
+        cd "$tmp/fetch" &&
+        blood pkg add "$url" --rev "$commit" --path await --name cardio_await --caps Env,Fs,Process,Stdio &&
+        from=$(blood --json pkg info cardio_await | sed -n 's/.*"cache_path":"\([^"]*\)".*/\1/p') &&
+        cp -R "$from" "$tmp/await" &&
+        chmod -R u+w "$tmp/await" &&
+        cd "$tmp/await" &&
+        blood build --release cardio_await.main -o "$tmp/translator"
+    }
+    (build) > "$tmp/log" 2>&1 || { cat "$tmp/log" >&2; say "building the translator failed"; }
+    mv "$tmp/translator" "$kept/translator"
+    clean
+    trap - EXIT HUP INT TERM
+fi
+exec "$kept/translator" "$@"
