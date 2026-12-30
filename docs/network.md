@@ -26,11 +26,81 @@ Cardio has TCP: servers, clients, reading and writing. Each socket is watched by
 
 Addresses are `std.sys.SocketAddr`: `SocketAddr.localhost(7979)`, `SocketAddr.parse("192.168.1.5:80")?`, and `SocketAddr.unspecified(80)` to listen on every IPv4 address of the machine.
 
-`accept`, `connect`, `read` and `write` are [waits like any other](waiting.md), with a `_step` and a `_cancel` function. Their steps can fail with `std.sys.IoError`, and need `std.sys.Net`; `accept_step` and `connect_step` also need `std.sys.Poll`.
+`accept`, `connect`, `read` and `write` are [waits like any other](waiting.md). They can fail with `std.sys.IoError`, and need `std.sys.Net`; `accept` and `connect` also need `std.sys.Poll`.
 
 ## An echo server
 
-This is most of `examples/echo`. Each task is in one of these states:
+It takes connections and gives each to the next CPU. This is `examples/guide/network.ablood`:
+
+```blood
+/// Takes connections and gives each to the next worker.
+pub async fn serve(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let l = cardio.listen(std.sys.SocketAddr.localhost(port), mut cx)?
+    defer l.close(mut cx)
+    loop {
+        match await cardio.accept(l) {
+            .Ok(c) => match try c.detach(mut cx) {
+                .Ok(loose) => cx.spawn_on(cx.next_worker(), talk(move loose))
+                .Err(_) => () // it broke already
+            }
+            .Err(_) => await cardio.sleep(std.time.millis(100))
+        }
+    }
+}
+
+/// Runs on the worker that got the connection.
+async fn talk(loose: cardio.LooseConn) needs { std.sys.Net, std.sys.Poll } {
+    let c = loose.attach(mut cx) ?? return
+    defer c.close(mut cx)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let got = await cardio.read(c, move buf, 4096) ?? return
+        if got.n == 0 { return }
+        buf = await cardio.write(c, move got.buf) ?? return
+    }
+}
+```
+
+- **`defer c.close(mut cx)`** closes the connection however the function ends, also when its task is cancelled. Blood refuses the program without it.
+- **`?? return`** ends the task when the connection breaks.
+- **A connection belongs to its worker**, so `detach` and `attach` move it to the next one. See [Several CPUs](workers.md#connections). On one CPU, `cx.spawn(talk(move c))` is enough: that server is `examples/await`, on the page about [`await`](await.md#a-server).
+
+## A client
+
+Give `connect` and `read` a time limit, or they may wait for minutes:
+
+```blood
+/// Sends one message, and waits at most five seconds for the answer.
+async fn ask(port: u16, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    let c = await cardio.timeout(std.time.seconds(5), cardio.connect(std.sys.SocketAddr.localhost(port)))?
+    defer c.close(mut cx)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(message)
+    let _ = await cardio.write(c, move out)?
+    let got = await cardio.timeout(std.time.seconds(5), cardio.read(c, std.bytes.Bytes.new(), 4096))?
+    got.buf.to_str_range(0, got.n) ?? "not text"
+}
+```
+
+## What to expect
+
+- **`got.n` is 0 when the peer sends no more.** That is not a failure: you may still have something to write.
+- **A read gives what has come, not a whole message.** Read again, into the same buffer, until your message is complete.
+- **Giving up a wait keeps the connection.** After a `timeout` around a `read`, the connection still works and no data is lost, but the buffer you passed is dropped. If it held the start of a message, keep that part in a variable of its own and read into a fresh buffer. A `write` that is given up may have sent part of its data; usually the connection is of no use then.
+- **Failures don't close anything**, except in `connect`, which has no connection to give you. Close the connection or listener yourself; the compiler reminds you.
+- **An `accept` that fails is no reason to stop.** The listener still works. Sleep a little before the next try, as the server above does: the usual reason is too many open files.
+- **`connect` can take minutes to give up** when nobody answers. Put it in a `timeout`.
+- **One task at a time can wait to read from a connection, and one to write to it.** They may be different tasks: make the wait where the `Conn` is, and hand it to the other task. When the connection is closed, both waits fail.
+- **A task can do 128 reads, writes and accepts in a row**, counted together with sends and receives on [channels](channels.md). Then the other tasks have their turn, so a busy connection doesn't hold up the others.
+- **Close connections before `run` ends.** A `defer` does this for tasks that are left. A `Conn` carried out of the run in some other way can't be used or closed any more.
+
+## Not there yet
+
+Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS.
+
+## With step functions
+
+This is most of `examples/echo`, the same server with a time limit on each read. Each task is in one of these states:
 
 ```blood
 /// Every kind of task in this program.
@@ -91,21 +161,6 @@ And `cancel` gives back the wait, then the connection:
 
 The example uses all CPUs: `Accept` gives each new connection to the next worker, as [Several CPUs](workers.md#connections) shows.
 
-## What to expect
-
-- **`got.n` is 0 when the peer sends no more.** That is not a failure: you may still have something to write.
-- **A read gives what has come, not a whole message.** Read again, into the same buffer, until your message is complete.
-- **Giving up a wait keeps the connection.** After a `timeout` around a `read`, the connection still works and no data is lost, but the buffer you passed is dropped. If it held the start of a message, keep that part in your state and read into a fresh buffer. A `write` that is given up may have sent part of its data; usually the connection is of no use then.
-- **Failures don't close anything**, except in `connect`, which has no connection to give you. Close the connection or listener yourself; the compiler reminds you.
-- **An `accept` that fails is no reason to stop.** The listener still works. Sleep a little before the next try, as the example does: the usual reason is too many open files.
-- **`connect` can take minutes to give up** when nobody answers. Put it in a `timeout`.
-- **One task at a time can wait to read from a connection, and one to write to it.** They may be different tasks: make the wait where the `Conn` is, and hand it to the other task. When the connection is closed, both waits fail.
-- **A step can do 128 reads, writes and accepts**, counted together with sends and receives on [channels](channels.md). After that they answer `.Wait` and the task is ready again at once, so a busy connection doesn't hold up the others.
-- **Don't put a plain value beside a read or write in a task state.** With `Write { c: cardio.Conn, w: cardio.Write, done: bool }`, Blood 0.0.26 copies the whole buffer whenever the state is taken apart. Nothing breaks, but it is slower. Put everything in one struct, as `Server` above, and give the state only that: `Write { s: Sending }`, with `linear struct Sending { c: cardio.Conn, w: cardio.Write, done: bool }`.
-- **Close connections before `run` ends.** The `cancel` functions do this for tasks that are left. A `Conn` carried out of the run in some other way can't be used or closed any more.
-
-## Not there yet
-
-Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS.
+Don't put a plain value beside a read or write in a task state. With `Write { c: cardio.Conn, w: cardio.Write, done: bool }`, Blood 0.0.26 copies the whole buffer whenever the state is taken apart. Nothing breaks, but it is slower. Put everything in one struct, as `Server` above, and give the state only that: `Write { s: Sending }`, with `linear struct Sending { c: cardio.Conn, w: cardio.Write, done: bool }`.
 
 Next: [Channels](channels.md)

@@ -1,0 +1,283 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// An echo server on all CPUs.
+namespace guide.network
+// From line 5.
+pub linear enum Serve {
+    B0 { port: u16 }
+    B1 { l: cardio.Listener }
+    W2 { kept_: ServeW2 }
+    B5 { l: cardio.Listener }
+    W7 { kept_: ServeW7 }
+}
+pub linear struct ServeW2 { l: cardio.Listener, call_: cardio.Accept }
+pub linear struct ServeW7 { l: cardio.Listener, call_: cardio.Sleep }
+/// Takes connections and gives each to the next worker.
+pub fn serve(port: u16) -> Serve { .B0 { port } }
+
+pub fn serve_step(move state_: Serve, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) -> cardio.Step<Serve, ()> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { port } => {
+                let l = cardio.listen(std.sys.SocketAddr.localhost(port), mut cx)?
+                errdefer l.close(mut cx)
+                st_ = .B1 { l: move l }
+            }
+            .B1 { l } => {
+                errdefer l.close(mut cx)
+                let call_ = cardio.accept(l)
+                st_ = .W2 { kept_: ServeW2 { l: move l, call_: move call_ } }
+            }
+            .W2 { kept_ } => {
+                let ServeW2 { l, call_ } = move kept_
+                errdefer l.close(mut cx)
+                match cardio.settle(try cardio.accept_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ServeW2 { l: move l, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(c) => {
+                                match try c.detach(mut cx) {
+                                    .Ok(loose) => guide.start_guide_network_talk_aside_on(mut cx, cx.next_worker(), talk(move loose))
+                                    .Err(_) => ()
+                                }
+                                st_ = .B5 { l: move l }
+                            }
+                            .Err(_) => {
+                                let call_ = cardio.sleep(std.time.millis(100))
+                                st_ = .W7 { kept_: ServeW7 { l: move l, call_: move call_ } }
+                            }
+                        }
+                    }
+                }
+            }
+            .B5 { l } => {
+                errdefer l.close(mut cx)
+                st_ = .B1 { l: move l }
+            }
+            .W7 { kept_ } => {
+                let ServeW7 { l, call_ } = move kept_
+                errdefer l.close(mut cx)
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: ServeW7 { l: move l, call_: move call_ } }) }
+                    .Done(_) => {
+                        st_ = .B5 { l: move l }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn serve_cancel(move state_: Serve, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { l } => { l.close(mut cx) }
+        .W2 { kept_ } => { let ServeW2 { l, call_ } = move kept_; cardio.accept_cancel(move call_, mut cx); l.close(mut cx) }
+        .B5 { l } => { l.close(mut cx) }
+        .W7 { kept_ } => { let ServeW7 { l, call_ } = move kept_; cardio.sleep_cancel(move call_, mut cx); l.close(mut cx) }
+    }
+}
+
+// From line 20.
+pub linear enum Talk {
+    B0 { loose: cardio.LooseConn }
+    B4 { kept_: TalkB4 }
+    W5 { kept_: TalkW5 }
+    W13 { kept_: TalkW13 }
+}
+pub linear struct TalkB4 { buf: std.bytes.Bytes, c: cardio.Conn }
+pub linear struct TalkW5 { c: cardio.Conn, call_: cardio.Read }
+pub linear struct TalkW13 { c: cardio.Conn, call_: cardio.Write }
+/// Runs on the worker that got the connection.
+fn talk(move loose: cardio.LooseConn) -> Talk { .B0 { loose: move loose } }
+
+fn talk_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Talk, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Talk, ()> needs { std.sys.Net, std.sys.Poll } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { loose } => {
+                let got_1: cardio.Conn = loose.attach(mut cx) ?? {
+                    let out_: () = ()
+                    return .Done(move out_)
+                }
+                let c = move got_1
+                let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+                st_ = .B4 { kept_: TalkB4 { buf: move buf, c: move c } }
+            }
+            .B4 { kept_ } => {
+                let TalkB4 { buf, c } = move kept_
+                let call_ = cardio.read(c, move buf, 4096)
+                st_ = .W5 { kept_: TalkW5 { c: move c, call_: move call_ } }
+            }
+            .W5 { kept_ } => {
+                let TalkW5 { c, call_ } = move kept_
+                match cardio.settle(try cardio.read_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: TalkW5 { c: move c, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        let got_3: cardio.Got = cardio.ok(move got_2) ?? {
+                            let out_: () = ()
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        }
+                        let got = move got_3
+                        if got.n == 0 {
+                            let out_: () = ()
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        } else {
+                            let call_ = cardio.write(c, move got.buf)
+                            st_ = .W13 { kept_: TalkW13 { c: move c, call_: move call_ } }
+                        }
+                    }
+                }
+            }
+            .W13 { kept_ } => {
+                let TalkW13 { c, call_ } = move kept_
+                match cardio.settle(try cardio.write_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W13 { kept_: TalkW13 { c: move c, call_: move call_ } }) }
+                    .Done(got_4) => {
+                        let got_5: std.bytes.Bytes = cardio.ok(move got_4) ?? {
+                            let out_: () = ()
+                            c.close(mut cx)
+                            return .Done(move out_)
+                        }
+                        let buf: std.bytes.Bytes = move got_5
+                        st_ = .B4 { kept_: TalkB4 { buf: move buf, c: move c } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn talk_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Talk, mut cx: cardio.Cx<S_, R_>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { loose } => { cardio.LooseConn.close(move loose) }
+        .B4 { kept_ } => { let TalkB4 { c, .. } = move kept_; c.close(mut cx) }
+        .W5 { kept_ } => { let TalkW5 { c, call_ } = move kept_; cardio.read_cancel(move call_, mut cx); c.close(mut cx) }
+        .W13 { kept_ } => { let TalkW13 { c, call_ } = move kept_; cardio.write_cancel(move call_, mut cx); c.close(mut cx) }
+    }
+}
+
+// From line 32.
+pub linear enum Ask {
+    B0 { kept_: AskB0 }
+    W0 { kept_: AskW0 }
+    W1 { kept_: AskW1 }
+    W2 { kept_: AskW2 }
+}
+pub linear struct AskB0 { message: str, port: u16 }
+pub linear struct AskW0 { message: str, call_: cardio.Timeout<cardio.Connect> }
+pub linear struct AskW1 { c: cardio.Conn, call_: cardio.Write }
+pub linear struct AskW2 { c: cardio.Conn, call_: cardio.Timeout<cardio.Read> }
+/// Sends one message, and waits at most five seconds for the answer.
+fn ask(port: u16, move message: str) -> Ask { .B0 { kept_: AskB0 { message: move message, port } } }
+
+fn ask_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Ask, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Ask, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let AskB0 { message, port } = move kept_
+                let call_ = cardio.timeout(std.time.seconds(5), cardio.connect(std.sys.SocketAddr.localhost(port)))
+                st_ = .W0 { kept_: AskW0 { message: move message, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let AskW0 { message, call_ } = move kept_
+                match cardio.timeout_step(move call_, mut cx, cardio.connect_step<S_, R_>, cardio.connect_cancel<S_, R_>)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: AskW0 { message: move message, call_: move call_ } }) }
+                    .Done(c) => {
+                        errdefer c.close(mut cx)
+                        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+                        out.push_str(message)
+                        let call_ = cardio.write(c, move out)
+                        st_ = .W1 { kept_: AskW1 { c: move c, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let AskW1 { c, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.write_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: AskW1 { c: move c, call_: move call_ } }) }
+                    .Done(_) => {
+                        let call_ = cardio.timeout(std.time.seconds(5), cardio.read(c, std.bytes.Bytes.new(), 4096))
+                        st_ = .W2 { kept_: AskW2 { c: move c, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let AskW2 { c, call_ } = move kept_
+                errdefer c.close(mut cx)
+                match cardio.timeout_step(move call_, mut cx, cardio.read_step<S_, R_>, cardio.read_cancel<S_, R_>)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: AskW2 { c: move c, call_: move call_ } }) }
+                    .Done(got) => {
+                        let out_: str = got.buf.to_str_range(0, got.n) ?? "not text"
+                        c.close(mut cx)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ask_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Ask, mut cx: cardio.Cx<S_, R_>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { kept_ } => { let AskB0 { .. } = move kept_ }
+        .W0 { kept_ } => { let AskW0 { call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, cardio.connect_cancel<S_, R_>) }
+        .W1 { kept_ } => { let AskW1 { c, call_ } = move kept_; cardio.write_cancel(move call_, mut cx); c.close(mut cx) }
+        .W2 { kept_ } => { let AskW2 { c, call_ } = move kept_; cardio.timeout_cancel(move call_, mut cx, cardio.read_cancel<S_, R_>); c.close(mut cx) }
+    }
+}
+
+// From line 43.
+pub linear enum TryOut {
+    B0 { port: u16 }
+    W0 { kept_: TryOutW0 }
+    W1 { call_: Ask }
+}
+pub linear struct TryOutW0 { port: u16, call_: cardio.Sleep }
+/// Starts the server and asks it something.
+pub fn try_out(port: u16) -> TryOut { .B0 { port } }
+
+pub fn try_out_step(move state_: TryOut, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) -> cardio.Step<TryOut, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { port } => {
+                guide.start_guide_network_serve_aside(mut cx, serve(port))
+                let call_ = cardio.sleep(std.time.millis(1))
+                st_ = .W0 { kept_: TryOutW0 { port, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let TryOutW0 { port, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: TryOutW0 { port, call_: move call_ } }) }
+                    .Done(_) => {
+                        let call_ = ask(port, "ping")
+                        st_ = .W1 { call_: move call_ }
+                    }
+                }
+            }
+            .W1 { call_ } => {
+                match ask_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W1 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let out_: str = move got_1
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn try_out_cancel(move state_: TryOut, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let TryOutW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+        .W1 { call_ } => { ask_cancel(move call_, mut cx) }
+    }
+}
+

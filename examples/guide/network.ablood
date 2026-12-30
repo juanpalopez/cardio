@@ -1,0 +1,47 @@
+/// An echo server on all CPUs.
+namespace guide.network
+
+/// Takes connections and gives each to the next worker.
+pub async fn serve(port: u16) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let l = cardio.listen(std.sys.SocketAddr.localhost(port), mut cx)?
+    defer l.close(mut cx)
+    loop {
+        match await cardio.accept(l) {
+            .Ok(c) => match try c.detach(mut cx) {
+                .Ok(loose) => cx.spawn_on(cx.next_worker(), talk(move loose))
+                .Err(_) => () // it broke already
+            }
+            .Err(_) => await cardio.sleep(std.time.millis(100))
+        }
+    }
+}
+
+/// Runs on the worker that got the connection.
+async fn talk(loose: cardio.LooseConn) needs { std.sys.Net, std.sys.Poll } {
+    let c = loose.attach(mut cx) ?? return
+    defer c.close(mut cx)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let got = await cardio.read(c, move buf, 4096) ?? return
+        if got.n == 0 { return }
+        buf = await cardio.write(c, move got.buf) ?? return
+    }
+}
+
+/// Sends one message, and waits at most five seconds for the answer.
+async fn ask(port: u16, message: str) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    let c = await cardio.timeout(std.time.seconds(5), cardio.connect(std.sys.SocketAddr.localhost(port)))?
+    defer c.close(mut cx)
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_str(message)
+    let _ = await cardio.write(c, move out)?
+    let got = await cardio.timeout(std.time.seconds(5), cardio.read(c, std.bytes.Bytes.new(), 4096))?
+    got.buf.to_str_range(0, got.n) ?? "not text"
+}
+
+/// Starts the server and asks it something.
+pub async fn try_out(port: u16) -> str needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.TimedOut } {
+    cx.spawn(serve(port))
+    await cardio.sleep(std.time.millis(1))
+    await ask(port, "ping")?
+}

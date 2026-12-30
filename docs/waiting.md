@@ -6,22 +6,12 @@ order: 30
 
 # Waiting
 
-Every waiting operation `x` is three functions:
-
-| Function | What it does |
-|---|---|
-| `x(..)` | Creates the wait and does nothing else |
-| `x_step(move w, mut cx)` | Advances it: `.Wait(w)` or `.Done(result)` |
-| `x_cancel(move w, mut cx)` | Gives back what it holds when nobody will step it again |
-
-A wait must be stepped until it is done or has failed, or be cancelled. The compiler refuses code that loses one.
+`await` works on `async fn`s, on started tasks and on Cardio's waits. A wait such as `cardio.sleep(..)` is a value: it does nothing until you await it.
 
 ## Time
 
-- `cardio.sleep(d)` waits for `d`, counted from its first step. It never ends early.
+- `cardio.sleep(d)` waits for `d`, counted from the `await`. It never ends early.
 - `cardio.sleep_until(due)` waits until `std.sys.Clock.now()` reaches `due`, in nanoseconds. For a steady rhythm, add the period to the last `due` instead of calling `sleep` again, so that delays don't add up.
-
-A task can hold several timers at once.
 
 Sockets have waits too, and so do channels and blocking work: see [Network](network.md), [Channels](channels.md) and [Blocking work](blocking.md).
 
@@ -35,24 +25,33 @@ Sockets have waits too, and so do channels and blocking work: see [Network](netw
 | `any_of(list)` | the first in the list ends | `(place, result)` |
 | `all_of(list)` | all are done, or one fails | a list in the same order |
 
-These are waits like any other, so you can put them inside each other. Their `_step` and `_cancel` functions also take those of the waits inside:
+Each takes waits, `async fn`s and started tasks, also inside each other. This asks two servers, takes the first answer and gives up after a time limit (`examples/guide/waiting.ablood`):
 
-| Function | Takes after `w` and `cx` |
-|---|---|
-| `timeout_step`, `any_of_step`, `all_of_step` | `step, cancel` |
-| `any_step`, `all_step` | `a_step, a_cancel, b_step, b_cancel` |
-| `timeout_cancel`, `any_of_cancel`, `all_of_cancel` | `cancel` |
-| `any_cancel`, `all_cancel` | `a_cancel, b_cancel` |
+```blood
+/// A question to a server. The sleep stands in for the network.
+async fn ask(server: str, ms: i64) -> str needs { std.sys.Clock } {
+    await cardio.sleep(std.time.millis(ms))
+    "answer from $server"
+}
+
+/// Asks two servers, takes the first answer and gives up after `limit` ms.
+pub async fn first_answer(limit: i64) -> str needs { std.sys.Clock } {
+    match await cardio.timeout(std.time.millis(limit), cardio.any(ask("a", 80), ask("b", 40))) {
+        .Ok(.First(text)) | .Ok(.Second(text)) => move text
+        .Err(_) => "too late"
+    }
+}
+```
 
 What to expect:
 
-- **What isn't needed any more is cancelled**, in the same step and exactly once: the slower wait in `any`, the late one in `timeout`, and the others in `all` when one fails. A cancelled `join` cancels its task.
+- **What isn't needed any more is cancelled**, in the same step and exactly once: the slower wait in `any`, the late one in `timeout`, and the others in `all` when one fails. That holds for started tasks too.
 - **Failures pass through with their types.** In `any`, a failure counts as the first to end.
 - **When several are ready, the earlier one wins.** A wait that is done just as its time is up also wins.
 
 ## An operation of your own
 
-Write the same three functions, built from other waits. `Ask` (`examples/docs/ask.blood`) stands for a question to a server; the sleep takes the network's place:
+An `async fn` is all you need to put waits together. Write a wait by hand if a function must be passed along, as for [blocking work](blocking.md), or if it waits for something Cardio doesn't know. It is a type and three functions: `ask` creates it, `ask_step` moves it on and answers `.Wait` or `.Done`, and `ask_cancel` gives back what it holds when nobody will step it again. `Ask` (`examples/docs/ask.blood`) stands for a question to a server; the sleep takes the network's place:
 
 ```blood
 /// A question to a server. The sleep stands in for the network.
@@ -74,7 +73,26 @@ fn ask_cancel(move a: Ask, mut cx: cardio.Cx<Job, str>) {
 }
 ```
 
-Now it works with everything above. This asks two servers, takes the first answer and gives up after a time limit:
+`await ask("a", 80)` works like any other wait, if its functions also take the loop's types as parameters: `ask_step<S: ?Discard, R>(move a: Ask, mut cx: cardio.Cx<S, R>)`, as in [Blocking work](blocking.md).
+
+## Limits
+
+- **`any_of` needs at least one wait.** An empty list stops the program. `all_of` with an empty list is done at once.
+- **`any_of` and `all_of` look at their whole list at each step.** To wait for many thousands of things, give each its own task.
+- **Results of `all` and `all_of` can't be `linear`**, because they are dropped when another wait fails. The compiler refuses them.
+
+## With step functions
+
+A state holds the wait, and `step` moves it on. The `_step` and `_cancel` functions of `timeout`, `any` and the others also take those of the waits inside:
+
+| Function | Takes after `w` and `cx` |
+|---|---|
+| `timeout_step`, `any_of_step`, `all_of_step` | `step, cancel` |
+| `any_step`, `all_step` | `a_step, a_cancel, b_step, b_cancel` |
+| `timeout_cancel`, `any_of_cancel`, `all_of_cancel` | `cancel` |
+| `any_cancel`, `all_cancel` | `a_cancel, b_cancel` |
+
+This is the same program as above, with the `Ask` from the last section (`examples/docs/ask.blood`):
 
 ```blood
 /// Two servers, whichever answers first.
@@ -112,12 +130,8 @@ fn cancel(move job: Job, mut cx: cardio.Cx<Job, str>) {
 
 `either_step` and `either_cancel` give the inner `any` the usual shape, so that `timeout_step` can take them by name.
 
-## Limits
-
-- **`any_of` needs at least one wait.** An empty list stops the program. `all_of` with an empty list is done at once.
-- **`any_of` and `all_of` look at their whole list at each step.** To wait for many thousands of things, give each its own task.
-- **Results of `all` and `all_of` can't be `linear`**, because they are dropped when another wait fails. The compiler refuses them.
 - **Generic functions need their types** when passed by name: write `cardio.join_step<Job, str>`, or a closure.
 - **A step function can't hand itself on** to one of these: Blood 0.0.26 doesn't link it.
+- A task can hold several waits at once.
 
 Next: [Network](network.md)

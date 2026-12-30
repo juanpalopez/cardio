@@ -426,6 +426,8 @@ priv fn program_code(a: Auto, sigs: Vec<Sig>, texts: Vec<str>, has_main: bool, t
     o.push("    }")
     o.push("}")
     let first = o.len()
+    // Whoever runs the tasks also cancels them.
+    add_all(mut needs, stops)
     for k in kinds { starters(k, cx, count, needs, tests, mut o) }
     if tests { return o[first..o.len()].to_vec() }
     if has_main {

@@ -1,0 +1,29 @@
+/// Counts the lines of a file. Another thread reads it, so other tasks can go on meanwhile.
+namespace guide.blocking
+
+/// The blocking part. It runs on a thread of its own.
+fn count_lines(move path: str) -> Option<u64> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(path)
+    match move text { .Some(t) => .Some(t.split("\n").len() - 1), .None => .None }
+}
+
+/// A wait for it.
+pub linear struct Lines { priv w: cardio.Blocking<str, Option<u64>> }
+pub fn lines(path: str) -> Lines { Lines { w: cardio.blocking(path.clone()) } }
+pub fn lines_step<S: ?Discard, R>(move l: Lines, mut cx: cardio.Cx<S, R>) -> cardio.Step<Lines, Option<u64>> needs { std.sys.Threads, std.sys.Fs } {
+    let Lines { w } = move l
+    match move cardio.blocking_step(move w, mut cx, { move job => job.run(count_lines) }) {
+        .Wait(w) => .Wait(Lines { w: move w })
+        .Done(n) => .Done(n)
+    }
+}
+pub fn lines_cancel<S: ?Discard, R>(move l: Lines, mut cx: cardio.Cx<S, R>) {
+    let Lines { w } = move l
+    cardio.blocking_cancel(move w, mut cx)
+}
+
+/// The lines of two files, read at the same time.
+pub async fn both(a: str, b: str) -> u64 needs { std.sys.Threads, std.sys.Fs } {
+    let (x, y) = await cardio.all(lines(a), lines(b))
+    (x ?? 0) + (y ?? 0)
+}

@@ -1,0 +1,95 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Many tasks, and the sum of their results.
+namespace guide.tasks
+// From line 4.
+pub linear enum Worker {
+    B0 { id: u64 }
+    W0 { kept_: WorkerW0 }
+}
+pub linear struct WorkerW0 { id: u64, call_: cardio.Sleep }
+fn worker(id: u64) -> Worker { .B0 { id } }
+
+fn worker_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Worker, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Worker, u64> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { id } => {
+                let call_ = cardio.sleep(std.time.millis(20))
+                st_ = .W0 { kept_: WorkerW0 { id, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let WorkerW0 { id, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: WorkerW0 { id, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: u64 = id
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn worker_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Worker, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let WorkerW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 9.
+pub linear enum Crew {
+    B0 { n: u64 }
+    B1 { kept_: CrewB1 }
+    W2 { kept_: CrewW2 }
+}
+pub linear struct CrewB1 { at_1: u64, started: Vec<cardio.Task<Worker>>, sum: u64 }
+pub linear struct CrewW2 { at_1: u64, started: Vec<cardio.Task<Worker>>, sum: u64, call_: cardio.Task<Worker> }
+pub fn crew(n: u64) -> Crew { .B0 { n } }
+
+pub fn crew_step(move state_: Crew, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) -> cardio.Step<Crew, u64> fails { cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let started: Vec<cardio.Task<Worker>> = []
+                for id in 0..n { started.push(guide.start_guide_tasks_worker(mut cx, worker(id))) }
+                let sum: u64 = 0
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: CrewB1 { at_1, started: move started, sum } }
+            }
+            .B1 { kept_ } => {
+                let CrewB1 { at_1, started, sum } = move kept_
+                if at_1 < started.len() {
+                    let w: cardio.Task<Worker> = started[at_1].clone()
+                    at_1 += 1
+                    let call_ = cardio.own(move w)
+                    st_ = .W2 { kept_: CrewW2 { at_1, started: move started, sum, call_: move call_ } }
+                } else {
+                    let out_: u64 = sum
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let CrewW2 { at_1, started, sum, call_ } = move kept_
+                match guide.guide_tasks_worker_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: CrewW2 { at_1, started: move started, sum, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        sum += got_2
+                        st_ = .B1 { kept_: CrewB1 { at_1, started: move started, sum } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn crew_cancel(move state_: Crew, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let CrewB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let CrewW2 { call_, .. } = move kept_; guide.guide_tasks_worker_task_cancel(move call_, mut cx) }
+    }
+}
+
