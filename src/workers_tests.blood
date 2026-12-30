@@ -1,0 +1,573 @@
+/// Several workers on real threads, with the real clock: a virtual one can't be shared by threads.
+namespace cardio.workers_tests
+
+/// What a task counts. `ends` has one entry for every task that was done or cancelled.
+struct Tally { ends: Vec<End> }
+@derive(Copy, Eq, Show)
+struct End { id: u64, worker: u64, thread: u64, done: bool }
+
+enum Job {
+    /// Follows a script.
+    Main { m: Main }
+    /// Sleeps, and results in its number.
+    Nap { id: u64, nap: cardio.Sleep }
+    /// Never sleeps and is always ready.
+    Spin { id: u64 }
+    /// Waits for nobody.
+    Lost { id: u64 }
+    /// Joins a handle it was given.
+    Heir { id: u64, w: cardio.Join }
+    /// Starts more of its kind on all workers, `depth` levels down, and joins them.
+    Tree { t: Tree }
+    Give { g: Giver }
+    Take { t: Taker }
+    /// When it is cancelled it starts `Nap`s on every worker.
+    Legacy { id: u64 }
+    /// Work on another thread that sends a number to a channel.
+    Work { id: u64, w: cardio.Blocking<cardio.ThreadSender<u64>, u64> }
+}
+linear struct Main { turn: u64, nap: Option<cardio.Sleep>, kids: Vec<cardio.Join>, sum: u64, lost: u64 }
+linear struct Tree { id: u64, depth: u64, kids: Vec<cardio.Join>, sum: u64, begun: bool }
+linear struct Giver { id: u64, tx: cardio.Sender<u64>, w: cardio.Send<u64>, next: u64, last: u64 }
+linear struct Taker { id: u64, rx: cardio.Receiver<u64>, w: cardio.Recv<u64>, sum: u64 }
+
+/// What `Main` does after a turn. `Join` waits for its kids, and ends with the sum of their results plus a million
+/// for each that was cancelled.
+@derive(Copy)
+enum Next { After { ms: i64 }, Join, Never, End { v: u64 } }
+
+fn note(log: Shared<Mutex<Tally>>, id: u64, done: bool, cx: cardio.Cx<Job, u64>) {
+    let e = End { id, worker: cx.worker(), thread: std.perf.thread_id(), done }
+    Shared.with_mutex(log) { mut l => l.ends.push(e) }
+}
+
+fn nap(id: u64, ms: i64) -> Job { .Nap { id, nap: cardio.sleep(std.time.millis(ms)) } }
+fn tree(id: u64, depth: u64) -> Job { .Tree { t: Tree { id, depth, kids: Vec.new_linear<cardio.Join>(), sum: 0, begun: false } } }
+fn giver(id: u64, move tx: cardio.Sender<u64>, n: u64) -> Job { let w = cardio.send(tx, 1); .Give { g: Giver { id, tx: move tx, w: move w, next: 1, last: n } } }
+fn taker(id: u64, move rx: cardio.Receiver<u64>) -> Job { let w = cardio.recv(rx); .Take { t: Taker { id, rx: move rx, w: move w, sum: 0 } } }
+
+fn drop_kids(move kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) { for k in move kids { cardio.join_cancel(move k, mut cx) } }
+
+fn stop(move job: Job, log: Shared<Mutex<Tally>>, mut cx: cardio.Cx<Job, u64>) {
+    let id = match move job {
+        .Main { m } => {
+            let Main { nap, kids, .. } = move m
+            match move nap { .Some(n) => cardio.sleep_cancel(move n, mut cx), .None => () }
+            drop_kids(move kids, mut cx)
+            0
+        }
+        .Nap { id, nap } => { cardio.sleep_cancel(move nap, mut cx); id }
+        .Spin(id) => id
+        .Lost(id) => id
+        .Heir { id, w } => { cardio.join_cancel(move w, mut cx); id }
+        .Tree { t } => { let Tree { id, kids, .. } = move t; drop_kids(move kids, mut cx); id }
+        .Give { g } => {
+            let Giver { id, tx, w, .. } = move g
+            cardio.send_cancel(move w, mut cx)
+            tx.close(mut cx)
+            id
+        }
+        .Take { t } => { let Taker { id, rx, w, .. } = move t; cardio.recv_cancel(move w, mut cx); rx.close(mut cx); id }
+        .Legacy(id) => {
+            for w in 0..cx.workers() {
+                cx.spawn_detached_on(w, nap(id + 1 + 2 * w, 0))
+                let h = cx.spawn_on(w, nap(id + 2 + 2 * w, 0))
+                if w % 2 == 0 { let _ = h.detach(mut cx) } else { h.cancel(mut cx) }
+            }
+            id
+        }
+        .Work { id, w } => { cardio.blocking_cancel_with(move w, mut cx, { move tx, mut _cx => tx.close() }); id }
+    }
+    note(log, id, false, cx)
+}
+
+/// Steps every task but `Main`.
+fn go(move job: Job, log: Shared<Mutex<Tally>>, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock, std.sys.Threads } {
+    let (id, v) = match move job {
+        .Nap { id, nap } => match move cardio.sleep_step(move nap, mut cx) {
+            .Wait(nap) => { return .Wait(.Nap { id, nap: move nap }) }
+            .Done(_) => (id, id)
+        }
+        .Spin(id) => { cx.wake(cx.me()); return .Wait(.Spin(id)) }
+        .Lost(id) => { return .Wait(.Lost(id)) }
+        .Heir { id, w } => match try cardio.join_step(move w, mut cx) {
+            .Ok(.Wait(w)) => { return .Wait(.Heir { id, w: move w }) }
+            .Ok(.Done(v)) => (id, v)
+            .Err(_) => (id, 1_000_000u64)
+        }
+        .Tree { t } => {
+            let Tree { id, depth, kids, sum, begun } = move t
+            if !begun && depth > 0 {
+                for k in 0..3u64 {
+                    let to = cx.next_worker()
+                    kids.push_linear(cardio.join(cx.spawn_on(to, tree(id * 3 + k + 1, depth - 1))))
+                }
+            }
+            while (try kids.pop_linear()) is .Ok(k) {
+                match try cardio.join_step(move k, mut cx) {
+                    .Ok(.Wait(k)) => { kids.push_linear(move k); return .Wait(.Tree { t: Tree { id, depth, kids: move kids, sum, begun: true } }) }
+                    .Ok(.Done(v)) => { sum += v }
+                    .Err(_) => { assert false }
+                }
+            }
+            drop_kids(move kids, mut cx)
+            (id, sum + 1)
+        }
+        .Give { g } => {
+            let Giver { id, tx, w, next, last } = move g
+            loop {
+                match move cardio.send_step(move w, mut cx) {
+                    .Wait(w) => { return .Wait(.Give { g: Giver { id, tx: move tx, w: move w, next, last } }) }
+                    .Done(sent) => { assert sent.is_ok() }
+                }
+                if next == last { break }
+                next += 1
+                w = cardio.send(tx, next)
+            }
+            tx.close(mut cx)
+            (id, 0u64)
+        }
+        .Take { t } => {
+            let Taker { id, rx, w, sum } = move t
+            loop {
+                match move cardio.recv_step(move w, mut cx) {
+                    .Wait(w) => { return .Wait(.Take { t: Taker { id, rx: move rx, w: move w, sum } }) }
+                    .Done(.Some(v)) => { sum += v; w = cardio.recv(rx) }
+                    .Done(.None) => { break }
+                }
+            }
+            rx.close(mut cx)
+            (id, sum)
+        }
+        .Work { id, w } => match move cardio.blocking_step(move w, mut cx, { move j => j.run(send_late) }) {
+            .Wait(w) => { return .Wait(.Work { id, w: move w }) }
+            .Done(v) => (id, v)
+        }
+        .Main { m } => { stop(.Main { m: move m }, log, mut cx); (0u64, 0u64) }
+        .Legacy(id) => { return .Wait(.Legacy(id)) }
+    }
+    note(log, id, true, cx)
+    .Done(v)
+}
+
+/// Sends 5 after a while.
+fn send_late(move tx: cardio.ThreadSender<u64>) -> u64 needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(20))
+    let sent = tx.send(5)
+    assert sent.is_ok()
+    tx.close()
+    1
+}
+
+/// Which script a program follows. A function value can't be handed to threads, so each has a name.
+@derive(Copy)
+enum Script { Spread, CancelAway, Heirs, StuckAll, LateThread, Channels, Trees, Legacies, Middle, Alone }
+
+fn turn_of(script: Script, arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    match script {
+        .Spread => spread_turn(arg, turn, mut kids, mut cx)
+        .CancelAway => cancel_away_turn(arg, turn, mut kids, mut cx)
+        .Heirs => heirs_turn(arg, turn, mut kids, mut cx)
+        .StuckAll => stuck_all_turn(arg, turn, mut kids, mut cx)
+        .LateThread => late_thread_turn(arg, turn, mut kids, mut cx)
+        .Channels => channels_turn(arg, turn, mut kids, mut cx)
+        .Trees => trees_turn(arg, turn, mut kids, mut cx)
+        .Legacies => legacies_turn(arg, turn, mut kids, mut cx)
+        .Middle => middle_turn(arg, turn, mut kids, mut cx)
+        .Alone => alone_turn(arg, turn, mut kids, mut cx)
+    }
+}
+
+fn main_step(move m: Main, script: Script, arg: u64, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
+    let Main { turn, nap, kids, sum, lost } = move m
+    match move nap {
+        .None => ()
+        .Some(n) => match move cardio.sleep_step(move n, mut cx) {
+            .Wait(n) => { return .Wait(.Main { m: Main { turn, nap: .Some(move n), kids: move kids, sum, lost } }) }
+            .Done(_) => ()
+        }
+    }
+    match turn_of(script, arg, turn, mut kids, mut cx) {
+        .After(ms) => {
+            cx.wake(cx.me())
+            .Wait(.Main { m: Main { turn: turn + 1, nap: .Some(cardio.sleep(std.time.millis(ms))), kids: move kids, sum, lost } })
+        }
+        .Never => .Wait(.Main { m: Main { turn: turn + 1, nap: .None, kids: move kids, sum, lost } })
+        .End(v) => { for k in move kids { cardio.join_cancel(move k, mut cx) }; .Done(v) }
+        .Join => {
+            while (try kids.pop_linear()) is .Ok(k) {
+                match try cardio.join_step(move k, mut cx) {
+                    // The script is asked again, and says `Join` again.
+                    .Ok(.Wait(k)) => { kids.push_linear(move k); return .Wait(.Main { m: Main { turn: turn + 1, nap: .None, kids: move kids, sum, lost } }) }
+                    .Ok(.Done(v)) => { sum += v }
+                    .Err(_) => { lost += 1 }
+                }
+            }
+            drop_kids(move kids, mut cx)
+            .Done(sum + lost * 1_000_000)
+        }
+    }
+}
+
+/// Runs a script on up to four workers. Answers the result, `.None` when it was stuck, and how all tasks
+/// but `Main` ended.
+fn play(script: Script, arg: u64) -> (Option<u64>, Vec<End>) needs { std.sys.Poll, std.sys.Clock, std.sys.Threads, std.tasks.Tasks } fails { std.sys.IoError, cardio.Cancelled } {
+    let log = Shared.new_mutex<Tally>(Tally { ends: [] })
+    defer Shared.release_mutex(move log)
+    let first = Job.Main { m: Main { turn: 0, nap: .None, kids: Vec.new_linear<cardio.Join>(), sum: 0, lost: 0 } }
+    let ran: Option<u64> = try { Option.Some(cardio.run_on(4, move first, { move j, mut cx =>
+        match move j {
+            .Main { m } => main_step(move m, script, arg, mut cx)
+            .Nap { id, nap } => go(.Nap { id, nap: move nap }, log, mut cx)
+            .Spin(id) => go(.Spin(id), log, mut cx)
+            .Lost(id) => go(.Lost(id), log, mut cx)
+            .Heir { id, w } => go(.Heir { id, w: move w }, log, mut cx)
+            .Tree { t } => go(.Tree { t: move t }, log, mut cx)
+            .Give { g } => go(.Give { g: move g }, log, mut cx)
+            .Take { t } => go(.Take { t: move t }, log, mut cx)
+            .Legacy(id) => go(.Legacy(id), log, mut cx)
+            .Work { id, w } => go(.Work { id, w: move w }, log, mut cx)
+        }
+    }, { move j, mut cx => stop(move j, log, mut cx) })?) } catch { cardio.Stuck { .. } => .None, _ => ? }
+    (ran, Shared.with_mutex(log) { mut l => std.mem.take(mut l.ends) }.filter({ e => e.id != 0 }))
+}
+
+/// For scripts, which run on threads where a test's own `assert` can't be used.
+fn must(ok: bool) { assert ok }
+
+/// Every task from 1 to `last` ended exactly once, and no other.
+fn all_ended(ends: Vec<End>, last: u64) {
+    let seen = ends.map({ e => e.id })
+    seen.sort()
+    let want: Vec<u64> = []
+    for i in 1..=last { want.push(i) }
+    assert seen == want
+}
+
+fn spread_turn(_arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn == 0 { for i in 0..40u64 { kids.push_linear(cardio.join(cx.spawn_on(i % cx.workers(), nap(i + 1, (i % 7).to_i64())))) } }
+    Next.Join
+}
+
+test "a task runs on the worker it was started on, and its result comes back" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        let (r, ends) = play(.Spread, 0)?
+        assert r == .Some(820)
+        all_ended(ends, 40)
+        let n = std.num.min(std.tasks.Tasks.width(), 4)
+        for e in ends {
+            assert e.done && e.worker == (e.id - 1) % n
+            // One thread for each worker.
+            for f in ends { assert (e.worker == f.worker) == (e.thread == f.thread) }
+        }
+    }
+}
+
+fn cancel_away_turn(_arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    let n = cx.workers()
+    match turn {
+        0 => {
+            // One is cancelled at once, one while it is always ready, one while it sleeps.
+            let a = cx.spawn_on(1 % n, nap(1, 60_000))
+            cx.cancel(a.id())
+            kids.push_linear(cardio.join(move a))
+            kids.push_linear(cardio.join(cx.spawn_on(2 % n, .Spin(2))))
+            kids.push_linear(cardio.join(cx.spawn_on(3 % n, nap(3, 60_000))))
+            let _ = cx.spawn_on(1 % n, nap(4, 60_000)).detach(mut cx)
+            cx.spawn_on(1 % n, .Spin(5)).cancel(mut cx)
+            for i in 6..=20u64 { cx.spawn_detached_on(i % n, if i % 2 == 0 { .Spin(i) } else { nap(i, 60_000) }) }
+            Next.After(10)
+        }
+        1 => { for k in kids { cx.cancel(k.id()) }; Next.Join }
+        _ => Next.Join
+    }
+}
+
+test "tasks on other workers can be cancelled, and those left at the end are" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        let (r, ends) = play(.CancelAway, 0)?
+        assert r == .Some(3_000_000)
+        all_ended(ends, 20)
+        assert ends.filter({ e => e.done }).is_empty()
+    }
+}
+
+fn heirs_turn(_arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    let n = cx.workers()
+    if turn == 0 {
+        let id: u64 = 1
+        for late in [0i64, 30] {
+            for at in 0..n {
+                for heir in 0..n {
+                    let h = cx.spawn_on(at, nap(id, late))
+                    kids.push_linear(cardio.join(cx.spawn_on(heir, .Heir { id: id + 1, w: cardio.join(move h) })))
+                    id += 2
+                }
+            }
+        }
+        // Cancelling who joins cancels the joined one too, wherever they are.
+        let h = cx.spawn_on(1 % n, .Spin(id))
+        kids.push_linear(cardio.join(cx.spawn_on(2 % n, .Heir { id: id + 1, w: cardio.join(move h) })))
+        return Next.After(15)
+    }
+    if turn == 1 { cx.cancel(kids[kids.len() - 1].id()) }
+    Next.Join
+}
+
+test "a handle works on every worker, before and after its task ended" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        let (r, ends) = play(.Heirs, 0)?
+        let n = std.num.min(std.tasks.Tasks.width(), 4)
+        let pairs = 2 * n * n
+        assert r == .Some(pairs * pairs + 1_000_000)
+        all_ended(ends, 2 * pairs + 2)
+        for e in ends { assert e.done == (e.id <= 2 * pairs) }
+    }
+}
+
+fn stuck_all_turn(arg: u64, turn: u64, mut _kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn == 0 { for i in 1..=12u64 { cx.spawn_detached_on(i % cx.workers(), if i % 3 == 0 { nap(i, (arg % 3).to_i64()) } else { .Lost(i) }) } }
+    Next.Never
+}
+
+test "tasks that wait for nobody are stuck on all workers together" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        for round in 0..50u64 {
+            let (r, ends) = play(.StuckAll, round)?
+            assert r == .None
+            all_ended(ends, 12)
+        }
+    }
+}
+
+fn late_thread_turn(_arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn == 0 {
+        let (tx, rx) = cardio.channel<u64>(1)
+        kids.push_linear(cardio.join(cx.spawn_on(1 % cx.workers(), taker(1, move rx))))
+        let there: Option<cardio.ThreadSender<u64>> = try tx.to_thread(mut cx)
+        match move there {
+            .Some(t) => kids.push_linear(cardio.join(cx.spawn(.Work { id: 2, w: cardio.blocking<cardio.ThreadSender<u64>, u64>(move t) })))
+            .None => must(false)
+        }
+        tx.close(mut cx)
+    }
+    Next.Join
+}
+
+test "a program isn't stuck while a thread can still wake a task on another worker" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        let (r, ends) = play(.LateThread, 0)?
+        assert r == .Some(6)
+        all_ended(ends, 2)
+    }
+}
+
+fn channels_turn(arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn == 0 {
+        let (tx, rx) = cardio.channel<u64>(arg)
+        for i in 0..8u64 {
+            kids.push_linear(cardio.join(cx.spawn_on(i % cx.workers(), giver(i + 1, tx.share(), 2000))))
+            kids.push_linear(cardio.join(cx.spawn_on((i / 2) % cx.workers(), taker(i + 9, rx.share()))))
+        }
+        tx.close(mut cx)
+        rx.close(mut cx)
+    }
+    Next.Join
+}
+
+test "every item of a channel between workers arrives once" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        for room in [1u64, 7, 1000] {
+            let (r, ends) = play(.Channels, room)?
+            assert r == .Some(8 * 2001 * 1000)
+            all_ended(ends, 16)
+        }
+    }
+}
+
+fn trees_turn(_arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn == 0 { kids.push_linear(cardio.join(cx.spawn_on(cx.workers() - 1, tree(0, 7)))) }
+    Next.Join
+}
+
+test "tasks that start tasks on all workers and join them all end once" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        // 1 + 3 + 9 + .. + 3^7 tasks, numbered from 0.
+        let (r, ends) = play(.Trees, 0)?
+        assert r == .Some(3280)
+        all_ended(ends, 3279)
+    }
+}
+
+fn legacies_turn(arg: u64, turn: u64, mut _kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn > 0 { return Next.End(7) }
+    for w in 0..cx.workers() { cx.spawn_detached_on(w, .Legacy(1 + w * (1 + 2 * cx.workers()))) }
+    Next.After((arg % 2).to_i64())
+}
+
+test "tasks that cancel functions start on other workers are cancelled too" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        for round in 0..50u64 {
+            let (r, ends) = play(.Legacies, round)?
+            assert r == .Some(7)
+            let n = std.num.min(std.tasks.Tasks.width(), 4)
+            all_ended(ends, n * (1 + 2 * n))
+        }
+    }
+}
+
+fn middle_turn(arg: u64, turn: u64, mut _kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn > 0 { return Next.End(7) }
+    let (tx, rx) = cardio.channel<u64>(1)
+    for i in 1..=8u64 {
+        let n = cx.workers()
+        cx.spawn_detached_on(i % n, giver(i, tx.share(), 1_000_000))
+        cx.spawn_detached_on((i / 2) % n, taker(i + 8, rx.share()))
+        let h = cx.spawn_on((i + 1) % n, .Spin(i + 16))
+        cx.spawn_detached_on((i + 2) % n, .Heir { id: i + 24, w: cardio.join(move h) })
+    }
+    tx.close(mut cx)
+    rx.close(mut cx)
+    Next.After((arg % 4).to_i64())
+}
+
+test "ending in the middle of everything gives back every task" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.PoolTasks } {
+        for round in 0..40u64 {
+            let (r, ends) = play(.Middle, round)?
+            assert r == .Some(7)
+            all_ended(ends, 32)
+        }
+    }
+}
+
+fn alone_turn(_arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) -> Next {
+    if turn == 0 {
+        must(cx.workers() == 1 && cx.worker() == 0 && cx.next_worker() == 0)
+        for i in 1..=9u64 { kids.push_linear(cardio.join(cx.spawn_on(cx.next_worker(), nap(i, 1)))) }
+    }
+    Next.Join
+}
+
+test "where tasks can't run at once, one worker does it all" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Threads.Live, std.tasks.Tasks.Deterministic } {
+        let (r, ends) = play(.Alone, 0)?
+        assert r == .Some(45)
+        all_ended(ends, 9)
+    }
+}
+
+fn sleep_once(move s: cardio.Sleep, mut cx: cardio.Cx<cardio.Sleep, u64>) -> cardio.Step<cardio.Sleep, u64> needs { std.sys.Clock } {
+    match move cardio.sleep_step(move s, mut cx) { .Wait(next) => .Wait(move next), .Done(_) => .Done(cx.workers()) }
+}
+
+test "with a virtual clock one worker does it all, and an hour is over at once" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.tasks.Tasks.Deterministic } {
+        let n = cardio.run_on(4, cardio.sleep(std.time.seconds(3600)), { move s, mut cx => sleep_once(move s, mut cx) }, { move s, mut cx => cardio.sleep_cancel(move s, mut cx) })?
+        assert n == 1
+        assert std.sys.Clock.now() >= 3600 * 1_000_000_000
+    }
+}
+
+/// `Named` says what it calls itself and then waits for nobody. `Caller` cancels it by that name.
+enum Pair { Caller { w: Option<cardio.Join>, nap: cardio.Sleep }, Named }
+
+fn pair_step(move p: Pair, name: Shared<Mutex<Option<cardio.TaskId>>>, mut cx: cardio.Cx<Pair, u64>) -> cardio.Step<Pair, u64> needs { std.sys.Clock } {
+    match move p {
+        .Named => { let me = cx.me(); Shared.with_mutex(name) { mut n => n = .Some(me) }; .Wait(.Named) }
+        .Caller { w, nap } => {
+            let kid = match move w { .Some(k) => move k, .None => cardio.join(cx.spawn_on(cx.workers() - 1, .Named)) }
+            match move cardio.sleep_step(move nap, mut cx) {
+                .Wait(n) => { return .Wait(.Caller { w: .Some(move kid), nap: move n }) }
+                .Done(_) => ()
+            }
+            if Shared.with_mutex(name, { mut n => n }) is .Some(id) { cx.cancel(id) }
+            match try cardio.join_step(move kid, mut cx) {
+                .Ok(.Wait(k)) => {
+                    let n = cardio.sleep(std.time.millis(1))
+                    cx.wake(cx.me())
+                    .Wait(.Caller { w: .Some(move k), nap: move n })
+                }
+                .Ok(.Done(_)) => .Done(0)
+                // Only this task is left here.
+                .Err(_) => .Done(cx.live())
+            }
+        }
+    }
+}
+fn pair_cancel(move p: Pair, mut cx: cardio.Cx<Pair, u64>) {
+    match move p {
+        .Named => ()
+        .Caller { w, nap, .. } => { match move w { .Some(k) => cardio.join_cancel(move k, mut cx), .None => () }; cardio.sleep_cancel(move nap, mut cx) }
+    }
+}
+
+test "a task on another worker can be cancelled by the name it calls itself" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let name = Shared.new_mutex<Option<cardio.TaskId>>(.None)
+        defer Shared.release_mutex(move name)
+        let first = Pair.Caller { w: .None, nap: cardio.sleep(std.time.millis(5)) }
+        let live = cardio.run_on(4, move first, { move p, mut cx => pair_step(move p, name, mut cx) }, { move p, mut cx => pair_cancel(move p, mut cx) })?
+        assert live == 1
+    }
+}
+
+/// `Meet` makes channels that it doesn't use, and gives every worker a `Guest` with a sender for each.
+enum Party { Meet { rx: Vec<cardio.Receiver<u64>>, guests: Vec<cardio.Join>, sent: u64 }, Guest { tx: Vec<cardio.Sender<u64>> } }
+
+fn meet_step(move p: Party, gate: Shared<std.sync.Atomic<u64>>, mut cx: cardio.Cx<Party, u64>) -> cardio.Step<Party, u64> {
+    match move p {
+        .Guest { tx } => {
+            let sent: u64 = 0
+            let round: u64 = 0
+            for t in tx {
+                // All workers wait here for each other, and then use the channel at once.
+                round += 1
+                gate.with { g => let _ = g.fetch_add(1, .AcqRel) }
+                while gate.with({ g => g.load(.Acquire) }) < round * cx.workers() {}
+                if t.try_send(round, mut cx).is_ok() { sent += 1 }
+            }
+            for t in move tx { t.close(mut cx) }
+            .Done(sent)
+        }
+        .Meet { rx, guests, sent } => {
+            if rx.is_empty() {
+                let ends = Vec.new_linear<Vec<cardio.Sender<u64>>>()
+                for _ in 0..cx.workers() { ends.push_linear(Vec.new_linear<cardio.Sender<u64>>()) }
+                for _ in 0..1000 {
+                    let (t, r) = cardio.channel<u64>(cx.workers())
+                    for w in 1..cx.workers() { ends[w].push_linear(t.share()) }
+                    ends[0].push_linear(move t)
+                    rx.push_linear(move r)
+                }
+                let w: u64 = 0
+                for tx in move ends { guests.push_linear(cardio.join(cx.spawn_on(w, .Guest { tx: move tx }))); w += 1 }
+            }
+            while (try guests.pop_linear()) is .Ok(g) {
+                match try cardio.join_step(move g, mut cx) {
+                    .Ok(.Wait(g)) => { guests.push_linear(move g); return .Wait(.Meet { rx: move rx, guests: move guests, sent }) }
+                    .Ok(.Done(n)) => { sent += n }
+                    .Err(_) => { assert false }
+                }
+            }
+            meet_cancel(.Meet { rx: move rx, guests: move guests, sent }, mut cx)
+            .Done(sent)
+        }
+    }
+}
+fn meet_cancel(move p: Party, mut cx: cardio.Cx<Party, u64>) {
+    match move p {
+        .Guest { tx } => { for t in move tx { t.close(mut cx) } }
+        .Meet { rx, guests, .. } => { for g in move guests { cardio.join_cancel(move g, mut cx) }; for r in move rx { r.close(mut cx) } }
+    }
+}
+
+test "all workers can be the first to use a channel at the same moment" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let gate = Shared.new_atomic<u64>(0)
+        defer Shared.release_atomic(move gate)
+        let first = Party.Meet { rx: Vec.new_linear<cardio.Receiver<u64>>(), guests: Vec.new_linear<cardio.Join>(), sent: 0 }
+        let sent = cardio.run_on(4, move first, { move p, mut cx => meet_step(move p, gate, mut cx) }, { move p, mut cx => meet_cancel(move p, mut cx) })?
+        assert sent > 0 && sent % 1000 == 0
+    }
+}

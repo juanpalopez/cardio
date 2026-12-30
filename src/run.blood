@@ -1,12 +1,13 @@
-/// The loop itself.
+/// The loop itself. A [[run]] has one, a [[run_on]] one for each worker.
 namespace cardio
 
 /// Tasks run between two looks at the kernel and the timers while others are ready, as in Tokio.
 priv const TASKS_PER_LOOK: u64 = 61
 
 /// Tasks were left, but nothing could ever wake one: none was ready, no timer was set, none waited
-/// for a socket and no other thread had [[blocking]] work or the end of a channel. A step that answers `.Wait` without arranging a wake does this, and so does a task that
-/// joins itself.
+/// for a socket and no other thread had [[blocking]] work or the end of a channel. Under [[run_on]] this holds
+/// for all workers together. A step that answers `.Wait` without arranging a wake does this, and so does a
+/// task that joins itself.
 @derive(Copy, Eq, Show)
 pub struct Stuck {}
 
@@ -26,38 +27,83 @@ pub fn run<S: std.Storable + ?Discard, R: std.Storable>(
     step: (move S, mut Cx<S, R>) -> Step<S, R>,
     cancel: (move S, mut Cx<S, R>) -> (),
 ) -> R needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, Cancelled, Stuck } {
-    let cx = Cx<S, R> {
-        run: std.sync.next_unique_id().to_u32(), current: 0, live: 0, cells: Vec.new_linear<Cell<S, R>>(), slots: [], free: [],
-        ready: new_queue(), cancels: [], timers: new_timers(), poller: [], socks: new_socks(), turns: 0,
-        letters: new_letters(), crew: new_crew(),
-    }
-    let main = cx.spawn(move first)
-    let ran = try drive(mut cx, main.id(), step, cancel)
-    while cx.live > 0 { cancel_all(mut cx, cancel) }
-    let out: Result<R, Cancelled> = match try join_step(join(move main), mut cx) {
-        .Ok(.Done(r)) => .Ok(move r)
-        .Ok(.Wait(j)) => { never(move j); .Err(Cancelled {}) }
-        .Err(e) => .Err(e)
-    }
-    let Cx { cells, socks, letters, crew, .. } = move cx
-    drop_crew(move crew)
-    Shared.with_mutex(letters) { mut l => l.over = true }
-    Shared.release_mutex(move letters)
-    drop_socks(move socks)
-    for c in move cells { match move c { .Live(s) => never(move s), .Empty | .Finished(_) | .Stopped => () } }
-    if !ran? { fail Stuck {} }
-    out?
+    let run = std.sync.next_unique_id().to_u32()
+    let cx = new_cx<S, R>(run, run, 0, 1, new_letters())
+    let Played { out, stuck, error } = play(move cx, .Some(move first), step, cancel, { mut _cx => () })
+    if error is .Some(e) { fail e }
+    if stuck { fail Stuck {} }
+    match move out { .Some(r) => r?, .None => fail Cancelled {} }
 }
 
-/// Steps ready tasks until `main` ends. False when nothing can wake a task before that.
-priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
-    mut cx: Cx<S, R>, main: TaskId,
+priv fn new_cx<S: ?Discard, R>(run: u32, group: u32, worker: u32, workers: u32, move letters: Shared<Mutex<Letters>>) -> Cx<S, R> {
+    Cx<S, R> {
+        run, group, current: 0, live: 0, cells: Vec.new_linear<Cell<S, R>>(), slots: [], free: [],
+        ready: new_queue(), cancels: [], timers: new_timers(), poller: [], socks: new_socks(), turns: 0,
+        letters: move letters, team: Vec.new_linear<Shared<Team>>(), crew: new_crew(workers),
+        worker, workers, turn: worker, out: Vec.new_linear<Vec<Mail<S, R>>>(), sent: 0, mail: false,
+        homes: [], free_homes: [], guests: std.Map.new<u64, u32>(), away: 0, kids: std.Map.new<u32, Kids>(), stopping: false, home: false,
+    }
+}
+
+/// How a loop ended. `out` is the result of its first task, if it had one.
+priv struct Played<R> { out: Option<Result<R, Cancelled>>, stuck: bool, error: Option<std.sys.IoError> }
+
+/// One loop from start to end. `trade` exchanges mail with the other workers.
+priv fn play<S: std.Storable + ?Discard, R: std.Storable>(
+    move cx: Cx<S, R>, move first: Option<S>,
     step: (move S, mut Cx<S, R>) -> Step<S, R>,
     cancel: (move S, mut Cx<S, R>) -> (),
-) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
-    cx.poller.push(std.sys.Poll.open()?)
-    defer { let _ = try std.sys.Poll.close(mut cx.poller[0]) }
+    trade: (mut Cx<S, R>) -> (),
+) -> Played<R> needs { std.sys.Poll, std.sys.Clock } {
+    let thread = std.perf.thread_id()
+    Shared.with_mutex(cx.letters) { mut l => l.thread = thread }
+    let id: Option<TaskId> = match move first { .Some(s) => .Some(start(mut cx, move s, true)), .None => .None }
     let events: Vec<std.sys.PollEvent> = Vec.with_capacity(256)
+    let ran = try drive(mut cx, id, mut events, step, cancel, trade)
+    write_to_all(cx, { mut l => l.stop = true })
+    wind_up(mut cx, mut events, cancel, trade)
+    let out: Option<Result<R, Cancelled>> = match id {
+        .Some(task) => match try join_step(join(Handle { task }), mut cx) {
+            .Ok(.Done(r)) => .Some(.Ok(move r))
+            .Ok(.Wait(j)) => { never(move j); .None }
+            .Err(e) => .Some(.Err(e))
+        }
+        .None => .None
+    }
+    if !cx.poller.is_empty() { std.sys.Poll.close(mut cx.poller[0]) ?? () }
+    let Cx { cells, socks, letters, team, crew, out: mail, .. } = move cx
+    Shared.with_mutex(letters) { mut l => l.over = true }
+    drop_crew(move crew)
+    Shared.release_mutex(move letters)
+    for t in move team { drop_team(move t) }
+    drop_socks(move socks)
+    for c in move cells { match move c { .Live(s) => never(move s), .Empty | .Away(_) | .Finished(_) | .Stopped => () } }
+    for v in move mail { for m in move v { never(move m) } }
+    match ran {
+        .Ok(ok) => Played { out: move out, stuck: !ok, error: .None }
+        .Err(e) => Played { out: move out, stuck: false, error: .Some(e) }
+    }
+}
+
+/// A plain [[run]] opens its poller here, where a failure leaves nothing behind.
+priv fn open_up<S: ?Discard, R>(mut cx: Cx<S, R>) needs { std.sys.Poll } fails { std.sys.IoError } {
+    if !cx.team.is_empty_linear() { return }
+    cx.poller.push(std.sys.Poll.open()?)
+    let waker = cx.poller[0].waker(std.sys.Token { raw: BELL })?
+    let peers = Vec.new_linear<Peer>()
+    peers.push_linear(Peer { run: cx.run, letters: cx.letters.share(), waker: move waker })
+    cx.team.push_linear(new_team(move peers))
+}
+
+/// Steps ready tasks until `main` ends or the team is told to stop. False when nothing can wake a task before
+/// that, on any worker.
+priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
+    mut cx: Cx<S, R>, main: Option<TaskId>, mut events: Vec<std.sys.PollEvent>,
+    step: (move S, mut Cx<S, R>) -> Step<S, R>,
+    cancel: (move S, mut Cx<S, R>) -> (),
+    trade: (mut Cx<S, R>) -> (),
+) -> bool needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    open_up(mut cx)?
     let since_look: u64 = 0
     loop {
         while pop_ready(mut cx.ready) is .Some(slot) {
@@ -73,22 +119,39 @@ priv fn drive<S: std.Storable + ?Discard, R: std.Storable>(
                     .Wait(next) => fill(mut cx, i, .Live(move next))
                     .Done(r) => end(mut cx, slot, .Finished(move r))
                 }
+                .Away(to) => { fill(mut cx, i, .Away(to)); nudge(mut cx, slot, to, false) }
                 .Empty | .Finished(_) | .Stopped => { assert false }
             }
-            // Cancelling a task can cancel others.
-            while (try cx.cancels.pop()) is .Ok(id) { if cx.is_live(id) { cancel_task(mut cx, id.slot, cancel) } }
-            if !cx.is_live(main) { return true }
             since_look += 1
             if since_look == TASKS_PER_LOOK { since_look = 0; look(mut cx, mut events, .Some(0))? }
+            // Cancelling a task can cancel others, and mail can ask for it.
+            loop {
+                if cx.sent > 0 || cx.mail { trade(mut cx) }
+                let .Ok(id) = try cx.cancels.pop() else { break }
+                if cx.is_live(id) { cancel_task(mut cx, id.slot, cancel) }
+            }
+            if cx.stopping || has_ended(cx, main) { return true }
         }
         since_look = 0
-        // Timers, sockets and other threads are all that can wake a task from here.
-        if cx.timers.heap.len() == 0 && cx.socks.waiting == 0 && !may_ring(cx) { return false }
-        look(mut cx, mut events, .None)?
+        let wait: Option<u64> = match lie_down(cx, cx.timers.heap.len() == 0 && cx.socks.waiting == 0) {
+            .Letters => .Some(0)
+            .Asleep => .None
+            .AllQuiet => { return false }
+        }
+        look(mut cx, mut events, wait)?
+        loop {
+            if cx.sent > 0 || cx.mail { trade(mut cx) }
+            let .Ok(id) = try cx.cancels.pop() else { break }
+            if cx.is_live(id) { cancel_task(mut cx, id.slot, cancel) }
+        }
+        if cx.stopping || has_ended(cx, main) { return true }
     }
 }
 
-/// Wakes the tasks whose timers are due, whose sockets are ready or that another thread woke. Waits for the first one
+@inline
+priv fn has_ended<S: ?Discard, R>(cx: Cx<S, R>, main: Option<TaskId>) -> bool { match main { .Some(id) => !cx.is_live(id), .None => false } }
+
+/// Wakes the tasks whose timers are due, whose sockets are ready or that others woke. Waits for the first one
 /// unless `wait` says how long at most.
 priv fn look<S: ?Discard, R>(mut cx: Cx<S, R>, mut events: Vec<std.sys.PollEvent>, wait: Option<u64>) needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     let _ = std.sys.Poll.wait_timers(mut cx.poller[0], mut cx.timers.heap, mut events, wait)?
@@ -98,15 +161,46 @@ priv fn look<S: ?Discard, R>(mut cx: Cx<S, R>, mut events: Vec<std.sys.PollEvent
                 cx.timers.all[t].fired = true
                 wake_slot(mut cx, cx.timers.all[t].owner)
             }
-        } else if e.token.raw == BELL { read_letters(mut cx) } else { notice(mut cx, e.token.raw, e) }
+        } else if e.token.raw != BELL { notice(mut cx, e.token.raw, e) }
+    }
+    read_letters(mut cx)
+}
+
+/// Cancels what is left. A cancel function can still start tasks, on other workers too, so this returns only
+/// once all workers have nothing left and nothing is on its way between them.
+priv fn wind_up<S: std.Storable + ?Discard, R: std.Storable>(
+    mut cx: Cx<S, R>, mut events: Vec<std.sys.PollEvent>,
+    cancel: (move S, mut Cx<S, R>) -> (),
+    trade: (mut Cx<S, R>) -> (),
+) needs { std.sys.Poll, std.sys.Clock } {
+    cx.stopping = true
+    loop {
+        while cx.live > 0 { cancel_all(mut cx, cancel) }
+        if cx.sent > 0 || cx.mail { trade(mut cx); continue }
+        if cx.home { return }
+        match lie_down(cx, true) {
+            .Letters => read_letters(mut cx)
+            .Asleep => {
+                let looked = try look(mut cx, mut events, .None)
+                // A poller that fails can't end the program before the others have given back what they hold.
+                if looked is .Err(_) { std.sys.Clock.sleep(std.time.millis(1)); read_letters(mut cx) }
+            }
+            .AllQuiet => { write_to_all(cx, { mut l => l.home = true }); return }
+        }
     }
 }
 
 priv fn cancel_task<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot: u32, cancel: (move S, mut Cx<S, R>) -> ()) {
     cx.current = slot
-    let task: Cell<S, R> = std.mem.replace(mut cx.cells[slot.to_u64()], .Empty)
+    let i = slot.to_u64()
+    let task: Cell<S, R> = std.mem.replace(mut cx.cells[i], .Empty)
     match move task {
         .Live(s) => cancel(move s, mut cx)
+        .Away(to) => {
+            // Its own worker cancels it, and tells how it ended. At the end every worker cancels all it has.
+            if !cx.stopping { fill(mut cx, i, .Away(to)); nudge(mut cx, slot, to, true); return }
+            cx.away -= 1
+        }
         .Empty | .Finished(_) | .Stopped => { assert false }
     }
     end(mut cx, slot, .Stopped)

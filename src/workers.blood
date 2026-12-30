@@ -1,0 +1,300 @@
+/// Several loops at once, each on its own thread. A task stays on the worker it was started on, so tasks of
+/// one worker share its loop without locks. What goes from one worker to another is mail.
+namespace cardio
+
+/// What workers send each other. `home` is the place that stands for a task where its handle is.
+priv enum Mail<S, R> {
+    /// A new task, with a handle or without.
+    Start { s: S, home: Option<TaskId> }
+    /// The handle of `task` has moved to `home`.
+    Claim { task: TaskId, home: TaskId }
+    /// Wakes the task that `home` stands for, or cancels it.
+    Nudge { home: TaskId, stop: bool }
+    /// That task has ended, with a result unless it was cancelled.
+    Ended { home: TaskId, r: Option<R> }
+}
+
+/// The place that stands for a guest, and the worker where it is.
+@derive(Copy)
+priv struct Home { at: TaskId, to: u32 }
+
+/// [[run]] on up to `workers` threads, but no more than `std.tasks.Tasks.width()`, which counts the CPUs, and
+/// on one if the system has too few file handles left. [[Cx.workers]] tells how many there are.
+///
+/// `first` runs on worker 0. A task that starts others with [[Cx.spawn]] keeps them on its own worker;
+/// [[Cx.spawn_on]] starts them on another one, and there they stay. Handles, channels and [[Cx.wake]] work
+/// between workers. A [[Conn]] or [[Listener]] works only on the worker that opened it; see
+/// [[Conn.detach]].
+///
+/// `step` and `cancel` are called by several threads at once. When `first` ends, the tasks of all workers
+/// are cancelled before this returns. It fails [[Stuck]] when nothing can wake a task on any worker.
+pub fn run_on<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(
+    workers: u64, move first: S,
+    step: (move S, mut Cx<S, R>) -> Step<S, R>,
+    cancel: (move S, mut Cx<S, R>) -> (),
+) -> R needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, Cancelled, Stuck } requires workers > 0 {
+    let team = team(workers, move first)
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..team.count() { all.push_linear(fork { team.work(i, step, cancel) }) }
+        for t in move all { t.join_ok() }
+    }
+    team.end()?
+}
+
+priv fn close_all(move pollers: Vec<Option<std.sys.Poller>>) needs { std.sys.Poll } {
+    for p in move pollers { match move p { .Some(p) => std.sys.Poll.close(mut p) ?? (), .None => () } }
+}
+
+priv fn open_team(n: u64, mut pollers: Vec<Option<std.sys.Poller>>) -> Shared<Team> needs { std.sys.Poll } fails { std.sys.IoError } {
+    let peers = Vec.new_linear<Peer>()
+    errdefer drop_peers(move peers)
+    for _ in 0..n {
+        let p = std.sys.Poll.open()?
+        let waker = try p.waker(std.sys.Token { raw: BELL })
+        pollers.push(.Some(move p))
+        peers.push_linear(Peer { run: std.sync.next_unique_id().to_u32(), letters: new_letters(), waker: waker? })
+    }
+    new_team(move peers)
+}
+
+/// The workers of a [[run_on]], for a library that starts their threads itself. It has to when `step` or
+/// `cancel` call functions that the library got as arguments: Blood lets a `fork` use those, but not a
+/// closure that is handed to [[run_on]].
+///
+///     let team = cardio.team(std.tasks.Tasks.width(), move first)
+///     scope {
+///         let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+///         for i in 0..team.count() { all.push_linear(fork { team.work(i, step, cancel) }) }
+///         for t in move all { t.join_ok() }
+///     }
+///     team.end()?
+pub struct Workers<S, R> { priv n: u64, priv team: Option<Shared<Team>>, priv boxes: Vec<Shared<Mutex<Vec<Mail<S, R>>>>>, priv desk: Mutex<Desk<S, R>> }
+
+/// What each worker takes when it starts, and leaves when it ends.
+priv struct Desk<S, R> { pollers: Vec<Option<std.sys.Poller>>, first: Option<S>, ends: Vec<Played<R>>, begun: Vec<bool> }
+
+priv fn each_worker_runs_once(ok: bool) requires ok {}
+
+/// Up to `workers` workers, but no more than `std.tasks.Tasks.width()`, and one if the system has too few
+/// file handles left. Worker 0 starts with `first`. Have every worker run with [[Workers.work]], then call
+/// [[Workers.end]].
+pub fn team<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(workers: u64, move first: S) -> Workers<S, R>
+    needs { std.sys.Poll, std.tasks.Tasks } requires workers > 0 {
+    let n = std.num.max(std.num.min(workers, std.tasks.Tasks.width()), 1)
+    let pollers: Vec<Option<std.sys.Poller>> = []
+    let opened: Option<Shared<Team>> = match move (try open_team(n, mut pollers)) {
+        .Ok(t) => .Some(move t)
+        // One worker does it as in a plain run, or tells what is wrong.
+        .Err(_) => { close_all(std.mem.replace(mut pollers, [])); n = 1; .None }
+    }
+    let boxes = Vec.new_linear<Shared<Mutex<Vec<Mail<S, R>>>>>()
+    for _ in 0..n { boxes.push_linear(Shared.new_mutex<Vec<Mail<S, R>>>(Vec.new_linear<Mail<S, R>>())) }
+    Workers<S, R> { n, team: move opened, boxes: move boxes, desk: Mutex.new(Desk<S, R> { pollers: move pollers, first: .Some(move first), ends: [], begun: Vec.filled(n, false) }) }
+}
+
+/// How many workers there are.
+pub fn Workers.count<S: ?Discard, R>(w: Workers<S, R>) -> u64 { w.n }
+
+/// Runs worker `at` on this thread until the first task has ended. Call it once for each worker from 0 to
+/// [[Workers.count]] - 1, each in its own `fork`: one that is called after another has to return first would
+/// never start, and the first would wait for ever.
+pub fn Workers.work<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(
+    w: Workers<S, R>, at: u64,
+    step: (move S, mut Cx<S, R>) -> Step<S, R>,
+    cancel: (move S, mut Cx<S, R>) -> (),
+) needs { std.sys.Poll, std.sys.Clock } requires at < w.n {
+    let (poller, mine) = w.desk.with { mut d =>
+        each_worker_runs_once(!d.begun[at])
+        d.begun[at] = true
+        let f: Option<S> = if at == 0 { std.mem.replace(mut d.first, .None) } else { .None }
+        let p: Option<std.sys.Poller> = if at < d.pollers.len() { std.mem.replace(mut d.pollers[at], .None) } else { .None }
+        (move p, move f)
+    }
+    let cx = match w.team {
+        .Some(team) => {
+            let cx = team.with { t => new_cx<S, R>(t.peers[at].run, t.peers[0].run, at.to_u32(), t.peers.len().to_u32(), t.peers[at].letters.share()) }
+            cx.team.push_linear(team.share())
+            move cx
+        }
+        .None => { let run = std.sync.next_unique_id().to_u32(); new_cx<S, R>(run, run, 0, 1, new_letters()) }
+    }
+    match move poller { .Some(p) => cx.poller.push(move p), .None => () }
+    for _ in 0..w.n { cx.out.push_linear(Vec.new_linear<Mail<S, R>>()) }
+    let end = play(move cx, move mine, step, cancel, { mut cx => trade_mail(mut cx, w.boxes) })
+    w.desk.with { mut d => d.ends.push(move end) }
+}
+
+/// The result of the first task, once every [[Workers.work]] has returned. It fails as [[run_on]] does.
+pub fn Workers.end<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(move w: Workers<S, R>) -> R needs { std.sys.Poll } fails { std.sys.IoError, Cancelled, Stuck } {
+    let Workers { team, boxes, desk, .. } = move w
+    match move team { .Some(t) => drop_team(move t), .None => () }
+    for b in move boxes { Shared.release_mutex_with(move b) { move v => for m in move v { never(move m) } } }
+    let Desk { first: left, ends, pollers } = Mutex.into_inner(move desk)
+    close_all(move pollers)
+    match move left { .Some(s) => never(move s), .None => () }
+    let out: Option<R> = .None
+    let error: Option<std.sys.IoError> = .None
+    let stuck = false
+    for e in move ends {
+        if e.out is .Some(.Ok(_)) { if move e.out is .Some(.Ok(r)) { out = .Some(move r) } }
+        if e.error.is_some() { error = move e.error }
+        if e.stuck { stuck = true }
+    }
+    if move out is .Some(r) { return r }
+    if move error is .Some(e) { fail e }
+    if stuck { fail Stuck {} }
+    fail Cancelled {}
+}
+
+// ---- mail ----
+
+/// Sends what the tasks have written, and does what mail that has come asks for.
+priv fn trade_mail<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(mut cx: Cx<S, R>, boxes: Vec<Shared<Mutex<Vec<Mail<S, R>>>>>) {
+    loop {
+        if cx.mail {
+            cx.mail = false
+            let come: Vec<Mail<S, R>> = Shared.with_mutex(boxes[cx.worker.to_u64()]) { mut b => std.mem.replace(mut b, Vec.new_linear<Mail<S, R>>()) }
+            for m in move come { receive(mut cx, move m) }
+        }
+        if cx.sent == 0 { return }
+        cx.sent = 0
+        for at in 0..boxes.len() {
+            if cx.out[at].is_empty_linear() { continue }
+            let going: Vec<Mail<S, R>> = std.mem.replace(mut cx.out[at], Vec.new_linear<Mail<S, R>>())
+            Shared.with_mutex(boxes[at]) { mut b =>
+                if b.is_empty_linear() { std.mem.swap(mut b, mut going) } else {
+                    let all: Vec<Mail<S, R>> = std.mem.replace(mut going, Vec.new_linear<Mail<S, R>>())
+                    for m in move all { b.push_linear(move m) }
+                }
+            }
+            for m in move going { never(move m) }
+            cx.team[0].with { t => post(t, at, { mut l => l.mail = true }) }
+        }
+    }
+}
+
+priv fn send_mail<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, to: u32, move m: Mail<S, R>) {
+    cx.out[to.to_u64()].push_linear(move m)
+    cx.sent += 1
+}
+
+/// The key of a place in `Cx.guests`. While a guest is there, its place at home isn't used again.
+priv fn home_key(home: TaskId) -> u64 { (home.run.to_u64() << 32) | home.slot.to_u64() }
+
+/// The worker of a loop's number, if the loop belongs to this team.
+priv fn worker_of<S: ?Discard, R>(cx: Cx<S, R>, run: u32) -> Option<u64> {
+    if cx.team.is_empty_linear() { return .None }
+    cx.team[0].with { t => find_peer(t, run) }
+}
+
+priv fn receive<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, move m: Mail<S, R>) {
+    match move m {
+        .Start { s, home } => {
+            let id = start(mut cx, move s, false)
+            if home is .Some(at) { make_guest(mut cx, id.slot, at) }
+        }
+        .Claim { task, home } => {
+            let i = task.slot.to_u64()
+            if task.run != cx.run || cx.slots[i].gen != task.gen || !cx.slots[i].held {
+                tell_home(mut cx, home, .None)
+            } else if cx.slots[i].live {
+                cx.slots[i].held = false
+                make_guest(mut cx, task.slot, home)
+            } else {
+                let left: Cell<S, R> = std.mem.replace(mut cx.cells[i], .Empty)
+                release(mut cx, task.slot)
+                tell_home(mut cx, home, result_of(move left))
+            }
+        }
+        .Nudge { home, stop } => if cx.guests.lookup(home_key(home)) is .Some(slot) {
+            if stop { cx.cancels.push(TaskId { run: cx.run, slot, gen: cx.slots[slot.to_u64()].gen }) } else { wake_slot(mut cx, slot) }
+        }
+        .Ended { home, r } => if cx.is_live(home) {
+            cx.away -= 1
+            fill(mut cx, home.slot.to_u64(), .Empty)
+            end(mut cx, home.slot, match move r { .Some(r) => .Finished(move r), .None => .Stopped })
+        }
+    }
+}
+
+priv fn result_of<S: ?Discard, R>(move left: Cell<S, R>) -> Option<R> {
+    match move left { .Finished(r) => .Some(move r), .Live(s) => { never(move s); .None }, .Empty | .Away(_) | .Stopped => .None }
+}
+
+/// From now on, `home` stands for the task in `slot`.
+priv fn make_guest<S: ?Discard, R>(mut cx: Cx<S, R>, slot: u32, home: TaskId) {
+    let mine = Home { at: home, to: (worker_of(cx, home.run) ?? 0).to_u32() }
+    let at = if (try cx.free_homes.pop()) is .Ok(old) { cx.homes[old.to_u64()] = mine; old } else { cx.homes.push(mine); (cx.homes.len() - 1).to_u32() }
+    cx.slots[slot.to_u64()].guest = true
+    cx.slots[slot.to_u64()].joiner = at
+    cx.guests.insert(home_key(home), slot)
+}
+
+priv fn tell_home<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, home: TaskId, move r: Option<R>) {
+    let to = (worker_of(cx, home.run) ?? 0).to_u32()
+    send_mail(mut cx, to, .Ended { home, r: move r })
+}
+
+/// A guest has ended.
+priv fn send_home<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot: u32, move left: Cell<S, R>) {
+    let at = cx.slots[slot.to_u64()].joiner
+    let Home { at: home, to } = cx.homes[at.to_u64()]
+    cx.free_homes.push(at)
+    let _ = cx.guests.remove(home_key(home))
+    release(mut cx, slot)
+    send_mail(mut cx, to, .Ended { home, r: result_of(move left) })
+}
+
+/// Asks the worker of an `Away` task to wake or cancel it.
+priv fn nudge<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot: u32, to: u32, stop: bool) {
+    let home = TaskId { run: cx.run, slot, gen: cx.slots[slot.to_u64()].gen }
+    send_mail(mut cx, to, .Nudge { home, stop })
+}
+
+/// Makes a handle from another worker one of this worker's.
+priv fn bring<S: std.Storable + ?Discard, R: std.Storable>(move h: Handle, mut cx: Cx<S, R>) -> Handle {
+    let Handle { task } = move h
+    if task.run == cx.run { return Handle { task } }
+    let .Some(w) = worker_of(cx, task.run) else { return Handle { task } }
+    let home = stand_in(mut cx, w.to_u32())
+    send_mail(mut cx, w.to_u32(), .Claim { task, home })
+    Handle { task: home }
+}
+
+/// A place that stands for a task on worker `to`.
+priv fn stand_in<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, to: u32) -> TaskId {
+    cx.away += 1
+    add_cell(mut cx, .Away(to), true)
+}
+
+// ---- for tasks ----
+
+/// How many workers there are, 1 in a plain [[run]].
+pub fn Cx.workers<S: ?Discard, R>(cx: Cx<S, R>) -> u64 { cx.workers.to_u64() }
+
+/// The number of the worker that runs this, from 0.
+pub fn Cx.worker<S: ?Discard, R>(cx: Cx<S, R>) -> u64 { cx.worker.to_u64() }
+
+/// Names the workers in turn, for [[Cx.spawn_on]]. The first is the one after this worker.
+pub fn Cx.next_worker<S: ?Discard, R>(mut cx: Cx<S, R>) -> u64 {
+    cx.turn = if cx.turn + 1 >= cx.workers { 0 } else { cx.turn + 1 }
+    cx.turn.to_u64()
+}
+
+/// [[Cx.spawn]] on worker `worker`, where the task stays. Its handle can be used here as any other.
+///
+/// Give it a task that hasn't waited yet: a wait that has begun, and an open [[Conn]], belong to the
+/// worker where they are.
+pub fn Cx.spawn_on<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, worker: u64, move task: S) -> Handle requires worker < cx.workers.to_u64() {
+    if worker == cx.worker.to_u64() { return cx.spawn(move task) }
+    let home = stand_in(mut cx, worker.to_u32())
+    send_mail(mut cx, worker.to_u32(), .Start { s: move task, home: .Some(home) })
+    Handle { task: home }
+}
+
+/// [[Cx.spawn_on]] for a task whose result nobody wants. It is a little cheaper.
+pub fn Cx.spawn_detached_on<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, worker: u64, move task: S) requires worker < cx.workers.to_u64() {
+    if worker == cx.worker.to_u64() { let _ = cx.spawn_detached(move task); return }
+    send_mail(mut cx, worker.to_u32(), .Start { s: move task, home: .None })
+}

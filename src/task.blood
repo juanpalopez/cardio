@@ -1,0 +1,38 @@
+/// Started tasks as code written with `await` sees them (`docs/await.md`): a [[Task]] has the type of its
+/// result, and needs no care when nobody wants that.
+namespace cardio
+
+/// A started task, named after its function: `cardio.Task<Echo>` is an `echo(..)` that [[Cx.spawn]] started.
+/// `await` it for its result.
+///
+/// It belongs to the task that started it. When that one ends, the tasks it never awaited run on, unless it
+/// was cancelled: then they are cancelled too.
+pub struct Task<W> { priv id: TaskId }
+
+/// The tasks of one parent. Those that are gone are cleared out when there are `full` of them.
+priv struct Kids { ids: Vec<TaskId>, full: u64 }
+
+/// The task's name, for [[Cx.is_live]] and [[Cx.wake]].
+pub fn Task.id<W: ?Discard>(t: Task<W>) -> TaskId { t.id }
+
+/// Cancels the task: its `defer`s run instead of the rest. Awaiting it gives `Cancelled`, unless it
+/// had ended before.
+pub fn Task.cancel<W: ?Discard, S: ?Discard, R>(t: Task<W>, mut cx: Cx<S, R>) { cx.cancel(t.id) }
+
+/// Whether the handle of `id` is still here.
+priv fn is_kept<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool {
+    let i = id.slot.to_u64()
+    id.run == cx.run && cx.slots[i].gen == id.gen && cx.slots[i].held
+}
+
+/// The task in `slot` has ended: nobody will ask for what its tasks result in.
+priv fn leave_kids<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot: u32, stopped: bool) {
+    cx.slots[slot.to_u64()].parent = false
+    let Kids { ids, .. } = cx.kids.remove(slot) ?? return
+    for id in ids {
+        // One that somebody waits for was handed on.
+        if !is_kept(cx, id) || cx.slots[id.slot.to_u64()].joiner != NOBODY && cx.slots[id.slot.to_u64()].joiner != slot { continue }
+        let h = Handle { task: id }
+        if stopped { h.cancel(mut cx) } else { let _ = h.detach(mut cx) }
+    }
+}

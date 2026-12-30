@@ -1,4 +1,4 @@
-/// The echo server written with `await`. `handlers.blood` is what the translator makes of `handlers.ablood`.
+/// The echo server written with `await`. `main.blood` is what the translator makes of `main.ablood`.
 Package {
     name: "awaiting"
     entry: "awaiting.main"

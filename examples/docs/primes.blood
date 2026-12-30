@@ -1,0 +1,90 @@
+/// Counts the primes below ten million on all CPUs.
+namespace primes
+
+pub linear enum Job {
+    Start { below: u64 }
+    /// Counts the primes in a part of the numbers.
+    Part { from: u64, to: u64 }
+    Add { a: Adding }
+}
+pub linear struct Adding { priv waits: Vec<cardio.Join>, priv sum: u64 }
+
+const PART: u64 = 50_000
+
+fn is_prime(n: u64) -> bool {
+    if n < 4 { return n > 1 }
+    if n % 2 == 0 { return false }
+    let d: u64 = 3
+    while d * d <= n { if n % d == 0 { return false }; d += 2 }
+    true
+}
+
+fn step(move job: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> {
+    match move job {
+        .Start { below } => {
+            let waits = Vec.new_linear<cardio.Join>()
+            let from: u64 = 0
+            while from < below {
+                let worker = cx.next_worker()
+                waits.push_linear(cardio.join(cx.spawn_on(worker, .Part { from, to: std.num.min(from + PART, below) })))
+                from += PART
+            }
+            add(Adding { waits: move waits, sum: 0 }, mut cx)
+        }
+        .Part { from, to } => {
+            let found: u64 = 0
+            for n in from..to { if is_prime(n) { found += 1 } }
+            .Done(found)
+        }
+        .Add { a } => add(move a, mut cx)
+    }
+}
+
+fn add(move a: Adding, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> {
+    let Adding { waits, sum } = move a
+    while (try waits.pop_linear()) is .Ok(w) {
+        match try cardio.join_step(move w, mut cx) {
+            .Ok(.Done(found)) => { sum += found }
+            .Ok(.Wait(w)) => {
+                waits.push_linear(move w)
+                return .Wait(.Add { a: Adding { waits: move waits, sum } })
+            }
+            .Err(_) => ()
+        }
+    }
+    drop_all(move waits, mut cx)
+    .Done(sum)
+}
+
+fn drop_all(move waits: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) {
+    for w in move waits { cardio.join_cancel(move w, mut cx) }
+}
+
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, u64>) {
+    match move job {
+        .Start { .. } | .Part { .. } => ()
+        .Add { a } => { let Adding { waits, .. } = move a; drop_all(move waits, mut cx) }
+    }
+}
+
+fn count(below: u64) -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    cardio.run_on(
+        std.tasks.Tasks.width(),
+        Job.Start { below },
+        { move j, mut cx => step(move j, mut cx) },
+        { move j, mut cx => cancel(move j, mut cx) },
+    )?
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    provide { std.tasks.PoolTasks } {
+        let found = count(10_000_000)?
+        std.sys.Stdio.write_out("$found primes\n")?
+    }
+}
+
+test "the parts add up to all primes" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        assert count(1_000_000)? == 78_498
+    }
+}

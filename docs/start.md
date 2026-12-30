@@ -6,9 +6,11 @@ order: 10
 
 # Getting started
 
+This page builds a program from step functions, which is what everything in Cardio comes down to. To write `async fn` and `await` instead, add Cardio as below and go on with [Writing tasks with `await`](await.md).
+
 ## Add Cardio
 
-In a Blood package (`blood new app` makes one), with Blood 0.0.26:
+In a Blood package (`blood new app` makes one), with Blood 0.0.25 or 0.0.26:
 
 ```sh
 blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net,Scheduler
@@ -95,4 +97,4 @@ It prints `hello, blood`.
 | `cardio.Cancelled` | The first task was cancelled |
 | `cardio.Stuck` | Tasks are left, but nothing can wake one ([why](tasks.md#stuck)) |
 
-Next: [Tasks](tasks.md)
+Next: [Writing tasks with `await`](await.md)

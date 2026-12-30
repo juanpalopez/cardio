@@ -1,0 +1,142 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Starts two tasks and awaits both.
+namespace greet
+// From line 4.
+pub linear enum Hello {
+    B0 { name: str }
+    W0 { kept_: HelloW0 }
+}
+pub linear struct HelloW0 { name: str, call_: cardio.Sleep }
+fn hello(move name: str) -> Hello { .B0 { name: move name } }
+
+fn hello_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Hello, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Hello, str> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { name } => {
+                let call_ = cardio.sleep(std.time.millis(50))
+                st_ = .W0 { kept_: HelloW0 { name: move name, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let HelloW0 { name, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: HelloW0 { name: move name, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "hello, $name"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn hello_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Hello, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let HelloW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 9.
+pub linear enum AsyncMain {
+    B0
+    W0 { kept_: AsyncMainW0 }
+    W1 { kept_: AsyncMainW1 }
+}
+pub linear struct AsyncMainW0 { b: cardio.Task<Hello>, call_: cardio.Task<Hello> }
+pub linear struct AsyncMainW1 { got_1: str, call_: cardio.Task<Hello> }
+fn async_main() -> AsyncMain { .B0 }
+
+fn async_main_step(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncMain, ()> needs { std.sys.Stdio } fails { cardio.Cancelled, std.sys.IoError } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                let a = start_hello(mut cx, hello("blood"))
+                let b = start_hello(mut cx, hello("cardio"))
+                let call_ = cardio.own(move a)
+                st_ = .W0 { kept_: AsyncMainW0 { b: move b, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let AsyncMainW0 { b, call_ } = move kept_
+                match hello_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: AsyncMainW0 { b: move b, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        let call_ = cardio.own(move b)
+                        st_ = .W1 { kept_: AsyncMainW1 { got_1: move got_1, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let AsyncMainW1 { got_1, call_ } = move kept_
+                match hello_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: AsyncMainW1 { got_1: move got_1, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        std.sys.Stdio.write_out("${got_1}, ${got_2}\n")?
+                        let out_: () = ()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn async_main_cancel(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 => {}
+        .W0 { kept_ } => { let AsyncMainW0 { call_, .. } = move kept_; hello_task_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let AsyncMainW1 { call_, .. } = move kept_; hello_task_cancel(move call_, mut cx) }
+    }
+}
+
+
+// ---- the program's tasks ----
+
+/// Every kind of task in this program.
+pub linear enum AsyncTask {
+    Hello { w: Hello }
+    AsyncMain { w: AsyncMain }
+}
+/// What they result in.
+pub enum AsyncResult {
+    Hello { v: str }
+    AsyncMain { v: () }
+    AsyncMainFail1 { e: cardio.Cancelled }
+    AsyncMainFail2 { e: std.sys.IoError }
+}
+
+pub fn async_step(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncTask, AsyncResult> needs { std.sys.Clock, std.sys.Stdio } {
+    match move t {
+        .Hello { w } => match move hello_step(move w, mut cx) { .Wait(w) => .Wait(.Hello { w: move w }), .Done(v) => .Done(.Hello { v: move v }) }
+        .AsyncMain { w } => try {
+            match move async_main_step(move w, mut cx)? { .Wait(w) => .Wait(.AsyncMain { w: move w }), .Done(v) => .Done(.AsyncMain { v: move v }) }
+        } catch {
+            cardio.Cancelled => .Done(.AsyncMainFail1 { e: cardio.Cancelled {  } })
+            e => .Done(.AsyncMainFail2 { e: move e })
+        }
+    }
+}
+pub fn async_cancel(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move t {
+        .Hello { w } => hello_cancel(move w, mut cx)
+        .AsyncMain { w } => async_main_cancel(move w, mut cx)
+    }
+}
+
+pub fn start_hello(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: Hello) -> cardio.Task<Hello> { let h = cx.spawn(AsyncTask.Hello { w: move w }); cardio.task<Hello, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn hello_task_step(move t: cardio.Task<Hello>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<Hello>, str> fails { cardio.Cancelled } {
+    match move cardio.task_step<Hello, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .Hello { v } => move v, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn hello_task_cancel(move t: cardio.Task<Hello>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<Hello, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn run_async_main(move first: AsyncMain) needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.AsyncMain { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .AsyncMain { v } => move v, .AsyncMainFail1 { e } => fail move e, .AsyncMainFail2 { e } => fail move e, _ => fail cardio.Cancelled {} }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } { run_async_main(async_main())? }

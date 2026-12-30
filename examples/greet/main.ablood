@@ -1,0 +1,13 @@
+/// Starts two tasks and awaits both.
+namespace greet
+
+async fn hello(name: str) -> str needs { std.sys.Clock } {
+    await cardio.sleep(std.time.millis(50))
+    "hello, $name"
+}
+
+async fn main() needs { std.sys.Stdio } fails { cardio.Cancelled, std.sys.IoError } {
+    let a = cx.spawn(hello("blood"))
+    let b = cx.spawn(hello("cardio"))
+    std.sys.Stdio.write_out("${await a?}, ${await b?}\n")?
+}

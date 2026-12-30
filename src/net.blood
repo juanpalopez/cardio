@@ -1,4 +1,4 @@
-/// TCP. The loop keeps every socket; tasks hold a [[Listener]] or a [[Conn]], and waits only name the
+/// TCP. A loop keeps every socket opened on it; tasks hold a [[Listener]] or a [[Conn]], and waits only name the
 /// socket they are for. So giving up a wait, by a [[timeout]] for example, leaves the connection open.
 ///
 /// At most one task can wait to read from a socket and one to write to it. A second one takes the
@@ -61,7 +61,14 @@ priv fn register<S: ?Discard, R>(mut cx: Cx<S, R>, fd: std.os.Fd, at: u32) needs
 priv fn no_socket() -> std.sys.IoError { std.sys.io(std.sys.IoKind.Invalid, "closed socket") }
 
 @inline
-priv fn is_open<S: ?Discard, R>(cx: Cx<S, R>, id: SockId) -> bool { id.run == cx.run && cx.socks.all[id.at.to_u64()].gen == id.gen }
+priv fn is_open<S: ?Discard, R>(cx: Cx<S, R>, id: SockId) -> bool {
+    if id.run != cx.run { socket_is_of_this_worker(worker_of(cx, id.run).is_none()); return false }
+    cx.socks.all[id.at.to_u64()].gen == id.gen
+}
+
+/// Traps when a [[Conn]], a [[Listener]] or a wait for one is used on another worker than the one that has the socket,
+/// because it could be neither used nor closed there. Its name is in the trap's message.
+priv fn socket_is_of_this_worker(ok: bool) requires ok {}
 
 /// The place of an open socket.
 @inline
@@ -72,14 +79,19 @@ priv fn place<S: ?Discard, R>(cx: Cx<S, R>, id: SockId) -> u64 fails { std.sys.I
 
 priv fn close_sock<S: ?Discard, R>(mut cx: Cx<S, R>, id: SockId) needs { std.sys.Net } {
     if !is_open(cx, id) { return }
+    match move forget_sock(mut cx, id) { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => () }
+}
+
+/// Takes an open socket out of the loop.
+priv fn forget_sock<S: ?Discard, R>(mut cx: Cx<S, R>, id: SockId) -> Option<std.os.Fd> {
     let i = id.at.to_u64()
     cx.socks.all[i].gen = cx.socks.all[i].gen.wrapping_add(1)
     // Whoever still waits for it finds it closed.
     wake_reader(mut cx, i)
     wake_writer(mut cx, i)
-    let old: Option<std.os.Fd> = std.mem.replace(mut cx.socks.all[i].fd, .None)
-    match move old { .Some(fd) => std.sys.Net.close_quiet(move fd), .None => () }
     cx.socks.free.push(id.at)
+    let old: Option<std.os.Fd> = std.mem.replace(mut cx.socks.all[i].fd, .None)
+    move old
 }
 
 /// The kernel says that something changed on socket `i`.
@@ -145,11 +157,14 @@ pub fn listen<S: ?Discard, R>(addr: std.sys.SocketAddr, mut cx: Cx<S, R>) -> Lis
 
 /// [[listen]] with options of your own, such as `reuse_port` to share a port between processes.
 pub fn listen_with<S: ?Discard, R>(addr: std.sys.SocketAddr, options: std.sys.ListenOptions, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    let fd = std.sys.Net.listen(addr, options)?
-    match try std.sys.Net.set_nonblocking(fd, true) {
-        .Ok(_) => Listener { id: add_sock(mut cx, move fd, true)? }
-        .Err(e) => { std.sys.Net.close_quiet(move fd); fail e }
-    }
+    listen_on(std.sys.Net.listen(addr, options)?, mut cx)?
+}
+
+/// Listens on a socket that was opened some other way: a Unix socket, or one that the program was started with. The
+/// loop closes it from now on, and it becomes non-blocking. If this fails, it is closed.
+pub fn listen_on<S: ?Discard, R>(move fd: std.os.Fd, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let Conn { id } = loose_conn(move fd)?.attach(mut cx)?
+    Listener { id }
 }
 
 /// The port it listens on.
@@ -310,4 +325,55 @@ pub fn Conn.shutdown_write<S: ?Discard, R>(c: Conn, cx: Cx<S, R>) needs { std.sy
 pub fn Conn.close<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) needs { std.sys.Net } {
     let Conn { id } = move c
     close_sock(mut cx, id)
+}
+
+// ---- between workers ----
+
+/// A connection that no worker watches. It can be given to a task on any worker, or to a program's next
+/// [[run]]. End it with [[LooseConn.attach]] or [[LooseConn.close]].
+pub linear struct LooseConn { priv fd: std.os.Fd }
+
+/// Takes the connection from this worker, so that a task on another one can [[LooseConn.attach]] it. No data
+/// is lost. A wait of another task for it fails. If this fails, the connection is closed.
+pub fn Conn.detach<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) -> LooseConn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let Conn { id } = move c
+    if !is_open(cx, id) { fail no_socket() }
+    let i = id.at.to_u64()
+    let raw = match cx.socks.all[i].fd { .Some(fd) => fd.borrow().raw_fd(), .None => fail no_socket() }
+    match try std.sys.Poll.deregister(mut cx.poller[0], raw) { .Ok(_) => (), .Err(e) => { close_sock(mut cx, id); fail e } }
+    match move forget_sock(mut cx, id) { .Some(fd) => LooseConn { fd: move fd }, .None => fail no_socket() }
+}
+
+/// Has this worker watch the connection. If this fails, the connection is closed.
+pub fn LooseConn.attach<S: ?Discard, R>(move l: LooseConn, mut cx: Cx<S, R>) -> Conn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let LooseConn { fd } = move l
+    Conn { id: add_sock(mut cx, move fd, true)? }
+}
+
+/// A connection that was opened some other way, for a task to [[LooseConn.attach]]. It becomes non-blocking. If this
+/// fails, it is closed.
+pub fn loose_conn(move fd: std.os.Fd) -> LooseConn needs { std.sys.Net } fails { std.sys.IoError } {
+    match try std.sys.Net.set_nonblocking(fd, true) {
+        .Ok(_) => LooseConn { fd: move fd }
+        .Err(e) => { std.sys.Net.close_quiet(move fd); fail e }
+    }
+}
+
+/// Gives the socket away, for code that does its own reading and writing. It is still non-blocking.
+pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd {
+    let LooseConn { fd } = move l
+    move fd
+}
+
+/// Lets `look` see the socket, to ask for its port for example. Reading or writing there would confuse the loop.
+/// `std.os.peer_addr` and `std.os.set_option` are C calls: a package that uses them needs `ffi: Ffi {}`, and
+/// every `Dep` that leads to it `allow_ffi: true`.
+pub fn Conn.with_fd<T, S: ?Discard, R>(c: Conn, cx: Cx<S, R>, look: (std.os.Fd) -> T from {}) -> T from {} fails { std.sys.IoError } {
+    match cx.socks.all[place(cx, c.id)?].fd { .Some(fd) => look(fd), .None => fail no_socket() }
+}
+
+/// Closes the connection.
+pub fn LooseConn.close(move l: LooseConn) needs { std.sys.Net } {
+    let LooseConn { fd } = move l
+    std.sys.Net.close_quiet(move fd)
 }
