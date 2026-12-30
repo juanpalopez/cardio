@@ -318,8 +318,11 @@ test "a condition doesn't decide the type of an `if`" {
     let ends = "\n    await cardio.sleep(std.time.millis(1))\n    m.to_u64()"
     refused("    let k: u64 = 3\n    let m = if k > 0 { std.num.parse_u64(\"1\") ?? 100 } else { 100 }$ends", 2, "write its type")
     refused("    let k: u64 = 3\n    let m = match k > 0 { true => 1, _ => 2 }$ends", 2, "write its type")
+    refused("    let s = \"a\"\n    let m = if s.is_empty() { s } else { \"b\" }.len()$ends", 2, "write its type")
+    refused("    let k: Option<u64> = .None\n    let m = if k is .Some(n) { n } else { 5 }$ends", 2, "write its type")
+    refused("    let k: Option<u64> = .None\n    let m = if n > 9 { 1 } else if k is .Some(n) { n } else { 5 }$ends", 2, "write its type")
     // One side tells it.
-    for (value, ty) in [("if k > 0 { k } else { 100 }", "u64"), ("if k > 0 { 100 } else if k == 0 { 5 } else { k }", "u64"), ("if k > 0 { true } else { false }", "bool"), ("k > 0", "bool")] {
+    for (value, ty) in [("if k > 0 { k } else { 100 }", "u64"), ("if k > 0 { 100 } else if k == 0 { 5 } else { k }", "u64"), ("if k > 0 { true } else { false }", "bool"), ("k > 0", "bool"), ("if k > 0 { k } else { 5 } == 2", "bool"), ("match k > 0 { true => 1, _ => 2 } == 2", "bool")] {
         let made = translate("$HEAD    let k: u64 = 3\n    let m = $value$ends\n}\n", [])?
         assert made.contains("m: $ty")
     }
