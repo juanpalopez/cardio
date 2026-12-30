@@ -81,3 +81,20 @@ async fn at_once(more: bool) -> u64 needs { std.sys.Clock } fails { Bad, cardio.
 async fn given(n: u64) -> cardio.Task<Half> {
     cx.spawn(half(n))
 }
+
+/// Something that many tasks use.
+pub struct Names { all: Vec<str> }
+
+/// Each task holds its own handle of the names.
+async fn pick_name(names: std.sync.Shared<Names>, n: u64) -> str needs { std.sys.Clock } {
+    defer names.release()
+    await cardio.sleep(std.time.millis(1))
+    names.with({ s => s.all[n].clone() })
+}
+async fn pick_two() -> str fails { cardio.Cancelled } {
+    let names: std.sync.Shared<Names> = std.sync.Shared.new(Names { all: ["ann", "bo"] })
+    defer names.release()
+    let a = cx.spawn(pick_name(names.share(), 0))
+    let b = cx.spawn(pick_name(names.share(), 1))
+    "${await a?} ${await b?}"
+}

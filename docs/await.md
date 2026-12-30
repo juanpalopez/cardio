@@ -132,6 +132,26 @@ A wait that can fail is written in one of three ways:
 | `await f(..) ?? value` | It goes on with `value`; `return`, `break` or a block work too |
 | `match await f(..) { .Ok(v) => .., .Err(e) => .. }` | It goes on in `.Err`. Only for a wait that fails in one way: `timeout` adds `TimedOut` to those of the wait inside, and a started task adds `Cancelled` |
 
+## State that many tasks share
+
+An `async fn` owns its parameters, so it can't borrow a database or a cache. Give each task its own handle with `share()`, and `release()` it in a `defer`:
+
+```blood
+/// Each task holds its own handle of the names.
+async fn pick_name(names: std.sync.Shared<Names>, n: u64) -> str needs { std.sys.Clock } {
+    defer names.release()
+    await cardio.sleep(std.time.millis(1))
+    names.with({ s => s.all[n].clone() })
+}
+async fn pick_two() -> str fails { cardio.Cancelled } {
+    let names: std.sync.Shared<Names> = std.sync.Shared.new(Names { all: ["ann", "bo"] })
+    defer names.release()
+    let a = cx.spawn(pick_name(names.share(), 0))
+    let b = cx.spawn(pick_name(names.share(), 1))
+    "${await a?} ${await b?}"
+}
+```
+
 ## In a library
 
 An `async fn` that starts no tasks works in every program. A library can publish it: commit the translated file, and the program's own `cardio-await` finds it if both are in one workspace.
@@ -146,6 +166,8 @@ pub async enum Work {
 ```
 
 `slow_work(slow(1))` makes a `Work`. It is a wait like any other, with `work_step` and `work_cancel` for code that takes those as functions.
+
+If one of the functions can fail, so can the whole `Work`. A library that expects waits that can't fail, such as a page that always gives an answer, is then refused by Blood at the place where the program hands it `work_step`. So let the functions of such an enum handle their own failures, with `??` or `match`.
 
 ## Limits
 
@@ -167,7 +189,7 @@ The translator refuses what it knows it can't do and names the line. These come 
 | `await cardio.blocking(..)`, whose step takes the work as a function | [A wait of your own](waiting.md#an-operation-of-your-own) around it |
 
 - A connection, listener or channel handle needs a `defer` that closes it if it is held across a wait. Without one, Blood refuses the translated code.
-- It doesn't check your program: Blood does, when it compiles the `.blood` file, and its errors point there. A comment in that file says from which line each function comes. Now and then Blood refuses code that would be fine without the `await`. A simpler line, such as a `let` for the result, solves that.
+- It doesn't check your program: Blood does, when it compiles the `.blood` file. `cardio-await check`, `run`, `build`, `test` and `lint` show its errors with the place in your `.ablood` file. If you call `blood` yourself, they point at the `.blood` file, where a comment says from which line each function comes. Now and then Blood refuses code that would be fine without the `await`. A simpler line, such as a `let` for the result, solves that.
 - The whole header of an `async fn` has to be on one line.
 
 ## Mixing with tasks written by hand

@@ -3,7 +3,7 @@ namespace cardio_await
 
 pub enum Line {
     Text { text: str },
-    Raw { lines: Vec<str> },
+    Raw { lines: Vec<str>, from: Vec<u64> },
     Defer { text: str },
     /// Runs a `defer` of a block that ends here.
     Release { text: str },
@@ -22,24 +22,27 @@ pub enum Next {
     Stop,
 }
 /// `cut`: always its own state, even with one way in. `inline`: written where its one way in is.
-pub struct State { lines: Vec<Line>, next: Next, live: Vec<str>, armed: Vec<str>, reached: bool, ways_in: u64, cut: bool, inline: bool, known: Vec<str>, met: bool, line: u64 }
+/// `from`: the source line of each of its `lines`, and `line` that of its end.
+pub struct State { lines: Vec<Line>, from: Vec<u64>, next: Next, live: Vec<str>, armed: Vec<str>, reached: bool, ways_in: u64, cut: bool, inline: bool, known: Vec<str>, met: bool, line: u64 }
 /// `cx`: the type of the event loop. `helpers`: waits inside other waits that need functions of their own.
-pub struct Plan { name: str, cx: str, states: Vec<State>, locals: Vec<Param>, count: u64, sigs: Vec<Sig>, helpers: Vec<str> }
+/// `at`: the source line that is being cut.
+pub struct Plan { at: u64, name: str, cx: str, states: Vec<State>, locals: Vec<Param>, count: u64, sigs: Vec<Sig>, helpers: Vec<str> }
 /// Where a `break` or `continue` goes, and how many `defer`s were open when its loop began.
 @derive(Copy)
 pub struct Exits { after: u64, again: u64, open: u64 }
 pub enum Sink { Drop, Keep { name: str, ty: str }, Return }
 
 fn fresh(mut p: Plan) -> u64 {
-    p.states.push(State { lines: [], next: .Open, live: [], armed: [], reached: false, ways_in: 0, cut: false, inline: false, known: [], met: false, line: 0 })
+    p.states.push(State { lines: [], from: [], next: .Open, live: [], armed: [], reached: false, ways_in: 0, cut: false, inline: false, known: [], met: false, line: p.at })
     p.states.len() - 1
 }
 fn close(mut p: Plan, i: u64, move n: Next) {
     if !(p.states[i].next is .Open) { return }
-    if n is .Wait { wait, .. } { p.states[i].line = wait.line }
+    p.states[i].line = if n is .Wait { wait, .. } { wait.line } else { p.at }
     p.states[i].next = move n
 }
-fn say(mut p: Plan, i: u64, move text: str) { p.states[i].lines.push(Line.Text { text: move text }) }
+fn say(mut p: Plan, i: u64, move text: str) { put(mut p, i, Line.Text { text: move text }) }
+fn put(mut p: Plan, i: u64, move l: Line) { p.states[i].from.push(p.at); p.states[i].lines.push(move l) }
 fn local(mut p: Plan, move v: Param) fails { Bad } {
     for i in 0..p.locals.len() {
         if p.locals[i].name != v.name { continue }
@@ -65,7 +68,7 @@ fn is_value(t: str) -> bool {
 fn release(mut p: Plan, b: u64, open: Vec<str>, keep: u64) -> u64 {
     if open.len() <= keep { return b }
     let k = open.len()
-    while k > keep { k -= 1; p.states[b].lines.push(Line.Release { text: open[k].clone() }) }
+    while k > keep { k -= 1; put(mut p, b, Line.Release { text: open[k].clone() }) }
     let n = fresh(mut p)
     p.states[n].cut = true
     close(mut p, b, Next.Goto { to: n })
@@ -120,6 +123,15 @@ fn nested(f: AsyncFn, mut p: Plan, nodes: Vec<Node>, at: u64, sc: Scope, sink: S
     release(mut p, end, inner.open, sc.open.len())
 }
 
+fn noted(lines: Vec<str>, from: Vec<u64>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..lines.len() { out.push(at(lines[i], from[i])) }
+    move out
+}
+fn line_of(n: Node) -> u64 {
+    match n { .Raw { line, .. } | .Stmt { line, .. } | .Bind { line, .. } | .Branch { line, .. } | .Match { line, .. } | .Loop { line, .. } | .Else { line, .. } | .Each { line, .. } => line }
+}
+
 /// Adds `nodes` from state `at` on, and answers the state the code after them continues in.
 fn lower(f: AsyncFn, mut p: Plan, nodes: Vec<Node>, at: u64, mut sc: Scope, sink: Sink) -> u64 fails { Bad } {
     let b = at
@@ -127,17 +139,18 @@ fn lower(f: AsyncFn, mut p: Plan, nodes: Vec<Node>, at: u64, mut sc: Scope, sink
     for k in 0..nodes.len() {
         let last = k + 1 == nodes.len()
         let to = if last { sink } else { drop }
+        p.at = line_of(nodes[k])
         match nodes[k] {
-            .Raw { lines, line } => {
+            .Raw { lines, from, line } => {
                 name_all(mut p, lines[0], line)?
                 match to {
-                    .Drop => p.states[b].lines.push(Line.Raw { lines: lines.clone() })
+                    .Drop => put(mut p, b, Line.Raw { lines: lines.clone(), from: from.clone() })
                     .Keep { name, ty } => {
                         let l = lines.clone()
                         l[0] = "let $name${if ty.is_empty() { "" } else { ": $ty" }} = ${lines[0]}"
-                        p.states[b].lines.push(Line.Raw { lines: move l })
+                        put(mut p, b, Line.Raw { lines: move l, from: from.clone() })
                     }
-                    .Return => { close(mut p, b, Next.Return { value: std.text.join(lines, "\n                ") }); return b }
+                    .Return => { close(mut p, b, Next.Return { value: std.text.join(noted(lines, from), "\n                ") }); return b }
                 }
             }
             .Stmt { text, line } => { b = stmt(f, mut p, text, line, b, mut sc, to)? }
@@ -175,6 +188,7 @@ fn lower(f: AsyncFn, mut p: Plan, nodes: Vec<Node>, at: u64, mut sc: Scope, sink
                     close(mut p, end, Next.Goto { to: after })
                     ways.push(Way { pat: pat.text.clone(), names: move names, to: s })
                 }
+                p.at = line
                 close(mut p, b, Next.Match { on: move what, ways: move ways })
                 b = after
             }
@@ -294,7 +308,7 @@ fn each(f: AsyncFn, mut p: Plan, name: str, wrote: str, given: str, body: Vec<No
             say(mut p, inner, "$at += 1")
             if edits {
                 // Each turn edits its own copy, written back wherever the turn ends.
-                p.states[inner].lines.push(Line.Defer { text: "$list[$at - 1] = move $name" })
+                put(mut p, inner, Line.Defer { text: "$list[$at - 1] = move $name" })
                 again.open.push("$list[$at - 1] = move $name")
             }
         }
@@ -312,7 +326,7 @@ fn stmt(f: AsyncFn, mut p: Plan, text: str, line: u64, at: u64, mut sc: Scope, t
     let b = at
     if text.starts_with("defer ") {
         if busy(text) { fail Bad { line, why: "a `defer` can't wait" } }
-        p.states[b].lines.push(Line.Defer { text: tail(text, 6) })
+        put(mut p, b, Line.Defer { text: tail(text, 6) })
         sc.open.push(tail(text, 6))
         return b
     }
@@ -464,7 +478,7 @@ fn known(mut p: Plan, params: Vec<str>) {
             if !p.states[i].met { continue }
             let have = p.states[i].known.clone()
             for l in p.states[i].lines {
-                let t = match l { .Text { text } => text.clone(), .Raw { lines } => lines[0].clone(), _ => "" }
+                let t = match l { .Text { text } => text.clone(), .Raw { lines, .. } => lines[0].clone(), _ => "" }
                 if !t.starts_with("let ") { continue }
                 add_all(mut have, declared(t, 0))
             }
@@ -527,7 +541,7 @@ fn liveness(mut p: Plan, names: Vec<str>) {
                 k -= 1
                 match p.states[i].lines[k] {
                     .Defer { text } | .Release { text } => add_all(mut live, uses(text))
-                    .Raw { lines } => {
+                    .Raw { lines, .. } => {
                         for v in declared(lines[0], 0) { live = without(live, v) }
                         for j in 0..lines.len() { add_all(mut live, words(if j == 0 && lines[0].starts_with("let ") { tail(lines[0], find_top(lines[0], " = ", 0) ?? 0) } else { lines[j].clone() })) }
                     }
@@ -643,7 +657,7 @@ fn resolve(mut p: Plan) fails { Bad } {
 }
 
 pub fn plan(f: AsyncFn, cx: str, sigs: Vec<Sig>) -> Plan fails { Bad } {
-    let p = Plan { name: f.name.clone(), cx: cx.clone(), states: [], locals: f.params.clone(), count: 0, sigs: sigs.clone(), helpers: [] }
+    let p = Plan { at: f.line, name: f.name.clone(), cx: cx.clone(), states: [], locals: f.params.clone(), count: 0, sigs: sigs.clone(), helpers: [] }
     let first = fresh(mut p)
     let sc = Scope { open: [], exits: [] }
     let end = lower(f, mut p, f.body, first, mut sc, if f.ret == "()" { Sink.Drop } else { Sink.Return })?

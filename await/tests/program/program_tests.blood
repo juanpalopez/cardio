@@ -10,6 +10,7 @@ test "started tasks give their results" {
         assert run_at_once(at_once(false))? == 136
         assert "${run_half(half(12))?}" == "6"
         same("a ${"b${run_half(half(4))?}"})", ("a b2)"))
+        assert run_pick_two(pick_two())? == "ann bo"
         assert run_mixed(mixed(50))? == "2 40 1 3 10 50"
         assert run_mixed(mixed(5))? == "2 40 1 3 0 50"
     }
@@ -78,6 +79,11 @@ pub fn run_sum_on(workers: u64, move first: Sum) -> u64 needs { std.sys.Clock, s
 pub fn run_at_once(move first: AtOnce) -> u64 needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { Bad, cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
     let out = cardio.run(AsyncTask.AtOnce { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
     match move out { .AtOnce { v } => move v, .AtOnceFail1 { e } => fail move e, .AtOnceFail2 { e } => fail move e, _ => fail cardio.Cancelled {} }
+}
+
+pub fn run_pick_two(move first: PickTwo) -> str needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.PickTwo { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .PickTwo { v } => move v?, _ => fail cardio.Cancelled {} }
 }
 
 pub fn run_mixed(move first: Mixed) -> str needs { std.sys.Clock, std.sys.Poll, std.sys.Stdio } fails { Bad, cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
