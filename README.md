@@ -2,7 +2,7 @@
 
 [![BloodPulse: juanpalopez/cardio](https://bloodpulse.dev/api/badge/juanpalopez/cardio.svg)](https://bloodpulse.dev/p/juanpalopez/cardio)
 
-An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks, and a program can use all CPUs. In `examples/timers`, 100,000 tasks sleep at once on one thread with 14 MB.
+An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks, and a program can use all CPUs. In `examples/timers`, 100,000 tasks sleep at once on one thread with 22 MB.
 
 Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Works with Blood 0.0.25 and 0.0.26.
 
@@ -51,7 +51,7 @@ Both tasks sleep at the same time, on one thread. The same style gives you [TCP 
 
 ## Documentation
 
-Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/), with a page for every type and function and a search, or here:
+Read it at [cardio.bloodpkgs.org](https://cardio.bloodpkgs.org/), with a page for every type and function and a search, or here:
 
 | Page | Covers |
 |---|---|
@@ -80,14 +80,14 @@ In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every functio
     blood run guide.main
     blood run --release cpus.main
 
-`timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms. `echo` is a TCP server on all CPUs that sends back what it gets, and `awaiting` is the same server on one CPU, written with `await`. `greet` is the program above, and `guide` and `cpus` are the programs of the pages.
+`timers` starts tasks that sleep twice and adds up their results. `fastest` asks two servers per task, takes the first answer and gives up after 300 ms. `echo` is a TCP server on all CPUs that sends back what it gets, and `awaiting` is a smaller one on one CPU. `greet` is the program above, and `guide` and `cpus` are the programs of the pages. All are written with `await`: read the `.ablood` files. `examples/steps` has programs with step functions, such as the same echo server: `blood run --release echo_steps.main -- 7979`.
 
 ## Working on Cardio
 
-The site is made from this README, `docs/` and the `///` comments by [blud](https://github.com/ryuzcorp/blud) (Linux only). `blud build` writes it to `site/`, and `blud.toml` has its options. A new page in `docs/` needs a `title`, a `description` and an `order` at its top. A merge to `main` publishes the site.
+The site is made from this README, `docs/` and the `///` comments by [blud](https://github.com/ryuzcorp/blud) (Linux only). `sh docs/build.sh` writes it to `site/`, and `blud.toml` has its options. A new page in `docs/` needs a `title`, a `description` and an `order` at its top. A merge to `main` publishes the site.
 
 The `await` translator is in `await/`. After a change to the translator or to an `.ablood` file, run `await/update.sh`. `cardio-await` in the top folder is the command that users install; `await/install_test.sh` tries it in a new package. When Cardio gets a new function or wait, add its header to `await/src/known.blood`. A test fails when either is forgotten.
 
-`blood test` runs all tests. The programs in the docs live in `examples/`: those with `await` in `guide`, `greet`, `await` and `cpus`, those with step functions in `docs` and `echo`; change a page and its program together, or a test fails.
+`blood test` runs all tests. The programs in the docs live in `examples/`: those with step functions in `steps`, those with `await` in the other folders; change a page and its program together, or a test fails.
 
 To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` lines (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.

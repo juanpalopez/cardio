@@ -1,3 +1,4 @@
+/// Written with `await`. `main.blood` is what the translator makes of `main.ablood`.
 Package {
     name: "fastest"
     entry: "fastest.main"

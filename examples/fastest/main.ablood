@@ -1,0 +1,38 @@
+/// Starts N handlers at once, each of which asks two servers, takes the first answer and gives up after 300 ms:
+/// `cardio-await run --release fastest.main -- 100000`. Sleeps stand in for the servers.
+namespace fastest
+
+@derive(Copy)
+pub enum Answer { First, Second, Late }
+
+/// A question to one server, which answers after `ms`.
+async fn ask(ms: u64) needs { std.sys.Clock } { await cardio.sleep(std.time.millis(ms.to_i64())) }
+
+/// Asks two servers that need between 0 and 499 ms.
+async fn handler(i: u64) -> Answer needs { std.sys.Clock } {
+    match await cardio.timeout(std.time.millis(300), cardio.any(ask(i * 7 % 500), ask(i * 13 % 500))) {
+        .Ok(.First(_)) => .First
+        .Ok(.Second(_)) => .Second
+        .Err(_) => .Late
+    }
+}
+
+async fn main() needs { std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, cardio.Cancelled } {
+    let args = std.os.args()
+    let n: u64 = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100_000 } else { 100_000 }
+    let begun: u64 = std.sys.Clock.now()
+    let handlers: Vec<cardio.Task<Handler>> = []
+    for i in 0..n { handlers.push(cx.spawn(handler(i))) }
+    let first: u64 = 0
+    let second: u64 = 0
+    let late: u64 = 0
+    for h in handlers {
+        match await h? {
+            .First => { first += 1 }
+            .Second => { second += 1 }
+            .Late => { late += 1 }
+        }
+    }
+    let ms = (std.sys.Clock.now() - begun) / 1_000_000
+    std.sys.Stdio.write_out("$n handlers in $ms ms: $first took the first server, $second the second, $late gave up\n")?
+}

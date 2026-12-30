@@ -1,65 +1,203 @@
+// Written by cardio_await. Edit the .ablood file instead.
 /// Starts N tasks that each sleep twice, all on one thread, and waits for every result:
-/// `blood run timers.main -- 100000`.
+/// `cardio-await run --release timers.main -- 100000`.
 namespace timers
+// From line 5.
+pub linear enum Sleeper {
+    B0 { i: u64 }
+    B1 { kept_: SleeperB1 }
+    W2 { kept_: SleeperW2 }
+}
+pub linear struct SleeperB1 { at_1: u64, end_2: u64, i: u64 }
+pub linear struct SleeperW2 { at_1: u64, end_2: u64, i: u64, call_: cardio.Sleep }
+fn sleeper(i: u64) -> Sleeper { .B0 { i } }
+
+fn sleeper_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Sleeper, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Sleeper, u64> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { i } => {
+                let at_1: u64 = 0
+                let end_2: u64 = 2
+                st_ = .B1 { kept_: SleeperB1 { at_1, end_2, i } }
+            }
+            .B1 { kept_ } => {
+                let SleeperB1 { at_1, end_2, i } = move kept_
+                if at_1 < end_2 {
+                    let _: u64 = at_1
+                    at_1 += 1
+                    let call_ = cardio.sleep(std.time.millis(100 + (i % 400).to_i64()))
+                    st_ = .W2 { kept_: SleeperW2 { at_1, end_2, i, call_: move call_ } }
+                } else {
+                    let out_: u64 = i
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let SleeperW2 { at_1, end_2, i, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: SleeperW2 { at_1, end_2, i, call_: move call_ } }) }
+                    .Done(_) => {
+                        st_ = .B1 { kept_: SleeperB1 { at_1, end_2, i } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sleeper_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Sleeper, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let SleeperB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let SleeperW2 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 11.
+pub linear enum SleepAll {
+    B0 { n: u64 }
+    B1 { kept_: SleepAllB1 }
+    W2 { kept_: SleepAllW2 }
+}
+pub linear struct SleepAllB1 { at_1: u64, sum: u64, tasks: Vec<cardio.Task<Sleeper>> }
+pub linear struct SleepAllW2 { at_1: u64, sum: u64, tasks: Vec<cardio.Task<Sleeper>>, call_: cardio.Task<Sleeper> }
+/// Starts all sleepers, then adds up their results.
+fn sleep_all(n: u64) -> SleepAll { .B0 { n } }
+
+fn sleep_all_step(move state_: SleepAll, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<SleepAll, u64> fails { cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let tasks: Vec<cardio.Task<Sleeper>> = []
+                for i in 0..n { tasks.push(start_sleeper(mut cx, sleeper(i))) }
+                let sum: u64 = 0
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: SleepAllB1 { at_1, sum, tasks: move tasks } }
+            }
+            .B1 { kept_ } => {
+                let SleepAllB1 { at_1, sum, tasks } = move kept_
+                if at_1 < tasks.len() {
+                    let t: cardio.Task<Sleeper> = tasks[at_1].clone()
+                    at_1 += 1
+                    let call_ = cardio.own(move t)
+                    st_ = .W2 { kept_: SleepAllW2 { at_1, sum, tasks: move tasks, call_: move call_ } }
+                } else {
+                    let out_: u64 = sum
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let SleepAllW2 { at_1, sum, tasks, call_ } = move kept_
+                match sleeper_task_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: SleepAllW2 { at_1, sum, tasks: move tasks, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        sum += got_2
+                        st_ = .B1 { kept_: SleepAllB1 { at_1, sum, tasks: move tasks } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sleep_all_cancel(move state_: SleepAll, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let SleepAllB1 { .. } = move kept_ }
+        .W2 { kept_ } => { let SleepAllW2 { call_, .. } = move kept_; sleeper_task_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 19.
+pub linear enum AsyncMain {
+    B0
+    W0 { kept_: AsyncMainW0 }
+}
+pub linear struct AsyncMainW0 { begun: u64, n: u64, call_: SleepAll }
+fn async_main() -> AsyncMain { .B0 }
+
+fn async_main_step(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncMain, ()> needs { std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, cardio.Cancelled } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                let args = std.os.args()
+                let n: u64 = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100_000 } else { 100_000 }
+                let begun: u64 = std.sys.Clock.now()
+                let call_ = sleep_all(n)
+                st_ = .W0 { kept_: AsyncMainW0 { begun, n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let AsyncMainW0 { begun, n, call_ } = move kept_
+                match sleep_all_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: AsyncMainW0 { begun, n, call_: move call_ } }) }
+                    .Done(sum) => {
+                        let ms = (std.sys.Clock.now() - begun) / 1_000_000
+                        std.sys.Stdio.write_out("$n tasks, sum $sum, $ms ms\n")?
+                        let out_: () = ()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn async_main_cancel(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move state_ {
+        .B0 => {}
+        .W0 { kept_ } => { let AsyncMainW0 { call_, .. } = move kept_; sleep_all_cancel(move call_, mut cx) }
+    }
+}
+
+
+// ---- the program's tasks ----
 
 /// Every kind of task in this program.
-pub enum Job {
-    /// Starts the sleepers, then joins them one by one.
-    Start { n: u64 }
-    Collect { c: Collected }
-    Sleeper { i: u64, turns: u64, nap: cardio.Sleep }
+pub linear enum AsyncTask {
+    Sleeper { w: Sleeper }
+    AsyncMain { w: AsyncMain }
+}
+/// What they result in.
+pub enum AsyncResult {
+    Sleeper { v: u64 }
+    AsyncMain { v: () }
+    AsyncMainFail1 { e: std.sys.IoError }
+    AsyncMainFail2 { e: cardio.Cancelled }
 }
 
-linear struct Collected { waits: Vec<cardio.Join>, sum: u64 }
-
-fn sleeper(i: u64, turns: u64) -> Job { .Sleeper { i, turns, nap: cardio.sleep(std.time.millis(100 + (i % 400).to_i64())) } }
-
-fn step(move job: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
-    match move job {
-        .Start { n } => {
-            let waits = Vec.new_linear<cardio.Join>()
-            for i in 0..n { waits.push_linear(cardio.join(cx.spawn(sleeper(i, 2)))) }
-            collect(move waits, 0, mut cx)
-        }
-        .Collect { c } => { let Collected { waits, sum } = move c; collect(move waits, sum, mut cx) }
-        .Sleeper { i, turns, nap } => match cardio.sleep_step(move nap, mut cx) {
-            .Wait(nap) => .Wait(.Sleeper { i, turns, nap: move nap })
-            .Done(_) if turns > 1 => step(sleeper(i, turns - 1), mut cx)
-            .Done(_) => .Done(i)
+pub fn async_step(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncTask, AsyncResult> needs { std.sys.Clock, std.sys.Env, std.sys.Stdio } {
+    match move t {
+        .Sleeper { w } => match move sleeper_step(move w, mut cx) { .Wait(w) => .Wait(.Sleeper { w: move w }), .Done(v) => .Done(.Sleeper { v: move v }) }
+        .AsyncMain { w } => try {
+            match move async_main_step(move w, mut cx)? { .Wait(w) => .Wait(.AsyncMain { w: move w }), .Done(v) => .Done(.AsyncMain { v: move v }) }
+        } catch {
+            std.sys.IoError { path, kind } => .Done(.AsyncMainFail1 { e: std.sys.IoError { path: move path, kind: move kind } })
+            e => .Done(.AsyncMainFail2 { e: move e })
         }
     }
 }
-
-/// Adds up results until it must wait for one.
-fn collect(move waits: Vec<cardio.Join>, sum: u64, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> {
-    let total = sum
-    while (try waits.pop_linear()) is .Ok(w) {
-        match try cardio.join_step(move w, mut cx) {
-            .Ok(.Done(i)) => { total += i }
-            .Ok(.Wait(w)) => { waits.push_linear(move w); return .Wait(.Collect { c: Collected { waits: move waits, sum: total } }) }
-            .Err(_) => ()
-        }
-    }
-    drop_all(move waits, mut cx)
-    .Done(total)
-}
-
-fn drop_all(move waits: Vec<cardio.Join>, mut cx: cardio.Cx<Job, u64>) { for w in move waits { cardio.join_cancel(move w, mut cx) } }
-
-/// What a cancelled task still holds goes back here.
-fn cancel(move job: Job, mut cx: cardio.Cx<Job, u64>) {
-    match move job {
-        .Start { .. } => ()
-        .Collect { c } => { let Collected { waits, .. } = move c; drop_all(move waits, mut cx) }
-        .Sleeper { nap, .. } => cardio.sleep_cancel(move nap, mut cx)
+pub fn async_cancel(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
+    match move t {
+        .Sleeper { w } => sleeper_cancel(move w, mut cx)
+        .AsyncMain { w } => async_main_cancel(move w, mut cx)
     }
 }
 
-pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
-    let args = std.os.args()
-    let n = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100_000 } else { 100_000 }
-    let begun = std.sys.Clock.now()
-    let sum = cardio.run(Job.Start { n }, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
-    let ms = (std.sys.Clock.now() - begun) / 1_000_000
-    std.sys.Stdio.write_out("$n tasks, sum $sum, $ms ms\n")?
+pub fn start_sleeper(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: Sleeper) -> cardio.Task<Sleeper> { let h = cx.spawn(AsyncTask.Sleeper { w: move w }); cardio.task<Sleeper, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn sleeper_task_step(move t: cardio.Task<Sleeper>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<Sleeper>, u64> fails { cardio.Cancelled } {
+    match move cardio.task_step<Sleeper, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .Sleeper { v } => move v, _ => fail cardio.Cancelled {} })
+    }
 }
+pub fn sleeper_task_cancel(move t: cardio.Task<Sleeper>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<Sleeper, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn run_async_main(move first: AsyncMain) needs { std.sys.Clock, std.sys.Env, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.AsyncMain { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .AsyncMain { v } => move v, .AsyncMainFail1 { e } => fail move e, .AsyncMainFail2 { e } => fail move e, _ => fail cardio.Cancelled {} }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Env, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } { run_async_main(async_main())? }

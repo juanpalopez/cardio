@@ -1,0 +1,107 @@
+/// A server that sends back whatever it gets: `blood run --release echo_steps.main -- 7979`. Every connection
+/// is a task on one of the CPUs, and one that is silent for a minute is closed. Try it with `nc 127.0.0.1 7979`.
+namespace echo_steps
+
+/// Every kind of task in this program.
+pub linear enum Job {
+    /// Opens the listener.
+    Start { port: u16 }
+    /// Takes connections and starts a task for each.
+    Accept { s: Server }
+    /// Waits a little after a connection could not be taken, because too many files are open for example.
+    Rest { l: cardio.Listener, nap: cardio.Sleep }
+    /// Begins with a connection that another worker took.
+    Greet { c: cardio.LooseConn }
+    /// Waits for data.
+    Read { c: cardio.Conn, w: cardio.Timeout<cardio.Read> }
+    /// Sends it back.
+    Write { c: cardio.Conn, w: cardio.Write }
+}
+pub linear struct Server { priv l: cardio.Listener, priv w: cardio.Accept }
+
+fn accepting(move l: cardio.Listener) -> Job { let w = cardio.accept(l); .Accept { s: Server { l: move l, w: move w } } }
+
+fn reading(move c: cardio.Conn, move buf: std.bytes.Bytes) -> Job {
+    let w = cardio.timeout(std.time.seconds(60), cardio.read(c, move buf, 4096))
+    .Read { c: move c, w: move w }
+}
+
+fn writing(move c: cardio.Conn, move buf: std.bytes.Bytes) -> Job { let w = cardio.write(c, move buf); .Write { c: move c, w: move w } }
+
+/// Starts a task for the connection on the next worker.
+fn hand_out(move c: cardio.Conn, mut cx: cardio.Cx<Job, bool>) needs { std.sys.Net, std.sys.Poll } {
+    let worker = cx.next_worker()
+    match try c.detach(mut cx) {
+        .Ok(loose) => cx.spawn_detached_on(worker, .Greet { c: move loose })
+        .Err(_) => () // it broke already
+    }
+}
+
+/// Goes on from state to state until it must wait.
+fn step(move job: Job, mut cx: cardio.Cx<Job, bool>) -> cardio.Step<Job, bool> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = move job
+    loop {
+        match move now {
+            .Start { port } => match try cardio.listen(std.sys.SocketAddr.localhost(port), mut cx) {
+                .Ok(l) => { now = accepting(move l) }
+                .Err(_) => { return .Done(false) }
+            }
+            .Accept { s } => {
+                let Server { l, w } = move s
+                match try cardio.accept_step(move w, mut cx) {
+                    .Ok(.Wait(w)) => { return .Wait(.Accept { s: Server { l: move l, w: move w } }) }
+                    .Ok(.Done(c)) => { hand_out(move c, mut cx); now = accepting(move l) }
+                    .Err(_) => { now = .Rest { l: move l, nap: cardio.sleep(std.time.millis(100)) } }
+                }
+            }
+            .Rest { l, nap } => match move cardio.sleep_step(move nap, mut cx) {
+                .Wait(nap) => { return .Wait(.Rest { l: move l, nap: move nap }) }
+                .Done(_) => { now = accepting(move l) }
+            }
+            .Greet { c } => match try c.attach(mut cx) {
+                .Ok(c) => { now = reading(move c, std.bytes.Bytes.new()) }
+                .Err(_) => { return .Done(true) }
+            }
+            .Read { c, w } => {
+                let got: Option<cardio.Step<cardio.Timeout<cardio.Read>, cardio.Got>> = try cardio.timeout_step(move w, mut cx, cardio.read_step<Job, bool>, cardio.read_cancel<Job, bool>)
+                match move got {
+                    .Some(.Wait(w)) => { return .Wait(.Read { c: move c, w: move w }) }
+                    .Some(.Done(got)) => {
+                        if got.n == 0 { c.close(mut cx); return .Done(true) } // the client sends no more
+                        now = writing(move c, move got.buf)
+                    }
+                    // It was silent for too long, or the connection broke.
+                    .None => { c.close(mut cx); return .Done(true) }
+                }
+            }
+            .Write { c, w } => match try cardio.write_step(move w, mut cx) {
+                .Ok(.Wait(w)) => { return .Wait(.Write { c: move c, w: move w }) }
+                .Ok(.Done(buf)) => { now = reading(move c, move buf) }
+                .Err(_) => { c.close(mut cx); return .Done(true) }
+            }
+        }
+    }
+}
+
+/// What a cancelled task still holds goes back here.
+fn cancel(move job: Job, mut cx: cardio.Cx<Job, bool>) needs { std.sys.Net } {
+    match move job {
+        .Start { .. } => ()
+        .Accept { s } => { let Server { l, w } = move s; cardio.accept_cancel(move w, mut cx); l.close(mut cx) }
+        .Rest { l, nap } => { cardio.sleep_cancel(move nap, mut cx); l.close(mut cx) }
+        .Greet { c } => c.close()
+        .Read { c, w } => { cardio.timeout_cancel(move w, mut cx, cardio.read_cancel<Job, bool>); c.close(mut cx) }
+        .Write { c, w } => { cardio.write_cancel(move w, mut cx); c.close(mut cx) }
+    }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Net, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let args = std.os.args()
+    let port = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 7979 } else { 7979 }
+    std.sys.Stdio.write_out("echo on 127.0.0.1:$port\n")?
+    provide { std.tasks.PoolTasks } {
+        let cpus = std.tasks.Tasks.width()
+        let ran = cardio.run_on(cpus, Job.Start { port: port.to_u16() }, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })?
+        if !ran { std.sys.Stdio.write_err_bytes("port $port can't be opened\n")? }
+    }
+}
