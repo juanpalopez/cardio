@@ -19,6 +19,7 @@ fn type_of(p: Plan, value: str) -> str {
         for l in p.locals { if l.name == t { return if l.ty.is_empty() && l.guess != "?" { l.guess.clone() } else { l.ty.clone() } } }
         return ""
     }
+    if t.byte(0) == '{' || ["if", "match", "loop", "try", "for", "while"].any({ w => starts_word(t, w) }) { return type_of_blocks(p, t) }
     if t.byte(0) == '"' { return if closing_quote(t) { "str" } else { "" } }
     if find_top(t, " ?? ", 0) is .Some(k) {
         let left = type_of(p, t[0..k].clone())
@@ -41,6 +42,28 @@ fn type_of(p: Plan, value: str) -> str {
     if t.ends_with(".len()") { return "u64" }
     if waits { answer(p, state_of(p, t)).ret } else { state_of(p, t) }
 }
+/// The type of a value that starts with a block. An operator inside of it says nothing about what it gives.
+/// One of the values of `if .. { a } else { b }` tells the type when it is a single expression.
+fn type_of_blocks(p: Plan, t: str) -> str {
+    // A pattern may have braces, and give a name another type than it has outside.
+    let looks = false
+    let out = ""
+    let whole = false
+    let rest = t.clone()
+    loop {
+        let open = find_top(rest, "{", 0) ?? return ""
+        let end = closing(rest, open) ?? return ""
+        if find_top(rest[0..open].clone(), " is ", 0) is .Some(_) { looks = true }
+        if out.is_empty() && starts_word(t, "if") && !looks { out = arm_type(p, rest[open + 1..end].clone()) }
+        if rest.starts_with("else {") { whole = true }
+        rest = tail(rest, end + 1).trim()
+        if whole || !starts_word(rest, "else") && !starts_word(rest, "catch") { break }
+    }
+    if rest.is_empty() { return if whole { move out } else { "" } }
+    for op in ["== ", "!= ", "< ", "> ", "<= ", ">= "] { if rest.starts_with(op) { return "bool" } }
+    if !looks && (rest.starts_with("&& ") || rest.starts_with("|| ")) { "bool" } else { "" }
+}
+fn arm_type(p: Plan, code: str) -> str { if code.contains(";") || code.contains("\n") { "" } else { type_of(p, code.trim()) } }
 /// `T` of `Result<T, E>`.
 fn split_type(t: str) -> str {
     let depth: u64 = 0
