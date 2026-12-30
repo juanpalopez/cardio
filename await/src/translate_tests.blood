@@ -296,3 +296,20 @@ test "a line that only looks like code of a place stays" {
     same_text(places.line("done") ?? "", "done")
     same_text(places.line("4 | my table") ?? "", "4 | my table")
 }
+
+test "a file that isn't text, or can't be read, isn't replaced either" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("cardio-await")?
+        let at = dir.path()
+        defer dir.close_quiet()
+        // In Latin-1.
+        let raw: Vec<u8> = [47, 47, 32, 99, 97, 102, 233, 10]
+        std.sys.Fs.write("$at/old.blood", raw)?
+        std.sys.Fs.make_dir_all("$at/folder.blood")?
+        std.sys.write_text("$at/ours.blood", "$WRITTEN. Edit the .ablood file instead.\n")?
+        std.sys.write_text("$at/empty.blood", "")?
+        let names: Vec<str> = ["old", "folder", "ours", "empty", "new"]
+        let files = names.map({ n => File { path: "$at/$n.ablood", text: "" } })
+        assert by_hand(files) == ["$at/old.ablood", "$at/folder.ablood", "$at/empty.ablood"]
+    }
+}
