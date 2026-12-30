@@ -4,7 +4,7 @@
 
 An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks, and a program can use all CPUs. In `examples/timers`, 100,000 tasks sleep at once on one thread with 14 MB.
 
-Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Needs Blood 0.0.26.
+Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Works with Blood 0.0.25 and 0.0.26.
 
 ```sh
 blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clock,Net,Scheduler
@@ -101,6 +101,7 @@ Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/)
 | [Channels](docs/channels.md) | Passing values between tasks, and to and from other threads |
 | [Blocking work](docs/blocking.md) | Reading files and other work that would hold up all tasks |
 | [Several CPUs](docs/workers.md) | Workers, spreading tasks and connections over them |
+| [Cardio in a library](docs/libraries.md) | Libraries, such as web frameworks, whose users write tasks |
 | [Testing](docs/testing.md) | Tests in which sleeping takes no time |
 | [Coming from Tokio](docs/tokio.md) | What each Tokio call becomes, and what behaves differently |
 

@@ -12,6 +12,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  OLDER: "0.0.25" # the oldest Blood that Cardio supports; README.md and docs/start.md name it too
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -42,3 +45,18 @@ jobs:
       - name: Lint
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
         run: blood lint
+
+      # Projects that use Cardio may still be on an older Blood. These steps are in this job, not one
+      # of their own, so that the required check "test" covers them.
+      - name: Install Blood ${{ env.OLDER }}
+        id: older
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: blood toolchain install "$OLDER"
+
+      - name: Check with Blood ${{ env.OLDER }}
+        if: ${{ !cancelled() && steps.older.outcome == 'success' }}
+        run: BLOOD_TOOLCHAIN="$OLDER" blood check
+
+      - name: Test with Blood ${{ env.OLDER }}
+        if: ${{ !cancelled() && steps.older.outcome == 'success' }}
+        run: BLOOD_TOOLCHAIN="$OLDER" blood test --timeout 20 --skip-tag needs-blood-26

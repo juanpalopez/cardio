@@ -157,11 +157,14 @@ pub fn listen<S: ?Discard, R>(addr: std.sys.SocketAddr, mut cx: Cx<S, R>) -> Lis
 
 /// [[listen]] with options of your own, such as `reuse_port` to share a port between processes.
 pub fn listen_with<S: ?Discard, R>(addr: std.sys.SocketAddr, options: std.sys.ListenOptions, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    let fd = std.sys.Net.listen(addr, options)?
-    match try std.sys.Net.set_nonblocking(fd, true) {
-        .Ok(_) => Listener { id: add_sock(mut cx, move fd, true)? }
-        .Err(e) => { std.sys.Net.close_quiet(move fd); fail e }
-    }
+    listen_on(std.sys.Net.listen(addr, options)?, mut cx)?
+}
+
+/// Listens on a socket that was opened some other way: a Unix socket, or one that the program was started with. The
+/// loop closes it from now on, and it becomes non-blocking. If this fails, it is closed.
+pub fn listen_on<S: ?Discard, R>(move fd: std.os.Fd, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let Conn { id } = loose_conn(move fd)?.attach(mut cx)?
+    Listener { id }
 }
 
 /// The port it listens on.
@@ -345,6 +348,28 @@ pub fn Conn.detach<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) -> LooseConn 
 pub fn LooseConn.attach<S: ?Discard, R>(move l: LooseConn, mut cx: Cx<S, R>) -> Conn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
     let LooseConn { fd } = move l
     Conn { id: add_sock(mut cx, move fd, true)? }
+}
+
+/// A connection that was opened some other way, for a task to [[LooseConn.attach]]. It becomes non-blocking. If this
+/// fails, it is closed.
+pub fn loose_conn(move fd: std.os.Fd) -> LooseConn needs { std.sys.Net } fails { std.sys.IoError } {
+    match try std.sys.Net.set_nonblocking(fd, true) {
+        .Ok(_) => LooseConn { fd: move fd }
+        .Err(e) => { std.sys.Net.close_quiet(move fd); fail e }
+    }
+}
+
+/// Gives the socket away, for code that does its own reading and writing. It is still non-blocking.
+pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd {
+    let LooseConn { fd } = move l
+    move fd
+}
+
+/// Lets `look` see the socket, to ask for its port for example. Reading or writing there would confuse the loop.
+/// `std.os.peer_addr` and `std.os.set_option` are C calls: a package that uses them needs `ffi: Ffi {}`, and
+/// every `Dep` that leads to it `allow_ffi: true`.
+pub fn Conn.with_fd<T, S: ?Discard, R>(c: Conn, cx: Cx<S, R>, look: (std.os.Fd) -> T from {}) -> T from {} fails { std.sys.IoError } {
+    match cx.socks.all[place(cx, c.id)?].fd { .Some(fd) => look(fd), .None => fail no_socket() }
 }
 
 /// Closes the connection.

@@ -33,16 +33,13 @@ pub fn run_on<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.P
     step: (move S, mut Cx<S, R>) -> Step<S, R>,
     cancel: (move S, mut Cx<S, R>) -> (),
 ) -> R needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, Cancelled, Stuck } requires workers > 0 {
-    let n = std.num.max(std.num.min(workers, std.tasks.Tasks.width()), 1)
-    let pollers: Vec<Option<std.sys.Poller>> = []
-    match move (try open_team(n, mut pollers)) {
-        // Too few files left for a team. One worker does it, or tells what is wrong.
-        .Err(_) => { close_all(move pollers); run(move first, step, cancel)? }
-        .Ok(team) => {
-            defer drop_team(move team)
-            play_all(n, team, move pollers, move first, step, cancel)?
-        }
+    let team = team(workers, move first)
+    scope {
+        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..team.count() { all.push_linear(fork { team.work(i, step, cancel) }) }
+        for t in move all { t.join_ok() }
     }
+    team.end()?
 }
 
 priv fn close_all(move pollers: Vec<Option<std.sys.Poller>>) needs { std.sys.Poll } {
@@ -61,37 +58,80 @@ priv fn open_team(n: u64, mut pollers: Vec<Option<std.sys.Poller>>) -> Shared<Te
     new_team(move peers)
 }
 
-/// What each worker takes when it starts, and leaves when it ends.
-priv struct Desk<S, R> { pollers: Vec<Option<std.sys.Poller>>, first: Option<S>, ends: Vec<Played<R>> }
+/// The workers of a [[run_on]], for a library that starts their threads itself. It has to when `step` or
+/// `cancel` call functions that the library got as arguments: Blood lets a `fork` use those, but not a
+/// closure that is handed to [[run_on]].
+///
+///     let team = cardio.team(std.tasks.Tasks.width(), move first)
+///     scope {
+///         let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+///         for i in 0..team.count() { all.push_linear(fork { team.work(i, step, cancel) }) }
+///         for t in move all { t.join_ok() }
+///     }
+///     team.end()?
+pub struct Workers<S, R> { priv n: u64, priv team: Option<Shared<Team>>, priv boxes: Vec<Shared<Mutex<Vec<Mail<S, R>>>>>, priv desk: Mutex<Desk<S, R>> }
 
-priv fn play_all<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(
-    n: u64, team: Shared<Team>, move pollers: Vec<Option<std.sys.Poller>>, move first: S,
-    step: (move S, mut Cx<S, R>) -> Step<S, R>,
-    cancel: (move S, mut Cx<S, R>) -> (),
-) -> R needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, Cancelled, Stuck } {
+/// What each worker takes when it starts, and leaves when it ends.
+priv struct Desk<S, R> { pollers: Vec<Option<std.sys.Poller>>, first: Option<S>, ends: Vec<Played<R>>, begun: Vec<bool> }
+
+priv fn each_worker_runs_once(ok: bool) requires ok {}
+
+/// Up to `workers` workers, but no more than `std.tasks.Tasks.width()`, and one if the system has too few
+/// file handles left. Worker 0 starts with `first`. Have every worker run with [[Workers.work]], then call
+/// [[Workers.end]].
+pub fn team<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(workers: u64, move first: S) -> Workers<S, R>
+    needs { std.sys.Poll, std.tasks.Tasks } requires workers > 0 {
+    let n = std.num.max(std.num.min(workers, std.tasks.Tasks.width()), 1)
+    let pollers: Vec<Option<std.sys.Poller>> = []
+    let opened: Option<Shared<Team>> = match move (try open_team(n, mut pollers)) {
+        .Ok(t) => .Some(move t)
+        // One worker does it as in a plain run, or tells what is wrong.
+        .Err(_) => { close_all(std.mem.replace(mut pollers, [])); n = 1; .None }
+    }
     let boxes = Vec.new_linear<Shared<Mutex<Vec<Mail<S, R>>>>>()
     for _ in 0..n { boxes.push_linear(Shared.new_mutex<Vec<Mail<S, R>>>(Vec.new_linear<Mail<S, R>>())) }
-    let desk = Mutex.new(Desk<S, R> { pollers: move pollers, first: .Some(move first), ends: [] })
-    scope {
-        let all = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for i in 0..n {
-            all.push_linear(fork {
-                let (poller, mine) = desk.with { mut d =>
-                    let f: Option<S> = if i == 0 { std.mem.replace(mut d.first, .None) } else { .None }
-                    (std.mem.replace(mut d.pollers[i], .None), move f)
-                }
-                let cx = team.with { t => new_cx<S, R>(t.peers[i].run, t.peers[0].run, i.to_u32(), n.to_u32(), t.peers[i].letters.share()) }
-                match move poller { .Some(p) => cx.poller.push(move p), .None => { assert false } }
-                cx.team.push_linear(team.share())
-                for _ in 0..n { cx.out.push_linear(Vec.new_linear<Mail<S, R>>()) }
-                let end = play(move cx, move mine, step, cancel, { mut cx => trade_mail(mut cx, boxes) })
-                desk.with { mut d => d.ends.push(move end) }
-            })
-        }
-        for t in move all { t.join_ok() }
+    Workers<S, R> { n, team: move opened, boxes: move boxes, desk: Mutex.new(Desk<S, R> { pollers: move pollers, first: .Some(move first), ends: [], begun: Vec.filled(n, false) }) }
+}
+
+/// How many workers there are.
+pub fn Workers.count<S: ?Discard, R>(w: Workers<S, R>) -> u64 { w.n }
+
+/// Runs worker `at` on this thread until the first task has ended. Call it once for each worker from 0 to
+/// [[Workers.count]] - 1, each in its own `fork`: one that is called after another has to return first would
+/// never start, and the first would wait for ever.
+pub fn Workers.work<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(
+    w: Workers<S, R>, at: u64,
+    step: (move S, mut Cx<S, R>) -> Step<S, R>,
+    cancel: (move S, mut Cx<S, R>) -> (),
+) needs { std.sys.Poll, std.sys.Clock } requires at < w.n {
+    let (poller, mine) = w.desk.with { mut d =>
+        each_worker_runs_once(!d.begun[at])
+        d.begun[at] = true
+        let f: Option<S> = if at == 0 { std.mem.replace(mut d.first, .None) } else { .None }
+        let p: Option<std.sys.Poller> = if at < d.pollers.len() { std.mem.replace(mut d.pollers[at], .None) } else { .None }
+        (move p, move f)
     }
+    let cx = match w.team {
+        .Some(team) => {
+            let cx = team.with { t => new_cx<S, R>(t.peers[at].run, t.peers[0].run, at.to_u32(), t.peers.len().to_u32(), t.peers[at].letters.share()) }
+            cx.team.push_linear(team.share())
+            move cx
+        }
+        .None => { let run = std.sync.next_unique_id().to_u32(); new_cx<S, R>(run, run, 0, 1, new_letters()) }
+    }
+    match move poller { .Some(p) => cx.poller.push(move p), .None => () }
+    for _ in 0..w.n { cx.out.push_linear(Vec.new_linear<Mail<S, R>>()) }
+    let end = play(move cx, move mine, step, cancel, { mut cx => trade_mail(mut cx, w.boxes) })
+    w.desk.with { mut d => d.ends.push(move end) }
+}
+
+/// The result of the first task, once every [[Workers.work]] has returned. It fails as [[run_on]] does.
+pub fn Workers.end<S: std.Storable + std.Portable + ?Discard, R: std.Storable + std.Portable>(move w: Workers<S, R>) -> R needs { std.sys.Poll } fails { std.sys.IoError, Cancelled, Stuck } {
+    let Workers { team, boxes, desk, .. } = move w
+    match move team { .Some(t) => drop_team(move t), .None => () }
     for b in move boxes { Shared.release_mutex_with(move b) { move v => for m in move v { never(move m) } } }
-    let Desk { first: left, ends, .. } = Mutex.into_inner(move desk)
+    let Desk { first: left, ends, pollers } = Mutex.into_inner(move desk)
+    close_all(move pollers)
     match move left { .Some(s) => never(move s), .None => () }
     let out: Option<R> = .None
     let error: Option<std.sys.IoError> = .None

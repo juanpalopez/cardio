@@ -1,0 +1,114 @@
+/// How a library runs tasks that its users write: `run_all` runs a list of them on all CPUs and adds up
+/// their results. `main` is a program that uses it.
+namespace batch
+
+// ---- the library ----
+
+/// The library's tasks. `H` is the user's task type, which the library knows nothing about.
+pub enum Task<H> {
+    Start { all: Vec<H> }
+    Add { waits: Vec<cardio.Join>, sum: u64 }
+    Theirs { h: H }
+}
+
+/// Runs `all`, each task on the next CPU. `step` and `cancel` are the user's.
+pub fn run_all<H: std.Storable + std.Portable + ?Discard>(
+    move all: Vec<H>,
+    step: (move H, mut cardio.Cx<Task<H>, u64>) -> cardio.Step<H, u64> from {},
+    cancel: (move H, mut cardio.Cx<Task<H>, u64>) -> (),
+) -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let team = cardio.team<Task<H>, u64>(std.tasks.Tasks.width(), Task<H>.Start { all: move all })
+    scope {
+        let threads = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..team.count() {
+            threads.push_linear(fork {
+                team.work(i, { move t, mut cx => task_step(move t, mut cx, step) }, { move t, mut cx => task_cancel(move t, mut cx, cancel) })
+            })
+        }
+        for t in move threads { t.join_ok() }
+    }
+    team.end()?
+}
+
+fn task_step<H: std.Storable + ?Discard>(
+    move t: Task<H>, mut cx: cardio.Cx<Task<H>, u64>, step: (move H, mut cardio.Cx<Task<H>, u64>) -> cardio.Step<H, u64> from {},
+) -> cardio.Step<Task<H>, u64> {
+    match move t {
+        .Start { all } => {
+            let waits = Vec.new_linear<cardio.Join>()
+            for h in move all {
+                let worker = cx.next_worker()
+                waits.push_linear(cardio.join(cx.spawn_on(worker, Task<H>.Theirs { h: move h })))
+            }
+            add(move waits, 0, mut cx)
+        }
+        .Add { waits, sum } => add(move waits, sum, mut cx)
+        // The user's step, inside the library's.
+        .Theirs { h } => match move step(move h, mut cx) {
+            .Wait(h) => .Wait(.Theirs { h: move h })
+            .Done(n) => .Done(n)
+        }
+    }
+}
+
+fn add<H: std.Storable + ?Discard>(move waits: Vec<cardio.Join>, sum: u64, mut cx: cardio.Cx<Task<H>, u64>) -> cardio.Step<Task<H>, u64> {
+    let all = sum
+    while (try waits.pop_linear()) is .Ok(w) {
+        match try cardio.join_step(move w, mut cx) {
+            .Ok(.Done(n)) => { all += n }
+            .Ok(.Wait(w)) => { waits.push_linear(move w); return .Wait(.Add { waits: move waits, sum: all }) }
+            .Err(_) => ()
+        }
+    }
+    for w in move waits { cardio.join_cancel(move w, mut cx) }
+    .Done(all)
+}
+
+fn task_cancel<H: std.Storable + ?Discard>(move t: Task<H>, mut cx: cardio.Cx<Task<H>, u64>, cancel: (move H, mut cardio.Cx<Task<H>, u64>) -> ()) {
+    match move t {
+        .Start { all } => { for h in move all { cancel(move h, mut cx) } }
+        .Add { waits, .. } => { for w in move waits { cardio.join_cancel(move w, mut cx) } }
+        .Theirs { h } => cancel(move h, mut cx)
+    }
+}
+
+// ---- a program that uses it ----
+
+/// Its tasks, which only wait a little.
+pub linear struct Ask { priv id: u64, priv nap: cardio.Sleep }
+
+fn ask_step<S: std.Storable + ?Discard, R: std.Storable>(move a: Ask, prices: Vec<u64>, mut cx: cardio.Cx<S, R>) -> cardio.Step<Ask, u64> needs { std.sys.Clock } {
+    let Ask { id, nap } = move a
+    match move cardio.sleep_step(move nap, mut cx) {
+        .Wait(nap) => .Wait(Ask { id, nap: move nap })
+        .Done(_) => .Done(prices[id])
+    }
+}
+
+fn total(prices: Vec<u64>) -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let asks = Vec.new_linear<Ask>()
+    for id in 0..prices.len() { asks.push_linear(Ask { id, nap: cardio.sleep(std.time.millis(50)) }) }
+    run_all(
+        move asks,
+        { move a, mut cx => ask_step(move a, prices, mut cx) },
+        { move a, mut cx => { let Ask { nap, .. } = move a; cardio.sleep_cancel(move nap, mut cx) } },
+    )?
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    provide { std.tasks.PoolTasks } { std.sys.Stdio.write_out("${total([3, 4, 5])?}\n")? }
+}
+
+test "a library runs its user's tasks on all CPUs" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let prices: Vec<u64> = []
+        for i in 0..1000u64 { prices.push(i) }
+        assert total(prices)? == 499_500
+    }
+}
+
+test "a library runs its user's tasks on one thread with a virtual clock" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.tasks.Tasks.Deterministic } {
+        assert total([1, 2, 3])? == 6
+    }
+}
