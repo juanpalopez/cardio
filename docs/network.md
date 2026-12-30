@@ -20,6 +20,9 @@ Cardio has TCP: servers, clients, reading and writing. Each socket is watched by
 | `c.shutdown_write(cx)?` | Tells the peer that no more data will come. You can still read |
 | `l.close(mut cx)`, `c.close(mut cx)` | Closes it |
 | `c.detach(mut cx)?`, then `loose.attach(mut cx)?` | Moves a connection to [another worker](workers.md#connections) |
+| `cardio.listen_on(move fd, mut cx)?`, `cardio.loose_conn(move fd)?` | Takes over a socket that was opened some other way: a `Listener`, or a connection to `attach` |
+| `c.detach(mut cx)?.into_fd()` | Gives the socket away, still non-blocking |
+| `c.with_fd(cx, { fd => .. })?` | Lets a function see the socket, to ask for its port for example |
 
 Addresses are `std.sys.SocketAddr`: `SocketAddr.localhost(7979)`, `SocketAddr.parse("192.168.1.5:80")?`, and `SocketAddr.unspecified(80)` to listen on every IPv4 address of the machine.
 
