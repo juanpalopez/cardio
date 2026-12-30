@@ -313,3 +313,14 @@ test "a file that isn't text, or can't be read, isn't replaced either" {
         assert by_hand(files) == ["$at/old.ablood", "$at/folder.ablood", "$at/empty.ablood"]
     }
 }
+
+test "a condition doesn't decide the type of an `if`" {
+    let ends = "\n    await cardio.sleep(std.time.millis(1))\n    m.to_u64()"
+    refused("    let k: u64 = 3\n    let m = if k > 0 { std.num.parse_u64(\"1\") ?? 100 } else { 100 }$ends", 2, "write its type")
+    refused("    let k: u64 = 3\n    let m = match k > 0 { true => 1, _ => 2 }$ends", 2, "write its type")
+    // One side tells it.
+    for (value, ty) in [("if k > 0 { k } else { 100 }", "u64"), ("if k > 0 { 100 } else if k == 0 { 5 } else { k }", "u64"), ("if k > 0 { true } else { false }", "bool"), ("k > 0", "bool")] {
+        let made = translate("$HEAD    let k: u64 = 3\n    let m = $value$ends\n}\n", [])?
+        assert made.contains("m: $ty")
+    }
+}

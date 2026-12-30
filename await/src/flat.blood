@@ -19,6 +19,9 @@ fn type_of(p: Plan, value: str) -> str {
         for l in p.locals { if l.name == t { return if l.ty.is_empty() && l.guess != "?" { l.guess.clone() } else { l.ty.clone() } } }
         return ""
     }
+    if starts_word(t, "if") { return type_of_if(p, t) }
+    // An operator inside of these says nothing about what they give.
+    if t.byte(0) == '{' || ["match", "loop", "try", "for", "while"].any({ w => starts_word(t, w) }) { return "" }
     if t.byte(0) == '"' { return if closing_quote(t) { "str" } else { "" } }
     if find_top(t, " ?? ", 0) is .Some(k) {
         let left = type_of(p, t[0..k].clone())
@@ -41,6 +44,20 @@ fn type_of(p: Plan, value: str) -> str {
     if t.ends_with(".len()") { return "u64" }
     if waits { answer(p, state_of(p, t)).ret } else { state_of(p, t) }
 }
+/// The type of `if .. { a } else { b }`, which `a` or `b` tells when it is a single expression.
+fn type_of_if(p: Plan, t: str) -> str {
+    let open = find_top(t, "{", 0) ?? return ""
+    let end = closing(t, open) ?? return ""
+    // A pattern may give a name another type than it has outside.
+    if find_top(t[0..open].clone(), " is ", 0) is .Some(_) { return "" }
+    let one = arm_type(p, t[open + 1..end].clone())
+    let rest = tail(t, end + 1).trim()
+    if !one.is_empty() || !rest.starts_with("else ") { return one }
+    let other = tail(rest, 5).trim()
+    if starts_word(other, "if") { return type_of_if(p, other) }
+    if other.starts_with("{") && (closing(other, 0) ?? 0) + 1 == other.len() { arm_type(p, other[1..other.len() - 1].clone()) } else { "" }
+}
+fn arm_type(p: Plan, code: str) -> str { if code.contains(";") || code.contains("\n") { "" } else { type_of(p, code.trim()) } }
 /// `T` of `Result<T, E>`.
 fn split_type(t: str) -> str {
     let depth: u64 = 0
