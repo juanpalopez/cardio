@@ -13,7 +13,11 @@ cd "$tmp"
 blood new greet > /dev/null
 cd greet
 blood pkg add "file://$here" --rev "$commit" --name cardio --caps Clock,Net,Scheduler
-sh "$tmp"/pkgs/*/install-await.sh
+# Another package with a script of that name must not get to run.
+mkdir -p "$tmp/pkgs/0000"
+echo 'echo "ran the script of another package"; exit 1' > "$tmp/pkgs/0000/install-await.sh"
+# The command from README.md.
+eval "$(grep 'install-await.sh"$' "$here/README.md")"
 rm main.blood
 cp "$here/examples/greet/main.ablood" .
 for _ in 1 2; do # the second run finds the translator built
