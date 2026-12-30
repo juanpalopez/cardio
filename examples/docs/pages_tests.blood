@@ -1,8 +1,8 @@
 /// Keeps the pages and these programs the same.
 namespace docs.tests
 
-const PAGES: [str; 11] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/network.md", "docs/channels.md", "docs/blocking.md", "docs/workers.md", "docs/await.md", "docs/testing.md", "docs/tokio.md"]
-const PROGRAMS: [str; 10] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood", "crawl.blood", "lines.blood", "primes.blood", "../echo/main.blood", "../await/main.blood", "../await/handlers.ablood"]
+const PAGES: [str; 12] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/network.md", "docs/channels.md", "docs/blocking.md", "docs/workers.md", "docs/libraries.md", "docs/await.md", "docs/testing.md", "docs/tokio.md"]
+const PROGRAMS: [str; 14] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood", "crawl.blood", "lines.blood", "primes.blood", "batch.blood", "../echo/main.blood", "../await/main.ablood", "../greet/main.ablood", "../greet/main_tests.ablood", "../../await/tests/program/main.ablood", "../../await/tests/program/lib/lib.ablood"]
 
 test "every piece of Blood code in the pages is in a program here" {
     provide { std.sys.SystemFs } {

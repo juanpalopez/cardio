@@ -1,3 +1,3 @@
 {
-  "affine": ["cardio.Step", "cardio.Cell", "cardio.Either", "cardio.Side", "cardio.Outcome", "cardio.Mail"]
+  "affine": ["cardio.Step", "cardio.Cell", "cardio.Either", "cardio.Side", "cardio.Outcome", "cardio.Mail", "cardio.Task"]
 }

@@ -41,7 +41,7 @@ priv fn new_cx<S: ?Discard, R>(run: u32, group: u32, worker: u32, workers: u32, 
         ready: new_queue(), cancels: [], timers: new_timers(), poller: [], socks: new_socks(), turns: 0,
         letters: move letters, team: Vec.new_linear<Shared<Team>>(), crew: new_crew(workers),
         worker, workers, turn: worker, out: Vec.new_linear<Vec<Mail<S, R>>>(), sent: 0, mail: false,
-        homes: [], free_homes: [], guests: std.Map.new<u64, u32>(), away: 0, stopping: false, home: false,
+        homes: [], free_homes: [], guests: std.Map.new<u64, u32>(), away: 0, kids: std.Map.new<u32, Kids>(), stopping: false, home: false,
     }
 }
 

@@ -1,34 +1,34 @@
 /// Turns `async fn` and `await` into step functions for Cardio.
 ///
-/// `cardio_await handlers.ablood`: writes `handlers.blood` beside it. Name more files to translate several,
-/// and `.blood` files whose waits the handlers call. `--check` writes nothing and fails when a
-/// translation is missing or old.
+/// [[translate_all]] does it for one program, and `auto.blood` writes what goes around its functions.
 namespace cardio_await
 
 /// A file on its way through the translator. `space`: its namespace. `gaps`: the text before each function and
-/// after the last. `stops`: what the cancel function of each needs.
-pub struct Unit { space: str, sigs: Vec<Sig>, gaps: Vec<Vec<str>>, fns: Vec<AsyncFn>, plans: Vec<Plan>, stops: Vec<Vec<str>> }
+/// after the last. `stops`: what the cancel function of each needs. `group`: its `async enum`s and their lines; a
+/// line `async enum 0` in the gaps stands for the first.
+pub struct Unit { space: str, sigs: Vec<Sig>, gaps: Vec<Vec<str>>, fns: Vec<AsyncFn>, plans: Vec<Plan>, stops: Vec<Vec<str>>, auto: Option<Auto>, group: Vec<(Group, u64)> }
 
-/// Reads a file and cuts its functions into states.
-fn read(source: str, known: Vec<Sig>) -> Unit fails { Bad } {
+/// Reads a file and cuts its functions into states. `auto`: for files without a `tasks` line.
+fn read(source: str, known: Vec<Sig>, auto: Option<Auto>) -> Unit fails { Bad } {
     let r = Reader { lines: source.split("\n"), at: 0 }
     let sigs = cardio_sigs()
     for s in known { sigs.push(s.clone()) }
     signatures(r.lines, "", mut sigs)
-    let u = Unit { space: space_of(r.lines), sigs: move sigs, gaps: [[]], fns: [], plans: [], stops: [] }
+    let own = space_of(r.lines)
+    if auto is .Some(a) { fit(mut sigs, own, a) }
+    let u = Unit { space: own.clone(), sigs: move sigs, gaps: [[]], fns: [], plans: [], stops: [], auto: auto.clone(), group: [] }
     let cx = ""
     // Inside a `"""` string every line is kept as it is.
     let within = false
     while r.at < r.lines.len() {
         let l = r.lines[r.at].clone()
-        let ends = (l.split("\"\"\"").len() - 1) % 2 == 1 && (within || marks(l).long)
-        if within || ends {
+        if quoted(l, mut within) {
             r.at += 1
-            if ends { within = !within }
             u.gaps[u.gaps.len() - 1].push(move l)
             continue
         }
         if l.starts_with("async fn ") || l.starts_with("pub async fn ") {
+            if auto is .Some(a) { cx = if a.program.contains("$own.${async_name(l)}") { cx_of(a, own) } else { ANY_CX } }
             if cx.is_empty() { fail Bad { line: r.at + 1, why: "say what the program's tasks are above the first `async fn`: `tasks Job -> str`, with your own task and result types" } }
             let f = async_fn(mut r)?
             u.plans.push(plan(f, cx, u.sigs)?)
@@ -37,8 +37,17 @@ fn read(source: str, known: Vec<Sig>) -> Unit fails { Bad } {
             u.gaps.push([])
             continue
         }
+        if l.starts_with("async enum ") || l.starts_with("pub async enum ") {
+            if auto is .None { fail Bad { line: r.at + 1, why: "an `async enum` works in files without a `tasks` line" } }
+            if group_at(r.lines, r.at, own)? is .Some(g) {
+                u.gaps[u.gaps.len() - 1].push("async enum ${u.group.len()}")
+                u.group.push((g.0.clone(), r.at + 1))
+                r.at += g.1
+            }
+            continue
+        }
         r.at += 1
-        if l.starts_with("tasks ") {
+        if auto is .None && l.starts_with("tasks ") {
             let arrow = l.find(" -> ") ?? fail Bad { line: r.at, why: "write `tasks Job -> str`, with your own task and result types" }
             if !cx.is_empty() { fail Bad { line: r.at, why: "a file has one `tasks` line" } }
             cx = "cardio.Cx<${l[6..arrow].clone().trim()}, ${tail(l, arrow + 4).trim()}>"
@@ -52,7 +61,10 @@ fn read(source: str, known: Vec<Sig>) -> Unit fails { Bad } {
 /// Works out what cancelling each function needs. That depends on the functions it waits for, which may
 /// be in other files and wait for each other.
 fn settle_stops(mut units: Vec<Unit>) {
-    for i in 0..units.len() { for k in 0..units[i].fns.len() { tell(mut units, i, k, []) } }
+    for i in 0..units.len() {
+        for k in 0..units[i].fns.len() { tell(mut units, i, units[i].fns[k].name.clone(), []) }
+        for g in units[i].group.clone() { tell(mut units, i, fn_name(g.0.name), []) }
+    }
     let changed = true
     while changed {
         changed = false
@@ -60,15 +72,20 @@ fn settle_stops(mut units: Vec<Unit>) {
             for k in 0..units[i].fns.len() {
                 units[i].plans[k].sigs = units[i].sigs.clone()
                 let now = cancel_needs(units[i].fns[k], units[i].plans[k])
-                if now != units[i].stops[k] { tell(mut units, i, k, now); units[i].stops[k] = move now; changed = true }
+                if now != units[i].stops[k] { tell(mut units, i, units[i].fns[k].name.clone(), now); units[i].stops[k] = move now; changed = true }
+            }
+            for g in units[i].group.clone() {
+                let now: Vec<str> = []
+                for f in g.0.of { add_all(mut now, needs_of(units[i].sigs, "${f}_cancel")) }
+                let name = fn_name(g.0.name)
+                if now != needs_of(units[i].sigs, "${name}_cancel") { tell(mut units, i, name, now); changed = true }
             }
         }
     }
     for i in 0..units.len() { for k in 0..units[i].fns.len() { units[i].plans[k].sigs = units[i].sigs.clone() } }
 }
-/// Tells every file what cancelling function `k` of file `i` needs.
-fn tell(mut units: Vec<Unit>, i: u64, k: u64, needs: Vec<str>) {
-    let name = units[i].fns[k].name.clone()
+/// Tells every file what cancelling `name` of file `i` needs.
+fn tell(mut units: Vec<Unit>, i: u64, name: str, needs: Vec<str>) {
     let space = units[i].space.clone()
     for j in 0..units.len() {
         if units[j].space == space { set_stop(mut units[j].sigs, name, needs) }
@@ -76,8 +93,10 @@ fn tell(mut units: Vec<Unit>, i: u64, k: u64, needs: Vec<str>) {
     }
 }
 
+/// How every translation starts.
+const WRITTEN: str = "// Written by cardio_await"
 fn write(mut u: Unit) -> str fails { Bad } {
-    let out: Vec<str> = ["// Written by cardio_await. Edit the .ablood file instead."]
+    let out: Vec<str> = ["$WRITTEN. Edit the .ablood file instead."]
     for i in 0..u.fns.len() {
         // A doc comment right above belongs to the function that makes the wait.
         let docs = u.gaps[i].len()
@@ -87,6 +106,12 @@ fn write(mut u: Unit) -> str fails { Bad } {
     }
     for l in u.gaps[u.fns.len()] { out.push(l.clone()) }
     out.push("")
+    if u.auto is .Some(a) {
+        for i in 0..u.group.len() {
+            let code = std.text.join(group_code(u.group[i].0, a, u.sigs, u.group[i].1)?, "\n")
+            for k in 0..out.len() { if out[k] == "async enum $i" { out[k] = code.clone() } }
+        }
+    }
     std.text.join(out, "\n")
 }
 fn set_stop(mut sigs: Vec<Sig>, name: str, needs: Vec<str>) {
@@ -97,53 +122,270 @@ fn space_of(lines: Vec<str>) -> str {
     for l in lines { if l.starts_with("namespace ") { return tail(l, 10).trim() } }
     ""
 }
+/// `ty` without `own.` before names of types.
+fn short(ty: str, own: str) -> str {
+    let out = ""
+    let done: u64 = 0
+    let from: u64 = 0
+    while (try ty.find_from("$own.", from)) is .Ok(at) {
+        from = at + own.len() + 1
+        if from >= ty.len() || ty.byte(from) < 'A' || ty.byte(from) > 'Z' || at > 0 && (is_word(ty.byte(at - 1)) || ty.byte(at - 1) == '.') { continue }
+        out.push(ty[done..at].clone())
+        done = from
+    }
+    out.push(tail(ty, done))
+    move out
+}
 /// The functions declared in `others`, spelled as `source` has to call them.
 pub fn known_from(source: str, others: Vec<str>) -> Vec<Sig> {
     let own = space_of(source.split("\n"))
-    let out: Vec<Sig> = []
+    let all: Vec<Sig> = []
     for text in others {
         let lines = text.split("\n")
         let space = space_of(lines)
-        signatures(lines, if space == own { "" } else { "$space." }, mut out)
+        signatures(lines, if space == own { "" } else { "$space." }, mut all)
+    }
+    // A file calls its own types by their short names.
+    all.map({ s => Sig { name: s.name.clone(), generics: s.generics.clone(), params: s.params.map({ t => short(t, own) }), ret: short(s.ret, own), needs: s.needs.clone(), fails: s.fails.map({ t => short(t, own) }) } })
+}
+
+/// A file to translate or to read headers from. The text that comes out of [[translate_all]] has the same path.
+pub struct File { path: str, text: str }
+/// A refusal in a file. Line 0 stands for the whole file.
+pub struct Refusal { path: str, line: u64, why: str }
+
+/// Translates the `.ablood` files of one program. The other files only tell what their functions take and give.
+pub fn translate_all(files: Vec<File>) -> (Vec<File>, Vec<Refusal>) {
+    let out: Vec<File> = []
+    let bad: Vec<Refusal> = []
+    let units: Vec<Unit> = []
+    let from: Vec<str> = []
+    let texts = files.map({ f => f.text.clone() })
+    let mine = files.map({ f => f.path.ends_with(".ablood") })
+    let auto: Option<Auto> = .None
+    let main_in: Option<u64> = .None
+    // One `tasks` line, and the program's tasks are written by hand.
+    if !sources(files, texts).any({ t => has_tasks_line(t) }) {
+        let a = Auto { home: "", started: [], program: [], group: [] }
+        let known: Vec<Vec<Sig>> = []
+        for i in 0..files.len() {
+            if mine[i] {
+                match try groups_of(texts[i]) {
+                    .Ok(gs) => { for g in gs { a.group.push(g.clone()) } }
+                    .Err(b) => bad.push(Refusal { path: files[i].path.clone(), line: b.line, why: b.why.clone() })
+                }
+                let lines = texts[i].split("\n")
+                for k in 0..lines.len() {
+                    if async_name(lines[k]) != "main" { continue }
+                    if main_in is .Some(_) { bad.push(Refusal { path: files[i].path.clone(), line: k + 1, why: "there is an `async fn main` already" }) }
+                    main_in = .Some(i)
+                    lines[k] = lines[k].replace("async fn main(", "async fn async_main(")
+                }
+                texts[i] = std.text.join(lines, "\n")
+            }
+        }
+        for i in 0..files.len() {
+            let sigs = cardio_sigs()
+            if mine[i] { for s in known_from(texts[i], others(texts, i)) { sigs.push(s.clone()) }; signatures(texts[i].split("\n"), "", mut sigs) }
+            known.push(move sigs)
+        }
+        if main_in is .Some(i) { a.home = space_of(texts[i].split("\n")) } else { a.home = home_of(files, texts, known) }
+        let seen = false
+        for i in 0..files.len() { if mine[i] && !files[i].path.ends_with("_tests.ablood") && space_of(texts[i].split("\n")) == a.home { seen = true } }
+        if seen { for i in 0..files.len() { if mine[i] && files[i].path.ends_with("_tests.ablood") {
+            let lines = texts[i].split("\n")
+            for l in lines { if !async_name(l).is_empty() { a.hidden.push("${space_of(lines)}.${async_name(l)}") } }
+        } } }
+        for i in 0..files.len() {
+            if !mine[i] { continue }
+            match try rewrite(texts[i], a.home, known[i], files[i].path.ends_with("_tests.ablood"), mut a) {
+                .Ok(t) => { texts[i] = move t }
+                .Err(b) => bad.push(Refusal { path: files[i].path.clone(), line: b.line, why: b.why.clone() })
+            }
+        }
+        if main_in is .Some(_) { note(mut a, a.home.clone(), "async_main", "run") }
+        // Waits written by hand for this program's tasks tie their callers to it too.
+        for i in 0..files.len() { if !mine[i] {
+            let sigs: Vec<Sig> = []
+            signatures(texts[i].split("\n"), "", mut sigs)
+            for s in sigs { if s.name.ends_with("_step") && s.params.len() == 2 && s.params[1].contains("AsyncTask") { add(mut a.program, "${space_of(texts[i].split("\n"))}.${s.name[0..s.name.len() - 5].clone()}") } }
+        } }
+        spread(sources(files, texts), mut a)
+        auto = .Some(move a)
+    }
+    if !bad.is_empty() { return (move out, move bad) }
+    for i in 0..files.len() {
+        if !mine[i] { continue }
+        match try read(texts[i], known_from(texts[i], others(texts, i)), auto) {
+            .Ok(u) => { units.push(move u); from.push(files[i].path.clone()) }
+            .Err(b) => bad.push(Refusal { path: files[i].path.clone(), line: b.line, why: b.why.clone() })
+        }
+    }
+    // Without one of the files, the others could come out wrong.
+    if !bad.is_empty() { return (move out, move bad) }
+    settle_stops(mut units)
+    let home = home_unit(units, from, files, main_in, auto)
+    // What only tests need goes into the first test file, unless there are only tests.
+    if home is .Some(h) && from[h].ends_with("_tests.ablood") && auto is .Some(was) {
+        let a = was.clone()
+        for i in 0..a.started.len() { a.started[i].how = a.started[i].how.map({ w => w.replace("check", "run") }) }
+        auto = .Some(move a)
+    }
+    let tests: Option<u64> = .None
+    if auto is .Some(a) { for i in 0..units.len() { if tests is .None && units[i].space == a.home && from[i].ends_with("_tests.ablood") && home != .Some(i) { tests = .Some(i) } } }
+    for i in 0..units.len() {
+        let here = home == .Some(i)
+        match try finish(mut units[i], if here || tests == .Some(i) { auto } else { .None }, texts, main_in is .Some(_), !here) {
+            .Ok(text) => out.push(File { path: from[i].clone(), text })
+            .Err(b) => bad.push(Refusal { path: from[i].clone(), line: b.line, why: b.why.clone() })
+        }
+    }
+    (move out, move bad)
+}
+/// The texts of the files that are translated.
+fn sources(files: Vec<File>, texts: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..files.len() { if files[i].path.ends_with(".ablood") { out.push(texts[i].clone()) } }
+    move out
+}
+fn others(texts: Vec<str>, i: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for k in 0..texts.len() { if k != i { out.push(texts[k].clone()) } }
+    move out
+}
+/// The namespace of the first file that starts or runs a task, tests last: a program can't see what its tests declare.
+fn home_of(files: Vec<File>, texts: Vec<str>, known: Vec<Vec<Sig>>) -> str {
+    for tests in [false, true] {
+        for i in 0..files.len() {
+            if !files[i].path.ends_with(".ablood") || files[i].path.ends_with("_tests.ablood") != tests { continue }
+            let probe = Auto { home: "x_", started: [], program: [], group: [] }
+            let _ = (try rewrite(texts[i], "x_", known[i], false, mut probe)) is .Ok(_)
+            if !probe.started.is_empty() { return if tests { first_space(files, texts) } else { space_of(texts[i].split("\n")) } }
+        }
+    }
+    ""
+}
+fn first_space(files: Vec<File>, texts: Vec<str>) -> str {
+    let out = ""
+    for tests in [true, false] { for i in 0..files.len() { if files[i].path.ends_with(".ablood") && files[i].path.ends_with("_tests.ablood") == tests { out = space_of(texts[i].split("\n")); break } } }
+    move out
+}
+/// The unit that gets the generated code: the one with `main`, or the first of the home namespace that isn't a test.
+fn home_unit(units: Vec<Unit>, from: Vec<str>, files: Vec<File>, main_in: Option<u64>, auto: Option<Auto>) -> Option<u64> {
+    let a = auto ?? return .None
+    if a.started.is_empty() { return .None }
+    if main_in is .Some(m) { for i in 0..from.len() { if from[i] == files[m].path { return .Some(i) } } }
+    for tests in [false, true] { for i in 0..units.len() { if units[i].space == a.home && from[i].ends_with("_tests.ablood") == tests { return .Some(i) } } }
+    .None
+}
+priv fn finish(mut u: Unit, auto: Option<Auto>, texts: Vec<str>, has_main: bool, tests: bool) -> str fails { Bad } {
+    let more = match auto { .Some(a) => program_code(a, u.sigs, texts, has_main, tests)?, .None => [] }
+    let text = write(mut u)?
+    if more.is_empty() { return move text }
+    "$text\n${std.text.join(more, "\n")}\n"
+}
+
+const HELP: str = "Translates `async fn` and `await` into plain Blood, for the Cardio library.
+
+  cardio-await                    translate every .ablood file in this folder and those below
+  cardio-await run app.main       translate them, then call `blood run app.main`; so do build, test, check and lint
+  cardio-await A.ablood B.blood   translate only these files; of a .blood file it only reads the headers
+  cardio-await --check [FILES]    write nothing, and fail when a translation is missing or old"
+
+/// The files below `dir`, by package: `pkg` is the folder of the nearest `package.blood`.
+fn walk(dir: str, pkg: str, mut out: Vec<(str, File)>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let all = std.sys.Fs.list(dir)?
+    all.sort_by({ a, b => a.name.cmp(b.name) })
+    let mine = if all.any({ e => e.name == "package.blood" }) { dir.clone() } else { pkg.clone() }
+    for e in all {
+        if e.name.starts_with(".") { continue }
+        let path = if dir == "." { e.name.clone() } else { "$dir/${e.name}" }
+        if e.kind is .Dir { walk(path, mine, mut out)? }
+        if !(e.kind is .File) || e.name == "package.blood" || !(e.name.ends_with(".ablood") || e.name.ends_with(".blood")) { continue }
+        out.push((mine.clone(), File { text: std.sys.Fs.read_text(path)?, path: move path }))
+    }
+}
+/// `x.ablood` -> `x.blood`.
+fn target(path: str) -> str { "${path[0..path.len() - 7].clone()}.blood" }
+
+/// The files of `done` whose translation would replace something a person wrote.
+fn by_hand(done: Vec<File>) -> Vec<str> needs { std.sys.Fs } {
+    let out: Vec<str> = []
+    for f in done {
+        let old: Option<str> = try std.sys.Fs.read_text(target(f.path))
+        if old is .Some(o) && !o.starts_with(WRITTEN) { out.push(f.path.clone()) }
     }
     move out
 }
 
-pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
-    let paths: Vec<str> = []
-    let check = false
-    for a in std.os.args() { if a == "--check" { check = true } else { paths.push(a.clone()) } }
-    if !paths.any({ p => p.ends_with(".ablood") }) {
-        std.sys.Stdio.eprintln("usage: cardio_await [--check] FILE.ablood .. [FILE.blood ..]")
-        std.sys.Process.exit(2)
-    }
-    let texts: Vec<str> = []
-    for p in paths { texts.push(std.sys.Fs.read_text(p)?) }
-    let units: Vec<Unit> = []
-    let from: Vec<str> = []
-    let bad = false
-    for i in 0..paths.len() {
-        if !paths[i].ends_with(".ablood") { continue }
-        let others: Vec<str> = []
-        for k in 0..paths.len() { if k != i { others.push(texts[k].clone()) } }
-        match try read(texts[i], known_from(texts[i], others)) {
-            .Ok(u) => { units.push(move u); from.push(paths[i].clone()) }
-            .Err(b) => { bad = true; std.sys.Stdio.eprintln("${paths[i]}:${b.line}: ${b.why}") }
-        }
-    }
-    // Without one of the files, the others could come out wrong.
-    if bad { std.sys.Process.exit(1) }
-    settle_stops(mut units)
-    for i in 0..units.len() {
-        let to = "${from[i][0..from[i].len() - 7].clone()}.blood"
-        match try write(mut units[i]) {
-            .Ok(text) => {
-                if !check { std.sys.write_text(to, text)?; continue }
-                let old: Option<str> = try std.sys.Fs.read_text(to)
-                if (old ?? "") != text { bad = true; std.sys.Stdio.eprintln("$to is old: translate ${from[i]} again") }
+/// Translates each package of a project as a program of its own.
+pub fn translate_project(all: Vec<(str, File)>) -> (Vec<File>, Vec<Refusal>) {
+    let sources = all.filter({ f => f.1.path.ends_with(".ablood") })
+    let packages: Vec<str> = []
+    for f in sources { add(mut packages, f.0.clone()) }
+    // Written files count as they will be, not as they are.
+    let made: Vec<File> = []
+    let bad: Vec<Refusal> = []
+    // A package may use functions of another one that isn't translated yet.
+    for _ in 0..packages.len() + 1 {
+        let now: Vec<File> = []
+        bad = []
+        for p in packages {
+            let files: Vec<File> = []
+            for f in all {
+                let written = sources.any({ s => target(s.1.path) == f.1.path })
+                if f.0 == p && !written || f.0 != p && !written && f.1.path.ends_with(".blood") && space_of(f.1.text.split("\n")) != "cardio" { files.push(f.1.clone()) }
             }
-            .Err(b) => { bad = true; std.sys.Stdio.eprintln("${from[i]}:${b.line}: ${b.why}") }
+            for m in made { if !sources.any({ s => s.0 == p && s.1.path == m.path }) { files.push(File { path: target(m.path), text: m.text.clone() }) } }
+            let (done, no) = translate_all(files)
+            for d in done { now.push(d.clone()) }
+            for r in no { bad.push(r.clone()) }
         }
+        let same = now.len() == made.len()
+        for i in 0..std.num.min(now.len(), made.len()) { if now[i].text != made[i].text { same = false } }
+        made = move now
+        if same { break }
+    }
+    (move made, move bad)
+}
+
+pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    let args = std.os.args()
+    if args.len() > 0 && (args[0] == "--help" || args[0] == "help" || args[0] == "-h") { std.sys.Stdio.write_out("$HELP\n")?; return }
+    // What to call when the files are translated.
+    let then: Vec<str> = []
+    let check = args.len() > 0 && args[0] == "--check"
+    let names = if check { args[1..args.len()].to_vec() } else { args.clone() }
+    if !check && args.len() > 0 && ["run", "build", "test", "check", "lint"].any({ c => c == args[0] }) { then = args.clone(); names = [] }
+    let files: Vec<File> = []
+    for a in names {
+        if !a.ends_with(".ablood") && !a.ends_with(".blood") { std.sys.Stdio.eprintln("$a isn't a command or a Blood file\n\n$HELP"); std.sys.Process.exit(2) }
+        files.push(File { path: a.clone(), text: std.sys.Fs.read_text(a)? })
+    }
+    let (done, refused) = if names.is_empty() {
+        let all: Vec<(str, File)> = []
+        walk(".", ".", mut all)?
+        translate_project(all)
+    } else { translate_all(files) }
+    if done.is_empty() && refused.is_empty() && then.is_empty() { std.sys.Stdio.eprintln("there are no .ablood files here\n\n$HELP"); std.sys.Process.exit(2) }
+    let bad = !refused.is_empty()
+    for r in refused { std.sys.Stdio.eprintln("${r.path}:${if r.line > 0 { "${r.line}:" } else { "" }} ${r.why}") }
+    // Look at all of them before writing one.
+    for f in by_hand(done) { bad = true; std.sys.Stdio.eprintln("$f: the translation would replace ${target(f)}, which cardio-await didn't write: rename one of them") }
+    if bad { std.sys.Process.exit(1) }
+    for f in done {
+        let to = target(f.path)
+        let old: Option<str> = try std.sys.Fs.read_text(to)
+        if old is .Some(o) && o == f.text { continue }
+        if check { bad = true; std.sys.Stdio.eprintln("$to is old: translate ${f.path} again"); continue }
+        std.sys.write_text(to, f.text)?
     }
     if bad { std.sys.Process.exit(1) }
+    if then.is_empty() { return }
+    let argv: Vec<std.bytes.Bytes> = [std.bytes.Bytes.from_vec(std.bytes.of_str("blood"))]
+    for a in then { argv.push(std.bytes.Bytes.from_vec(std.bytes.of_str(a))) }
+    match std.sys.run_raw_inherit(std.sys.RawCommand { argv: move argv, cwd: "" }, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: false })? {
+        .Code { code } => std.sys.Process.exit(code)
+        _ => std.sys.Process.exit(1)
+    }
 }

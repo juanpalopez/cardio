@@ -191,7 +191,12 @@ pub fn closing(text: str, open: u64) -> Option<u64> {
     for i in open..text.len() {
         let b = m.byte(i)
         if b == '(' || b == '[' || b == '{' { depth += 1 }
-        if b == ')' || b == ']' || b == '}' { depth -= 1; if depth == 0 { return .Some(i) } }
+        if b == ')' || b == ']' || b == '}' {
+            // `open` is in a string or a comment.
+            if depth == 0 { return .None }
+            depth -= 1
+            if depth == 0 { return .Some(i) }
+        }
     }
     .None
 }

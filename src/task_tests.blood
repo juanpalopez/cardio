@@ -1,0 +1,80 @@
+/// The tasks that code written with `await` starts.
+namespace cardio.task_tests
+
+/// Stands for the state of a translated function.
+@derive(Copy)
+struct Nap {}
+enum Job {
+    Nap { s: cardio.Sleep, n: u64 }
+    /// Starts `kids` naps, awaits the first `waits` of them and ends, or never ends.
+    Parent { kids: u64, waits: u64, ends: bool }
+    Await { ts: Vec<cardio.Task<Nap>>, now: Vec<cardio.Task<Nap>>, sum: u64, ends: bool }
+    /// How many tasks there are.
+    Count
+    Watch { h: Option<cardio.Handle>, s: cardio.Sleep, ends: bool, kids: u64 }
+}
+const LONG: i64 = 1000
+
+fn nap(n: u64, ms: i64) -> Job { .Nap { s: cardio.sleep(std.time.millis(ms)), n } }
+fn step(move j: Job, mut cx: cardio.Cx<Job, u64>) -> cardio.Step<Job, u64> needs { std.sys.Clock } {
+    match move j {
+        .Nap { s, n } => match move cardio.sleep_step(move s, mut cx) { .Wait(s) => .Wait(.Nap { s: move s, n }), .Done(_) => .Done(n) }
+        .Parent { kids, waits, ends } => {
+            let ts: Vec<cardio.Task<Nap>> = []
+            let now: Vec<cardio.Task<Nap>> = []
+            for i in 0..kids {
+                let h = cx.spawn(nap(i, if i < waits { 1 } else { LONG }))
+                let t: cardio.Task<Nap> = cardio.task<Nap, Job, u64>(move h, mut cx)
+                if i < waits { now.push(move t) } else { ts.push(move t) }
+            }
+            step(.Await { ts: move ts, now: move now, sum: 0, ends }, mut cx)
+        }
+        .Await { ts, now, sum, ends } => {
+            while (try now.pop()) is .Ok(t) {
+                match move (try cardio.task_step<Nap, Job, u64>(move t, mut cx)) {
+                    .Ok(.Wait(t)) => { now.push(move t); return .Wait(.Await { ts: move ts, now: move now, sum, ends }) }
+                    .Ok(.Done(n)) => { sum += n }
+                    .Err(_) => { sum += 1000 }
+                }
+            }
+            if ends { .Done(sum) } else { .Wait(.Await { ts: move ts, now: move now, sum, ends }) }
+        }
+        .Count => .Done(cx.live())
+        .Watch { h, s, ends, kids } => match move cardio.sleep_step(move s, mut cx) {
+            .Wait(s) => {
+                let h: Option<cardio.Handle> = match move h { .Some(h) => .Some(move h), .None => .Some(cx.spawn(.Parent { kids, waits: 2, ends })) }
+                .Wait(.Watch { h: move h, s: move s, ends, kids })
+            }
+            .Done(_) => {
+                match move h { .Some(h) => h.cancel(mut cx), .None => () }
+                cx.wake(cx.me())
+                .Wait(.Count)
+            }
+        }
+    }
+}
+fn cancel(move j: Job, mut cx: cardio.Cx<Job, u64>) {
+    match move j {
+        .Nap { s, .. } => cardio.sleep_cancel(move s, mut cx)
+        .Parent { .. } | .Await { .. } | .Count => ()
+        .Watch { h, s, .. } => { cardio.sleep_cancel(move s, mut cx); match move h { .Some(h) => h.cancel(mut cx), .None => () } }
+    }
+}
+fn run(move j: Job) -> u64 needs { std.sys.Poll, std.sys.Clock } {
+    let out: Option<u64> = try cardio.run(move j, { move j, mut cx => step(move j, mut cx) }, { move j, mut cx => cancel(move j, mut cx) })
+    out ?? 9999
+}
+
+test "a started task gives its result to the one that awaits it" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert run(.Parent { kids: 40, waits: 40, ends: true }) == 780
+    }
+}
+
+test "tasks nobody awaited run on, or are cancelled with the one that started them" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        // Left are the watching task and 18 of 20 naps.
+        assert run(.Watch { h: .None, s: cardio.sleep(std.time.millis(10)), ends: true, kids: 20 }) == 19
+        assert run(.Watch { h: .None, s: cardio.sleep(std.time.millis(10)), ends: false, kids: 20 }) == 1
+    }
+}

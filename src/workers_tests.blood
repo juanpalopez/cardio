@@ -267,8 +267,8 @@ fn cancel_away_turn(_arg: u64, turn: u64, mut kids: Vec<cardio.Join>, mut cx: ca
     let n = cx.workers()
     match turn {
         0 => {
-            // One is cancelled before it starts, one while it is always ready, one while it sleeps.
-            let a = cx.spawn_on(1 % n, nap(1, 0))
+            // One is cancelled at once, one while it is always ready, one while it sleeps.
+            let a = cx.spawn_on(1 % n, nap(1, 60_000))
             cx.cancel(a.id())
             kids.push_linear(cardio.join(move a))
             kids.push_linear(cardio.join(cx.spawn_on(2 % n, .Spin(2))))

@@ -1,0 +1,29 @@
+/// The server of `examples/echo`, written with `await`: `blood run --release awaiting.main -- 7979`.
+namespace awaiting
+
+/// Takes connections and starts a task for each.
+async fn main() needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let port = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 7979 } else { 7979 }
+    let l = cardio.listen(std.sys.SocketAddr.localhost(port.to_u16()), mut cx)?
+    defer l.close(mut cx)
+    std.sys.Stdio.write_out("echo on 127.0.0.1:$port\n")?
+    loop {
+        match await cardio.accept(l) {
+            .Ok(c) => cx.spawn(echo(move c))
+            // Too many files are open, for example.
+            .Err(_) => await cardio.sleep(std.time.millis(100))
+        }
+    }
+}
+
+/// Sends back whatever it gets, until the client stops or is silent for a minute.
+async fn echo(c: cardio.Conn) needs { std.sys.Net, std.sys.Clock } {
+    defer c.close(mut cx)
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    loop {
+        let got = await cardio.timeout(std.time.seconds(60), cardio.read(c, move buf, 4096)) ?? return
+        if got.n == 0 { return }
+        buf = await cardio.write(c, move got.buf) ?? return
+    }
+}

@@ -7,7 +7,7 @@ pub struct Sig { name: str, generics: Vec<str>, params: Vec<str>, ret: str, need
 /// Cardio's own functions, so nobody has to list its files. A test compares this with `src/`. `timeout`,
 /// `any`, `all` and their like are missing here: they take other waits, which [[state_of]] and
 /// [[answer]] know about. `blocking` is missing because its step takes the work as a function.
-const CARDIO: [str; 66] = [
+const CARDIO: [str; 72] = [
     "pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId",
     "pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
     "pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool",
@@ -73,7 +73,13 @@ const CARDIO: [str; 66] = [
     "pub fn Join.id(j: Join) -> TaskId",
     "pub fn Conn.detach<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) -> LooseConn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
     "pub fn LooseConn.attach<S: ?Discard, R>(move l: LooseConn, mut cx: Cx<S, R>) -> Conn needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn Task.id<W: ?Discard>(t: Task<W>) -> TaskId",
+    "pub fn Task.cancel<W: ?Discard, S: ?Discard, R>(t: Task<W>, mut cx: Cx<S, R>)",
     "pub fn LooseConn.close(move l: LooseConn) needs { std.sys.Net }",
+    "pub fn listen_on<S: ?Discard, R>(move fd: std.os.Fd, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
+    "pub fn loose_conn(move fd: std.os.Fd) -> LooseConn needs { std.sys.Net } fails { std.sys.IoError }",
+    "pub fn Conn.with_fd<T, S: ?Discard, R>(c: Conn, cx: Cx<S, R>, look: (std.os.Fd) -> T from {}) -> T from {} fails { std.sys.IoError }",
+    "pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd",
 ]
 
 /// Cardio's functions.
@@ -121,8 +127,9 @@ pub fn signatures(lines: Vec<str>, space: str, mut out: Vec<Sig>) {
             if waits {
                 // What the translator will write for it.
                 let state = type_name(s.name)
-                let cx = "cardio.Cx<S_, R_>"
-                let both: Vec<str> = ["S_", "R_"]
+                let cx = "cardio.Cx<S__, R__>"
+                // `fit` replaces these when the translator writes the program's tasks.
+                let both: Vec<str> = ["S__", "R__"]
                 out.push(Sig { name: "${s.name}_step", generics: both.clone(), params: [state.clone(), cx.clone()], ret: "cardio.Step<$state, ${s.ret}>", needs: s.needs.clone(), fails: s.fails.clone() })
                 out.push(Sig { name: "${s.name}_cancel", generics: move both, params: [state.clone(), move cx], ret: "()", needs: s.needs.clone(), fails: [] })
                 out.push(Sig { name: s.name.clone(), generics: [], params: s.params.clone(), ret: move state, needs: [], fails: [] })
@@ -270,6 +277,11 @@ pub fn state_of(p: Plan, text: str) -> str {
     if t.starts_with("move ") { t = tail(t, 5) }
     if t.starts_with("cardio.own(") { return state_of(p, t[11..t.len() - 1].clone()) }
     if word_end(t, 0) == t.len() { return type_of(p, t) }
+    if t.starts_with("[") && (closing(t, 0) ?? 0) + 1 == t.len() {
+        let items = split_top(t[1..t.len() - 1].clone(), ",")
+        let one = if items.is_empty() { "" } else { state_of(p, items[0]) }
+        return if one.is_empty() { "" } else { "Vec<$one>" }
+    }
     let open = t.find("(") ?? return ""
     let args = split_top(t[open + 1..(closing(t, open) ?? (open + 1))].clone(), ",")
     let inner = args.map({ a => state_of(p, a) })
@@ -306,9 +318,11 @@ fn inside(ty: str) -> Vec<str> {
     }
 }
 /// The header of the function that advances (`_step`) or ends (`_cancel`) a state, and its generic names.
-fn handler(p: Plan, ty: str, end: str) -> Option<(Sig, Vec<Known>)> {
+pub fn handler(p: Plan, ty: str, end: str) -> Option<(Sig, Vec<Known>)> {
     for s in p.sigs {
         if !s.name.ends_with(end) || s.params.len() != 2 { continue }
+        // The tasks of another program.
+        if s.params[1].contains("AsyncTask") && s.params[1] != p.cx { continue }
         let found: Vec<Known> = []
         if bind(s.params[0], ty, s.generics, mut found) && (s.generics.is_empty() || bind(s.params[1], p.cx, s.generics, mut found)) { return .Some((s.clone(), move found)) }
     }
@@ -357,7 +371,7 @@ pub fn handlers(mut p: Plan, ty: str, both: bool, line: u64) -> str fails { Bad 
             for end in ["_step", "_cancel"] {
                 if end == "_step" && !both { continue }
                 let (s, found) = handler(p, w, end) ?? fail Bad { line, why: "no function here takes a `$w` as `x$end` does: name the file that has it after this one" }
-                let own = s.generics.contains("S_")
+                let own = s.generics.contains("S__")
                 let given = if s.generics.is_empty() || own { "" } else { "<${std.text.join(s.generics.map({ g => filled(g, s.generics, found) }), ", ")}>" }
                 out.push(", ${s.name}$given")
             }
@@ -365,7 +379,8 @@ pub fn handlers(mut p: Plan, ty: str, both: bool, line: u64) -> str fails { Bad 
             let k: u64 = 0
             while k < p.helpers.len() && p.helpers[k] != w { k += 1 }
             if k == p.helpers.len() { p.helpers.push(w.clone()) }
-            out.push("${if both { ", ${p.name}_part${k + 1}_step" } else { "" }}, ${p.name}_part${k + 1}_cancel")
+            let of = if p.cx == ANY_CX { "<S_, R_>" } else { "" }
+            out.push("${if both { ", ${p.name}_part${k + 1}_step$of" } else { "" }}, ${p.name}_part${k + 1}_cancel$of")
         }
     }
     move out

@@ -18,9 +18,9 @@ pub linear struct Handle { priv task: TaskId }
 
 /// `live` until the task has finished or been cancelled. `held` while its [[Handle]] exists. `ran` is the
 /// round of the [[ReadyQueue]] in which the task last ran. The handle of a `guest` is on another worker,
-/// and its `joiner` is a place in `Cx.homes`.
+/// and its `joiner` is a place in `Cx.homes`. A `parent` has an entry in `Cx.kids`.
 @derive(Copy)
-priv struct Slot { gen: u32, joiner: u32, ran: u32, queued: bool, live: bool, held: bool, guest: bool }
+priv struct Slot { gen: u32, joiner: u32, ran: u32, queued: bool, live: bool, held: bool, guest: bool, parent: bool }
 
 /// A task, or what is left of it while its handle exists. `Empty` also while the task is stepped. `Away`
 /// stands for a task that runs on worker `to`.
@@ -63,6 +63,8 @@ pub linear struct Cx<S, R> {
     priv guests: std.Map<u64, u32>,
     /// How many tasks in `live` are `Away`.
     priv away: u64,
+    /// Tasks whose [[Task]] belongs to the task in a slot, and some that are long gone.
+    priv kids: std.Map<u32, Kids>,
     /// All loops of the team are to end, and all have ended.
     priv stopping: bool,
     priv home: bool,
@@ -128,7 +130,7 @@ priv fn add_cell<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, 
         old
     } else {
         cx.cells.push_linear(move cell)
-        cx.slots.push(Slot { gen: 0, joiner: NOBODY, ran: not_run(cx.ready), queued: false, live: true, held, guest: false })
+        cx.slots.push(Slot { gen: 0, joiner: NOBODY, ran: not_run(cx.ready), queued: false, live: true, held, guest: false, parent: false })
         (cx.slots.len() - 1).to_u32()
     }
     TaskId { run: cx.run, slot, gen: cx.slots[slot.to_u64()].gen }
@@ -210,6 +212,7 @@ priv fn end<S: std.Storable + ?Discard, R: std.Storable>(mut cx: Cx<S, R>, slot:
     let i = slot.to_u64()
     cx.live -= 1
     cx.slots[i].live = false
+    if cx.slots[i].parent { leave_kids(mut cx, slot, left is .Stopped) }
     if cx.slots[i].held {
         fill(mut cx, i, move left)
         let j = cx.slots[i].joiner

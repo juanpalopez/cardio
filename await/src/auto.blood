@@ -1,0 +1,556 @@
+/// Writes the program around its `async fn`s: the enum of every task, its `step` and `cancel`, what
+/// starts and runs them, and `main`. Only for files without a `tasks` line.
+namespace cardio_await
+
+/// What stands for the event loop's types until it is known which functions start tasks.
+pub const ANY_CX: str = "cardio.Cx<S_, R_>"
+
+/// A function that is started as a task somewhere. `space` and `name`: where it is declared.
+/// `how`: which functions the program needs for it. `check` is a `run` that only tests use: Blood's linter wants
+/// it in a test file.
+pub struct Started { space: str, name: str, how: Vec<str> }
+/// What the files of one program have in common. `home`: the namespace that gets the generated code; empty
+/// when no function starts a task. `program`: the functions, `space.name`, that only work in this program.
+/// `hidden`: functions of test files, which a program can't see.
+pub struct Auto { home: str, started: Vec<Started>, program: Vec<str>, group: Vec<Group>, hidden: Vec<str> = [] }
+/// `async enum Page { home, user }`: one type for the waits of several functions.
+pub struct Group { space: str, name: str, open: bool, of: Vec<str> }
+
+/// Follows the `"""` strings of a file. Answers whether `l` belongs to one.
+pub fn quoted(l: str, mut within: bool) -> bool {
+    let ends = (l.split("\"\"\"").len() - 1) % 2 == 1 && (within || marks(l).long)
+    let out = within || ends
+    if ends { within = !within }
+    out
+}
+/// The name an `async fn` header declares, or nothing for another line.
+fn async_name(l: str) -> str {
+    let t = if l.starts_with("pub ") { tail(l, 4) } else { l.clone() }
+    if t.starts_with("async fn ") { t[9..word_end(t, 9)].clone() } else { "" }
+}
+pub fn has_tasks_line(text: str) -> bool {
+    let within = false
+    for l in text.split("\n") { if !quoted(l, mut within) && l.starts_with("tasks ") { return true } }
+    false
+}
+/// `space.name` for a name as a file of the namespace `own` writes it.
+fn full(own: str, name: str) -> str { if name.contains(".") { name.clone() } else { "$own.$name" } }
+/// That name as a file of `own` writes it.
+fn seen_from(own: str, space: str, name: str) -> str { if own == space { name.clone() } else { "$space.$name" } }
+/// The name generated code uses for a function: `echo`, or `lib_fetch` for another namespace's.
+fn stem(a: Auto, space: str, name: str) -> str { std.text.join(seen_from(a.home, space, name).split("."), "_") }
+
+fn note(mut a: Auto, space: str, name: str, how: str) {
+    for i in 0..a.started.len() { if a.started[i].name == name && a.started[i].space == space { add(mut a.started[i].how, how.clone()); return } }
+    a.started.push(Started { space: space.clone(), name: name.clone(), how: [how.clone()] })
+}
+
+/// The call that starts at `at`: the name before its `(`.
+fn callee_at(l: str, at: u64) -> str {
+    let i = at
+    while i < l.len() && (is_word(l.byte(i)) || l.byte(i) == '.') { i += 1 }
+    if i > at && i < l.len() && l.byte(i) == '(' && l.byte(at) != '.' { l[at..i].clone() } else { "" }
+}
+
+/// Replaces `cx.spawn(echo(..))` and `cardio.run(echo(..))` by calls of the functions that [[program_code]] writes.
+/// Lines keep their numbers. `sigs`: the functions this file can call. `tests`: it is a test file. Adds what it met to `a`.
+pub fn rewrite(text: str, home: str, sigs: Vec<Sig>, tests: bool, mut a: Auto) -> str fails { Bad } {
+    let lines = text.split("\n")
+    let own = space_of(lines)
+    let to = if own == home { "" } else { "$home." }
+    let within = false
+    let inside = ""
+    let before = ""
+    let gives = false
+    for i in 0..lines.len() {
+        if quoted(lines[i], mut within) { continue }
+        let l = lines[i].clone()
+        let name = async_name(l)
+        if !name.is_empty() { inside = move name; gives = l.contains(" -> cardio.Task<") }
+        if l.starts_with("}") { inside = "" }
+        let k = l.len()
+        while k > 0 {
+            k -= 1
+            let kind = marks(l).kinds.byte(k)
+            if l.byte(k) != 'c' || kind != 'c' && kind != 'h' || k > 0 && (is_word(l.byte(k - 1)) || l.byte(k - 1) == '.') { continue }
+            let what = ""
+            for w in ["cx.spawn(", "cx.spawn_on(", "cx.spawn_detached(", "cx.spawn_detached_on(", "cardio.run(", "cardio.run_on("] { if stands(l, k, w) { what = w.clone() } }
+            if what.is_empty() { continue }
+            let open = k + what.len() - 1
+            let on = what.ends_with("_on(")
+            let at = open + 1
+            if on { at = split_at(l, open) ?? fail Bad { line: i + 1, why: "write the worker and the call it runs on this line" } }
+            if stands(l, at, "move ") { at += 5 }
+            let call = callee_at(l, at)
+            let known = !call.is_empty() && sigs.any({ s => s.name == "${call}_step" })
+            let runs = what.starts_with("cardio.run")
+            if !known {
+                if runs || inside.is_empty() { continue }
+                if uncommented(tail(l, at)).is_empty() { fail Bad { line: i + 1, why: "write the call that `${what}..)` starts on the same line" } }
+                fail Bad { line: i + 1, why: "start a call of an `async fn` here: `${what}echo(..))`. To start something else, put it in an `async fn`" }
+            }
+            if sigs.any({ s => s.name == call && !s.generics.is_empty() }) { fail Bad { line: i + 1, why: "`$call` works with many types, so it can't be a task by itself: call it in an `async fn`" } }
+            // With functions of its own behind the call, the loop is written by hand.
+            // From the call on, so that this also reads a call inside a string.
+            let rest = tail(l, at)
+            if runs && closing(rest, call.len()) is .Some(end) && tail(rest, end + 1).trim().starts_with(",") { continue }
+            let whole = full(own, call)
+            let dot = last_dot(whole)
+            let (space, fun) = (whole[0..dot].clone(), tail(whole, dot + 1))
+            let end = if on { "_on" } else { "" }
+            let how = if runs { "${if tests && own == home { "check" } else { "run" }}$end" } else if what.starts_with("cx.spawn_detached") { "detached$end" } else if kind == 'c' && is_statement(l, k, open, before) && !(gives && ends_function(lines, i, l)) { "aside$end" } else { "start$end" }
+            if a.hidden.contains(whole) { fail Bad { line: i + 1, why: "`$call` is declared in a test file, which the program can't see: move it to another file to start it" } }
+            note(mut a, space, fun, how)
+            let base = Auto { home: home.clone(), started: [], program: [], group: [] }
+            let named = "$to${function(how, stem(base, space, fun))}"
+            if !runs && !inside.is_empty() { add(mut a.program, full(own, inside)) }
+            l = "${l[0..k].clone()}$named(${if runs { "" } else { "mut cx, " }}${tail(l, open + 1)}"
+        }
+        // A function on one line.
+        if !async_name(l).is_empty() && depth_change(l, true) == 0 { inside = "" }
+        let code = uncommented(l)
+        if !code.is_empty() { before = move code }
+        lines[i] = move l
+    }
+    std.text.join(lines, "\n")
+}
+/// The generated function for a way to start: `start_echo_on`.
+fn function(how: str, stem: str) -> str {
+    let on = if how.ends_with("_on") { "_on" } else { "" }
+    let way = how[0..how.len() - on.len()].clone()
+    if way == "run" || way == "check" { return "run_$stem$on" }
+    "start_$stem${if way == "start" { "" } else { "_$way" }}$on"
+}
+fn last_dot(t: str) -> u64 {
+    let out: u64 = 0
+    for i in 0..t.len() { if t.byte(i) == '.' { out = i } }
+    out
+}
+/// Where the second argument of the call opened at `open` starts.
+fn split_at(l: str, open: u64) -> Option<u64> {
+    let comma = find_top(tail(l, open + 1), ", ", 0) ?? return .None
+    .Some(open + 1 + comma + 2)
+}
+/// Whether line `i` is the last of its function, so that it is what the function gives.
+fn ends_function(lines: Vec<str>, i: u64, l: str) -> bool {
+    if !async_name(l).is_empty() { return true }
+    for k in i + 1..lines.len() { if !uncommented(lines[k]).is_empty() { return lines[k].starts_with("}") } }
+    false
+}
+/// Whether the call at `k` is a statement by itself, so that nobody can ever wait for the task.
+/// Such a task is detached at once: its result isn't kept.
+fn is_statement(l: str, k: u64, open: u64, before: str) -> bool {
+    if closing(l, open) is .Some(end) && end + 1 < l.len() && (l.byte(end + 1) == '.' || l.byte(end + 1) == '?') { return false }
+    let left = l[0..k].clone().trim()
+    // `let h = if .. { cx.spawn(..) }` on one line.
+    if left.contains(" = if ") || left.contains(" = match ") { return false }
+    if left.is_empty() { return !(before.ends_with("=") || before.ends_with("(") || before.ends_with(",") || before.ends_with("[")) }
+    left.ends_with("{") || left.ends_with(";") || left.ends_with("=>") || left.ends_with("let _ =")
+}
+
+/// Adds to `a.program` every function that calls or waits for one that is there already.
+pub fn spread(texts: Vec<str>, mut a: Auto) {
+    let bodies: Vec<(str, str, str)> = []
+    for text in texts {
+        let lines = text.split("\n")
+        let own = space_of(lines)
+        let within = false
+        let name = ""
+        let body: Vec<str> = []
+        for l in lines {
+            if quoted(l, mut within) { continue }
+            let starts = async_name(l)
+            if !starts.is_empty() { name = move starts; body = [] }
+            if name.is_empty() { continue }
+            body.push(uncommented(l))
+            if l.starts_with("}") || body.len() == 1 && depth_change(l, true) == 0 { bodies.push((own.clone(), name.clone(), std.text.join(body, "\n"))); name = "" }
+        }
+    }
+    let changed = true
+    while changed {
+        changed = false
+        for b in bodies {
+            let me = "${b.0}.${b.1}"
+            if a.program.contains(me) { continue }
+            let ties = b.2.contains("cardio.Task<") || b.2.contains("AsyncTask")
+            for p in a.program {
+                let dot = last_dot(p)
+                let name = tail(p, dot + 1)
+                // It calls the function, or takes what its call gives.
+                if if p[0..dot] == b.0 { calls(b.2, name) || mentions(b.2, type_name(name)) } else { b.2.contains("$p(") || mentions(b.2, type_name(p)) } { ties = true }
+            }
+            if ties { add(mut a.program, move me); changed = true }
+        }
+        for g in a.group {
+            let me = "${g.space}.${g.name}"
+            if !a.program.contains(me) && g.of.any({ f => a.program.contains(full(g.space, f)) }) { add(mut a.program, move me); changed = true }
+        }
+    }
+}
+fn calls(body: str, name: str) -> bool {
+    let from: u64 = 0
+    while (try body.find_from("$name(", from)) is .Ok(at) {
+        if at == 0 || !is_word(body.byte(at - 1)) { return true }
+        from = at + 1
+    }
+    false
+}
+
+/// The `async enum` whose first line is at `at`, and how many lines it has.
+pub fn group_at(lines: Vec<str>, at: u64, own: str) -> Option<(Group, u64)> fails { Bad } {
+    let open = lines[at].starts_with("pub ")
+    let l = uncommented(if open { tail(lines[at], 4) } else { lines[at].clone() })
+    if !l.starts_with("async enum ") { return .None }
+    let bad = Bad { line: at + 1, why: "write `async enum Page { home, user }`, with the names of `async fn`s that give the same type" }
+    let used: u64 = 1
+    while depth_change(l, true) > 0 && at + used < lines.len() {
+        let more = uncommented(lines[at + used])
+        used += 1
+        if !more.is_empty() { l.push(if l.ends_with(",") || l.ends_with("{") || more.starts_with("}") { " " } else { ", " }); l.push(more) }
+    }
+    let name = between(l, "async enum ", " {")
+    let of = split_types(between(l, "{", "}"))
+    if name.is_empty() || word_end(name, 0) != name.len() || of.is_empty() || !l.ends_with("}") || of.any({ f => is_odd(f) }) { fail bad }
+    .Some((Group { space: own.clone(), name, open, of: move of }, used))
+}
+/// Whether this isn't a name such as `home` or `lib.home`.
+fn is_odd(s: str) -> bool {
+    for i in 0..s.len() { if !is_word(s.byte(i)) && s.byte(i) != '.' { return true } }
+    s.is_empty()
+}
+pub fn groups_of(text: str) -> Vec<Group> fails { Bad } {
+    let lines = text.split("\n")
+    let own = space_of(lines)
+    let out: Vec<Group> = []
+    let within = false
+    for i in 0..lines.len() { if !quoted(lines[i], mut within) && group_at(lines, i, own)? is .Some(g) { out.push(g.0.clone()) } }
+    move out
+}
+/// `Page` -> `page`, `UserPage` -> `user_page`.
+fn fn_name(ty: str) -> str {
+    let out = ""
+    for i in 0..ty.len() {
+        let b = ty.byte(i)
+        if b >= 'A' && b <= 'Z' { if i > 0 { out.push("_") }; out.push_byte(b + 32) } else { out.push(ty[i..i + 1].clone()) }
+    }
+    move out
+}
+/// The headers of what [[group_code]] writes.
+fn group_sigs(g: Group, own: str, a: Auto, sigs: Vec<Sig>) -> Vec<Sig> {
+    let to = if g.space == own { "" } else { "${g.space}." }
+    let ty = "$to${g.name}"
+    let name = fn_name(g.name)
+    let generic = !a.program.contains("${g.space}.${g.name}")
+    let generics: Vec<str> = if generic { ["S_", "R_"] } else { [] }
+    let cx = if generic { ANY_CX.clone() } else { cx_of(a, own) }
+    let needs: Vec<str> = []
+    let stops: Vec<str> = []
+    let fails: Vec<str> = []
+    let gives = ""
+    let out: Vec<Sig> = []
+    for f in g.of {
+        let one = seen_name(own, g.space, f)
+        let (ret, ways) = outcome(sigs, one)
+        gives = move ret
+        add_all(mut fails, ways)
+        add_all(mut needs, needs_of(sigs, "${one}_step"))
+        add_all(mut stops, needs_of(sigs, "${one}_cancel"))
+        out.push(Sig { name: "$to${std.text.join(f.split("."), "_")}_$name", generics: [], params: [ret_of(sigs, one)], ret: ty.clone(), needs: [], fails: [] })
+    }
+    out.push(Sig { name: "$to${name}_step", generics: generics.clone(), params: [ty.clone(), cx.clone()], ret: "cardio.Step<$ty, $gives>", needs: move needs, fails: move fails })
+    out.push(Sig { name: "$to${name}_cancel", generics: move generics, params: [move ty, move cx], ret: "()", needs: move stops, fails: [] })
+    move out
+}
+/// `f`, which a file of `space` wrote, as a file of `own` writes it.
+fn seen_name(own: str, space: str, f: str) -> str {
+    let whole = full(space, f)
+    let dot = last_dot(whole)
+    seen_from(own, whole[0..dot].clone(), tail(whole, dot + 1))
+}
+/// The enum of an `async enum`, and its functions.
+pub fn group_code(g: Group, a: Auto, sigs: Vec<Sig>, line: u64) -> Vec<str> fails { Bad } {
+    let name = fn_name(g.name)
+    let all = group_sigs(g, g.space, a, sigs)
+    let step = all[all.len() - 2].clone()
+    let gives = ""
+    for f in g.of {
+        if !sigs.any({ s => s.name == "${f}_step" }) { fail Bad { line, why: "`$f` isn't an `async fn` of these files" } }
+        let (ret, _) = outcome(sigs, f)
+        if !gives.is_empty() && gives != ret { fail Bad { line, why: "the functions of an `async enum` give the same type, but `$f` gives `$ret` instead of `$gives`" } }
+        gives = move ret
+    }
+    let vis = if g.open { "pub " } else { "" }
+    let any = if step.generics.is_empty() { "" } else { "<S_: std.Storable + ?Discard, R_: std.Storable>" }
+    let cx = step.params[1].clone()
+    let o: Vec<str> = ["${vis}linear enum ${g.name} {"]
+    let tags = g.of.map({ f => type_name(std.text.join(f.split("."), "_")) })
+    for i in 0..g.of.len() { o.push("    ${tags[i]} { w: ${ret_of(sigs, g.of[i])} }") }
+    o.push("}")
+    for i in 0..g.of.len() { o.push("${vis}fn ${all[i].name}(move w: ${all[i].params[0]}) -> ${g.name} { .${tags[i]} { w: move w } }") }
+    o.push("${vis}fn ${name}_step$any(move p: ${g.name}, mut cx: $cx) -> ${step.ret}${row("needs", std.text.join(step.needs, ", "))}${row("fails", std.text.join(step.fails, ", "))} {")
+    o.push("    match move p {")
+    for i in 0..g.of.len() {
+        let (_, ways) = outcome(sigs, g.of[i])
+        o.push("        .${tags[i]} { w } => match move ${g.of[i]}_step(move w, mut cx)${if ways.is_empty() { "" } else { "?" }} { .Wait(w) => .Wait(.${tags[i]} { w: move w }), .Done(v) => .Done(move v) }")
+    }
+    o.push("    }")
+    o.push("}")
+    o.push("${vis}fn ${name}_cancel$any(move p: ${g.name}, mut cx: $cx)${row("needs", std.text.join(all[all.len() - 1].needs, ", "))} {")
+    o.push("    match move p {")
+    for i in 0..g.of.len() { o.push("        .${tags[i]} { w } => ${g.of[i]}_cancel(move w, mut cx)") }
+    o.push("    }")
+    o.push("}")
+    move o
+}
+
+/// Whether `body` has the type `ty`, as a whole word.
+fn mentions(body: str, ty: str) -> bool {
+    let from: u64 = 0
+    while (try body.find_from(ty, from)) is .Ok(at) {
+        let end = at + ty.len()
+        if (at == 0 || !is_word(body.byte(at - 1)) && body.byte(at - 1) != '.') && (end == body.len() || !is_word(body.byte(end))) { return true }
+        from = at + 1
+    }
+    false
+}
+
+/// The type of the event loop as a file of `own` writes it.
+pub fn cx_of(a: Auto, own: str) -> str { "cardio.Cx<${seen_from(own, a.home, "AsyncTask")}, ${seen_from(own, a.home, "AsyncResult")}>" }
+
+/// Gives the functions made of `async fn`s their real event loop, now that it is known, and adds the
+/// headers of what [[program_code]] writes. `own`: the namespace of the file that will use them.
+pub fn fit(mut sigs: Vec<Sig>, own: str, a: Auto) {
+    for i in 0..sigs.len() {
+        if !sigs[i].generics.contains("S__") { continue }
+        let end: u64 = if sigs[i].name.ends_with("_step") { 5 } else { 7 }
+        let whole = full(own, sigs[i].name[0..sigs[i].name.len() - end].clone())
+        if a.program.contains(whole) { sigs[i].generics = []; sigs[i].params[1] = cx_of(a, own) } else { sigs[i].generics = ["S_", "R_"]; sigs[i].params[1] = ANY_CX }
+    }
+    for g in a.group { for s in group_sigs(g, own, a, sigs) { sigs.push(s.clone()) } }
+    let cx = cx_of(a, own)
+    for s in a.started {
+        let name = seen_from(own, s.space, s.name)
+        let state = ret_of(sigs, name)
+        let (gives, fails) = outcome(sigs, name)
+        let task = "cardio.Task<$state>"
+        let to = if own == a.home { "" } else { "${a.home}." }
+        let st = stem(a, s.space, s.name)
+        for how in s.how {
+            let (params, ret): (Vec<str>, str) = match how {
+                "start" => ([cx.clone(), state.clone()], task.clone())
+                "start_on" => ([cx.clone(), "u64", state.clone()], task.clone())
+                "aside" | "detached_on" => ([cx.clone(), state.clone()], "()")
+                "aside_on" => ([cx.clone(), "u64", state.clone()], "()")
+                "detached" => ([cx.clone(), state.clone()], "cardio.TaskId")
+                _ => { continue }
+            }
+            sigs.push(Sig { name: "$to${function(how, st)}", generics: [], params: move params, ret: move ret, needs: [], fails: [] })
+        }
+        if !is_kept(s) { continue }
+        add(mut fails, "cardio.Cancelled")
+        sigs.push(Sig { name: "$to${st}_task_step", generics: [], params: [task.clone(), cx.clone()], ret: "cardio.Step<$task, $gives>", needs: [], fails: move fails })
+        sigs.push(Sig { name: "$to${st}_task_cancel", generics: [], params: [task.clone(), cx.clone()], ret: "()", needs: [], fails: [] })
+    }
+}
+fn is_kept(s: Started) -> bool { s.how.any({ h => h == "start" || h == "start_on" }) }
+fn ret_of(sigs: Vec<Sig>, name: str) -> str {
+    for s in sigs { if s.name == name { return s.ret.clone() } }
+    ""
+}
+/// What waiting for `name` gives and how it fails.
+fn outcome(sigs: Vec<Sig>, name: str) -> (str, Vec<str>) {
+    for s in sigs { if s.name == "${name}_step" { let (_, two) = parts(s.ret); return (if two.len() == 2 { two[1].clone() } else { "()" }, s.fails.clone()) } }
+    ("()", [])
+}
+fn needs_of(sigs: Vec<Sig>, name: str) -> Vec<str> {
+    for s in sigs { if s.name == name { return s.needs.clone() } }
+    []
+}
+
+/// One started function as the generated code sees it.
+struct Kind { variant: str, stem: str, name: str, state: str, gives: str, fails: Vec<str>, how: Vec<str> }
+
+/// The code for the home file, or what only `tests` need of it. `sigs`: what that file can call. `texts`: every file, for the types of errors.
+priv fn program_code(a: Auto, sigs: Vec<Sig>, texts: Vec<str>, has_main: bool, tests: bool) -> Vec<str> fails { Bad } {
+    let kinds: Vec<Kind> = []
+    let needs: Vec<str> = []
+    let stops: Vec<str> = []
+    let count: u64 = 0
+    for s in a.started {
+        let name = seen_from(a.home, s.space, s.name)
+        for g in sigs { if g.name == name && g.params.any({ t => t.contains("cardio.Task<") }) { fail Bad { line: 0, why: "`$name` takes a started task and is started itself: a task belongs to the one that started it. Await it there, or give its result on through a channel" } } }
+        let st = stem(a, s.space, s.name)
+        let (gives, fails) = outcome(sigs, name)
+        add_all(mut needs, needs_of(sigs, "${name}_step"))
+        add_all(mut stops, needs_of(sigs, "${name}_cancel"))
+        count += if fails.len() > 1 { fails.len() + 1 } else { 1 }
+        kinds.push(Kind { variant: type_name(st), stem: move st, state: ret_of(sigs, name), name: move name, gives: move gives, fails: move fails, how: s.how.clone() })
+    }
+    // `start_a_on` can be `a` on a worker, or `a_on`.
+    let made: Vec<str> = []
+    for k in kinds { for h in k.how { if !h.starts_with("check") {
+        let f = function(h, k.stem)
+        if made.contains(f) { fail Bad { line: 0, why: "two functions would both be called `$f` in the translation: rename the one that ends in `_on`, `_aside` or `_detached`" } }
+        made.push(move f)
+    } } }
+    let cx = "cardio.Cx<AsyncTask, AsyncResult>"
+    let o: Vec<str> = ["// ---- the program's tasks ----", "", "/// Every kind of task in this program.", "pub linear enum AsyncTask {"]
+    for k in kinds { o.push("    ${k.variant} { w: ${k.state} }") }
+    o.push("}")
+    o.push("/// What they result in.")
+    o.push("pub enum AsyncResult {")
+    for k in kinds {
+        o.push("    ${k.variant} { v: ${if k.fails.len() == 1 { "Result<${k.gives}, ${k.fails[0]}>" } else { k.gives.clone() }} }")
+        if k.fails.len() > 1 { for i in 0..k.fails.len() { o.push("    ${k.variant}Fail${i + 1} { e: ${k.fails[i]} }") } }
+    }
+    o.push("}")
+    o.push("")
+    o.push("pub fn async_step(move t: AsyncTask, mut cx: $cx) -> cardio.Step<AsyncTask, AsyncResult>${row("needs", std.text.join(needs, ", "))} {")
+    o.push("    match move t {")
+    for k in kinds {
+        let step = "${k.name}_step(move w, mut cx)"
+        let ways = "{ .Wait(w) => .Wait(.${k.variant} { w: move w }), .Done(v) => .Done(.${k.variant} { v: move v }) }"
+        if k.fails.is_empty() { o.push("        .${k.variant} { w } => match move $step $ways"); continue }
+        if k.fails.len() == 1 { o.push("        .${k.variant} { w } => match move cardio.settle(try $step) $ways"); continue }
+        o.push("        .${k.variant} { w } => try {")
+        o.push("            match move $step? $ways")
+        o.push("        } catch {")
+        for l in arms(k, a.home, texts)? { o.push("            $l") }
+        o.push("        }")
+    }
+    o.push("    }")
+    o.push("}")
+    o.push("pub fn async_cancel(move t: AsyncTask, mut cx: $cx)${row("needs", std.text.join(stops, ", "))} {")
+    o.push("    match move t {")
+    for k in kinds { o.push("        .${k.variant} { w } => ${k.name}_cancel(move w, mut cx)") }
+    o.push("    }")
+    o.push("}")
+    let first = o.len()
+    for k in kinds { starters(k, cx, count, needs, tests, mut o) }
+    if tests { return o[first..o.len()].to_vec() }
+    if has_main {
+        for k in kinds {
+            if k.name != "async_main" { continue }
+            if k.gives != "()" { fail Bad { line: 0, why: "`async fn main` gives nothing back: leave out its `->`" } }
+            let all = needs.clone()
+            add_all(mut all, ["std.sys.Clock", "std.sys.Poll"])
+            let ways = k.fails.clone()
+            add_all(mut ways, ["cardio.Cancelled", "cardio.Stuck", "std.sys.IoError"])
+            o.push("")
+            o.push("pub fn main()${row("needs", std.text.join(all, ", "))}${row("fails", std.text.join(ways, ", "))} { run_async_main(async_main())? }")
+        }
+    }
+    move o
+}
+
+/// The functions that start, await and run one kind of task.
+fn starters(k: Kind, cx: str, count: u64, needs: Vec<str>, tests: bool, mut o: Vec<str>) {
+    let (v, w) = (k.variant.clone(), k.state.clone())
+    let types = "<$w, AsyncTask, AsyncResult>"
+    // How a result is opened again.
+    let open = "{ .$v { v } => ${if k.fails.len() == 1 { "move v?" } else { "move v" }}"
+    if k.fails.len() > 1 { for i in 0..k.fails.len() { open.push(", .${v}Fail${i + 1} { e } => fail move e") } }
+    if count > (if k.fails.len() > 1 { k.fails.len() + 1 } else { 1u64 }) { open.push(", _ => fail cardio.Cancelled {}") }
+    open.push(" }")
+    let mine = k.how.filter({ h => h.starts_with("check") == tests && !(tests && k.how.contains(h.replace("check", "run"))) })
+    if !mine.is_empty() { o.push("") }
+    for how in mine {
+        let name = function(how, k.stem)
+        let on = how.ends_with("_on")
+        let head = "pub fn $name(mut cx: $cx, ${if on { "worker: u64, " } else { "" }}move w: $w)"
+        let limit = if on { " requires worker < cx.workers()" } else { "" }
+        let place = if on { "_on(worker, " } else { "(" }
+        match how {
+            "start" | "start_on" => o.push("$head -> cardio.Task<$w>$limit { let h = cx.spawn${place}AsyncTask.$v { w: move w }); cardio.task$types(move h, mut cx) }")
+            "detached" => o.push("$head -> cardio.TaskId { cx.spawn_detached(AsyncTask.$v { w: move w }) }")
+            "aside" => o.push("$head { let _ = cx.spawn_detached(AsyncTask.$v { w: move w }) }")
+            "aside_on" | "detached_on" => o.push("$head$limit { cx.spawn_detached_on(worker, AsyncTask.$v { w: move w }) }")
+            _ => {
+                let all = needs.clone()
+                add_all(mut all, ["std.sys.Clock", "std.sys.Poll"])
+                if on { add(mut all, "std.tasks.Tasks") }
+                let ways = k.fails.clone()
+                add_all(mut ways, ["cardio.Cancelled", "cardio.Stuck", "std.sys.IoError"])
+                o.push("pub fn $name(${if on { "workers: u64, " } else { "" }}move first: $w)${if k.gives == "()" { "" } else { " -> ${k.gives}" }}${row("needs", std.text.join(all, ", "))}${row("fails", std.text.join(ways, ", "))}${if on { " requires workers > 0" } else { "" }} {")
+                o.push("    let out = cardio.run${if on { "_on(workers, " } else { "(" }}AsyncTask.$v { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?")
+                o.push("    match move out $open")
+                o.push("}")
+            }
+        }
+    }
+    if tests || !k.how.any({ h => h == "start" || h == "start_on" }) { return }
+    let ways = k.fails.clone()
+    add(mut ways, "cardio.Cancelled")
+    let task = "cardio.Task<$w>"
+    o.push("pub fn ${k.stem}_task_step(move t: $task, mut cx: $cx) -> cardio.Step<$task, ${k.gives}>${row("fails", std.text.join(ways, ", "))} {")
+    o.push("    match move cardio.task_step$types(move t, mut cx)? {")
+    o.push("        .Wait(task) => .Wait(move task)")
+    o.push("        .Done(r) => .Done(match move r $open)")
+    o.push("    }")
+    o.push("}")
+    o.push("pub fn ${k.stem}_task_cancel(move t: $task, mut cx: $cx) { cardio.task_cancel$types(move t, mut cx) }")
+}
+
+/// An error type's cases with the names of their fields. A struct has one case without a name.
+struct Case { name: str, fields: Vec<str> }
+
+/// The arms that turn each error into a result. Blood's `catch` takes an error whole only when it is the
+/// last one, so every other type is taken apart, for which its declaration has to be known.
+fn arms(k: Kind, home: str, texts: Vec<str>) -> Vec<str> fails { Bad } {
+    let out: Vec<str> = []
+    let last: Option<u64> = .None
+    for i in 0..k.fails.len() { if cases_of(k.fails[i], home, texts) is .None {
+        if last is .Some(j) { fail Bad { line: 0, why: "`${k.name}` can fail with `${k.fails[j]}` and `${k.fails[i]}`: name the files that declare them after this one" } }
+        last = .Some(i)
+    } }
+    let rest = last ?? k.fails.len() - 1
+    for i in 0..k.fails.len() {
+        if i == rest { continue }
+        let to = ".Done(.${k.variant}Fail${i + 1} {"
+        for c in cases_of(k.fails[i], home, texts) ?? [] {
+            let shown = if c.fields.is_empty() { "" } else { " { ${std.text.join(c.fields, ", ")} }" }
+            let made = c.fields.map({ f => "$f: move $f" })
+            let pat = if c.name.is_empty() { "${k.fails[i]}" } else { "${k.fails[i]}.${c.name}" }
+            let value = if c.name.is_empty() { "${k.fails[i]} { ${std.text.join(made, ", ")} }" } else if made.is_empty() { ".${c.name}" } else { ".${c.name} { ${std.text.join(made, ", ")} }" }
+            out.push("$pat$shown => $to e: $value })")
+        }
+    }
+    out.push("e => .Done(.${k.variant}Fail${rest + 1} { e: move e })")
+    move out
+}
+fn cases_of(ty: str, home: str, texts: Vec<str>) -> Option<Vec<Case>> {
+    if ty == "std.sys.IoError" { return .Some([Case { name: "", fields: ["path", "kind"] }]) }
+    if ty == "cardio.TimedOut" || ty == "cardio.Cancelled" || ty == "cardio.Stuck" { return .Some([Case { name: "", fields: [] }]) }
+    let whole = full(home, ty)
+    let dot = last_dot(whole)
+    let (space, name) = (whole[0..dot].clone(), tail(whole, dot + 1))
+    for text in texts {
+        let lines = text.split("\n")
+        if space_of(lines) != space { continue }
+        for i in 0..lines.len() {
+            let l = if lines[i].starts_with("pub ") { tail(lines[i], 4) } else { lines[i].clone() }
+            let is_enum = l.starts_with("enum $name {")
+            if !is_enum && !l.starts_with("struct $name {") { continue }
+            let all = uncommented(l)
+            let k = i + 1
+            while depth_change(all, true) > 0 && k < lines.len() {
+                let more = uncommented(lines[k])
+                if !more.is_empty() { all.push(if all.ends_with(",") || all.ends_with("{") || all.ends_with("(") || more.starts_with("}") { " " } else { ", " }); all.push(more) }
+                k += 1
+            }
+            let open = all.find("{") ?? return .None
+            let inner = all[open + 1..closing(all, open) ?? return .None].clone()
+            if !is_enum { return .Some([Case { name: "", fields: field_names(inner) }]) }
+            let out: Vec<Case> = []
+            for c in split_types(inner) {
+                // Named fields only: `Two(a, b)` can't be taken apart by name.
+                if c.contains("(") && !c.contains("{") { return .None }
+                let end = word_end(c, 0)
+                out.push(Case { name: c[0..end].clone(), fields: if find_top(c, "{", 0) is .Some(b) { field_names(c[b + 1..closing(c, b) ?? return .None].clone()) } else { [] } })
+            }
+            return .Some(move out)
+        }
+    }
+    .None
+}
+fn field_names(inner: str) -> Vec<str> { split_types(inner).map({ f => { let t = if f.starts_with("pub ") { tail(f, 4) } else if f.starts_with("priv ") { tail(f, 5) } else { f.clone() }; t[0..word_end(t, 0)].clone() } }) }

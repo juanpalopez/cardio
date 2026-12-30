@@ -1,0 +1,167 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Stands for a library: these functions work in every program, and start no tasks.
+namespace program.lib
+pub enum Lost {
+    Gone { at: u64, why: str }
+    Never
+}
+// From line 10.
+pub linear enum Slow {
+    B0 { n: u64 }
+    W0 { kept_: SlowW0 }
+}
+pub linear struct SlowW0 { n: u64, call_: cardio.Timeout<Pick> }
+/// Fails for 13 and 14.
+pub fn slow(n: u64) -> Slow { .B0 { n } }
+
+pub fn slow_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Slow, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Slow, u64> needs { std.sys.Clock } fails { Lost } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = cardio.timeout(std.time.millis(5), pick(n))
+                st_ = .W0 { kept_: SlowW0 { n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let SlowW0 { n, call_ } = move kept_
+                match cardio.settle(try cardio.timeout_step(move call_, mut cx, pick_step<S_, R_>, pick_cancel<S_, R_>)) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: SlowW0 { n, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        cardio.ok(move got_1) ?? 0
+                        if n == 13 { fail .Gone { at: n, why: "unlucky" } }
+                        if n == 14 { fail .Never }
+                        let out_: u64 = n + 1
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn slow_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Slow, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let SlowW0 { call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, pick_cancel<S_, R_>) }
+    }
+}
+
+// From line 16.
+pub linear enum Pick {
+    B0 { n: u64 }
+    W0 { kept_: PickW0 }
+}
+pub linear struct PickW0 { n: u64, call_: cardio.Sleep }
+fn pick(n: u64) -> Pick { .B0 { n } }
+
+fn pick_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Pick, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Pick, u64> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let call_ = cardio.sleep(std.time.millis(1))
+                st_ = .W0 { kept_: PickW0 { n, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let PickW0 { n, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: PickW0 { n, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: u64 = n
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pick_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Pick, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let PickW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 17.
+pub linear enum Fast {
+    B0 { n: u64 }
+}
+pub fn fast(n: u64) -> Fast { .B0 { n } }
+
+pub fn fast_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Fast, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Fast, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { n } => {
+                let out_: u64 = n * 10
+                return .Done(move out_)
+            }
+        }
+    }
+}
+
+pub fn fast_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Fast, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { n } => {}
+    }
+}
+
+/// What a library takes from its users: one type for several waits.
+pub linear enum Work {
+    Slow { w: Slow }
+    Fast { w: Fast }
+}
+pub fn slow_work(move w: Slow) -> Work { .Slow { w: move w } }
+pub fn fast_work(move w: Fast) -> Work { .Fast { w: move w } }
+pub fn work_step<S_: std.Storable + ?Discard, R_: std.Storable>(move p: Work, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Work, u64> needs { std.sys.Clock } fails { Lost } {
+    match move p {
+        .Slow { w } => match move slow_step(move w, mut cx)? { .Wait(w) => .Wait(.Slow { w: move w }), .Done(v) => .Done(move v) }
+        .Fast { w } => match move fast_step(move w, mut cx) { .Wait(w) => .Wait(.Fast { w: move w }), .Done(v) => .Done(move v) }
+    }
+}
+pub fn work_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move p: Work, mut cx: cardio.Cx<S_, R_>) {
+    match move p {
+        .Slow { w } => slow_cancel(move w, mut cx)
+        .Fast { w } => fast_cancel(move w, mut cx)
+    }
+}
+// From line 25.
+pub linear enum Within {
+    B0 { kept_: WithinB0 }
+    W0 { call_: cardio.Timeout<Work> }
+}
+pub linear struct WithinB0 { ms: i64, w: Work }
+/// Awaits a wait it was given, which `cancel` gives back when it never got to that.
+pub fn within(ms: i64, move w: Work) -> Within { .B0 { kept_: WithinB0 { ms, w: move w } } }
+
+pub fn within_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Within, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Within, u64> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let WithinB0 { ms, w } = move kept_
+                let call_ = cardio.timeout(std.time.millis(ms), w)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                let tried_: Option<cardio.Step<cardio.Timeout<Work>, u64>> = try cardio.timeout_step(move call_, mut cx, work_step<S_, R_>, work_cancel<S_, R_>)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let out_: u64 = move got_1 ?? 0
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn within_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Within, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { kept_ } => { let WithinB0 { w, .. } = move kept_; work_cancel(move w, mut cx) }
+        .W0 { call_ } => { cardio.timeout_cancel(move call_, mut cx, work_cancel<S_, R_>) }
+    }
+}
+
