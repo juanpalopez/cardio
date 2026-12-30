@@ -2,6 +2,7 @@
 /// written as a step function.
 Package {
     name: "cardio"
+    version: "0.1.0"
     src: "src"
     caps: [.Clock, .Net, .Scheduler]
 }

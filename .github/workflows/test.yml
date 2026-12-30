@@ -74,3 +74,29 @@ jobs:
         run: |
           newer=$(blood -V | sed 's/^blood \([^ ]*\).*/\1/')
           PATH="$HOME/.blood/toolchains/v$OLDER:$PATH" sh await/install_test.sh "$newer"
+
+  # Sockets, threads and the install script work differently on a Mac.
+  mac:
+    runs-on: macos-15 # Apple silicon, the only Mac that Blood supports
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Blood
+        id: blood
+        run: |
+          version=$(sed -nE 's/^ *toolchain: "([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' workspace.blood)
+          test -n "$version" || { echo "::error file=workspace.blood::no toolchain version found"; exit 1; }
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/install-blood.sh" \
+            "https://raw.githubusercontent.com/anomalyco/blood/v$version/tools/install/install.sh"
+          sh "$RUNNER_TEMP/install-blood.sh" --version "$version"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+
+      - name: Test
+        run: blood test --timeout 20
+
+      - name: Install cardio-await as a user does
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: sh await/install_test.sh
