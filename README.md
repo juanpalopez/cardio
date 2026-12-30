@@ -51,7 +51,7 @@ Both tasks sleep at the same time, on one thread. The same style gives you [TCP 
 
 ## Documentation
 
-Read it at [juanpalopez.github.io/cardio](https://juanpalopez.github.io/cardio/), with a page for every type and function and a search, or here:
+Read it at [cardio.bloodpkgs.org](https://cardio.bloodpkgs.org/), with a page for every type and function and a search, or here:
 
 | Page | Covers |
 |---|---|
