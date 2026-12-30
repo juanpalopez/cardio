@@ -103,7 +103,7 @@ On Linux, every worker can also listen on the same port, with `cardio.listen_wit
 
 ## With step functions
 
-`cardio.run_on(workers, first, step, cancel)` takes the same functions as `run` (`examples/docs/primes.blood`):
+`cardio.run_on(workers, first, step, cancel)` takes the same functions as `run` (`examples/steps/primes.blood`):
 
 ```blood
 fn count(below: u64) -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
@@ -140,7 +140,7 @@ The step starts the parts and keeps a list of joins:
 
 `cx.spawn_on` returns a `Handle`, which any worker may join, detach or cancel. `cx.spawn_detached_on(worker, task)` starts a task without one. Give them a task that hasn't waited yet, because a wait that has begun can't change its worker. Blood refuses closures that change a local or use something threads can't share.
 
-`examples/echo` hands out its connections like this:
+`examples/steps/echo.blood` hands out its connections like this:
 
 ```blood
 fn hand_out(move c: cardio.Conn, mut cx: cardio.Cx<Job, bool>) needs { std.sys.Net, std.sys.Poll } {

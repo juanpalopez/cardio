@@ -1,0 +1,7 @@
+/// The programs with step functions shown in `docs/*.md`. The test compares all programs with the pages.
+Package {
+    name: "steps"
+    entry: "app.main"
+    caps: [.Clock, .Fs, .Net, .Scheduler, .Stdio, .Env]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
+}

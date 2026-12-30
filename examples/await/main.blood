@@ -1,7 +1,8 @@
 // Written by cardio_await. Edit the .ablood file instead.
-/// The server of `examples/echo`, written with `await`: `blood run --release awaiting.main -- 7979`.
+/// An echo server on one CPU, where a new task needs no more than `cx.spawn`:
+/// `cardio-await run --release awaiting.main -- 7979`. `examples/echo` is the same on all CPUs.
 namespace awaiting
-// From line 5.
+// From line 6.
 pub linear enum AsyncMain {
     B0
     B1 { l: cardio.Listener }
@@ -78,7 +79,7 @@ fn async_main_cancel(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncR
     }
 }
 
-// From line 21.
+// From line 22.
 pub linear enum Echo {
     B0 { c: cardio.Conn }
     B1 { kept_: EchoB1 }
