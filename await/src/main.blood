@@ -336,32 +336,61 @@ fn by_hand(done: Vec<File>) -> Vec<str> needs { std.sys.Fs } {
 /// Translates each package of a project as a program of its own.
 pub fn translate_project(all: Vec<(str, File)>) -> (Vec<File>, Vec<Refusal>) {
     let sources = all.filter({ f => f.1.path.ends_with(".ablood") })
-    let packages: Vec<str> = []
-    for f in sources { add(mut packages, f.0.clone()) }
+    let packages: Vec<Part> = []
+    for f in sources { if !packages.any({ p => p.name == f.0 }) { packages.push(Part { name: f.0.clone(), uses: used_by(all, f.0), files: [], done: [], bad: [] }) } }
     // Written files count as they will be, not as they are.
     let made: Vec<File> = []
-    let bad: Vec<Refusal> = []
     // A package may use functions of another one that isn't translated yet.
     for _ in 0..packages.len() + 1 {
-        let now: Vec<File> = []
-        bad = []
-        for p in packages {
+        let same = true
+        for i in 0..packages.len() {
             let files: Vec<File> = []
             for f in all {
                 let written = sources.any({ s => target(s.1.path) == f.1.path })
-                if f.0 == p && !written || f.0 != p && !written && f.1.path.ends_with(".blood") && space_of(f.1.text.split("\n")) != "cardio" { files.push(f.1.clone()) }
+                if written { continue }
+                if f.0 == packages[i].name || packages[i].uses.contains(f.0) && f.1.path.ends_with(".blood") && space_of(f.1.text.split("\n")) != "cardio" { files.push(f.1.clone()) }
             }
-            for m in made { if !sources.any({ s => s.0 == p && s.1.path == m.path }) { files.push(File { path: target(m.path), text: m.text.clone() }) } }
-            let (done, no) = translate_all(files)
-            for d in done { now.push(d.clone()) }
-            for r in no { bad.push(r.clone()) }
+            for m in made { if sources.any({ s => packages[i].uses.contains(s.0) && s.1.path == m.path }) { files.push(File { path: target(m.path), text: m.text.clone() }) } }
+            // Translating the same again would give the same.
+            if same_files(files, packages[i].files) { continue }
+            same = false
+            let (done, bad) = translate_all(files)
+            packages[i].files = move files
+            packages[i].done = move done
+            packages[i].bad = move bad
         }
-        let same = now.len() == made.len()
-        for i in 0..std.num.min(now.len(), made.len()) { if now[i].text != made[i].text { same = false } }
-        made = move now
         if same { break }
+        made = []
+        for p in packages { for d in p.done { made.push(d.clone()) } }
     }
+    let bad: Vec<Refusal> = []
+    for p in packages { for r in p.bad { bad.push(r.clone()) } }
     (move made, move bad)
+}
+/// A package on its way. `uses`: the other packages it may need. `files`: what it was translated from last, and
+/// `done` and `bad` what came out.
+struct Part { name: str, uses: Vec<str>, files: Vec<File>, done: Vec<File>, bad: Vec<Refusal> }
+fn same_files(a: Vec<File>, b: Vec<File>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if a[i].path != b[i].path || a[i].text != b[i].text { return false } }
+    true
+}
+/// The other packages whose namespaces stand in the files of `package`, and those that these use in turn.
+fn used_by(all: Vec<(str, File)>, package: str) -> Vec<str> {
+    let spaces: Vec<(str, str)> = []
+    for f in all {
+        let space = space_of(f.1.text.split("\n"))
+        // Its last part is enough to call something in it.
+        let word = "${tail(space, if space.contains(".") { last_dot(space) + 1 } else { 0 })}."
+        if !spaces.any({ s => s.0 == f.0 && s.1 == word }) { spaces.push((f.0.clone(), move word)) }
+    }
+    let out: Vec<str> = [package.clone()]
+    let next: u64 = 0
+    while next < out.len() {
+        for f in all { if f.0 == out[next] { for s in spaces { if !out.contains(s.0) && f.1.text.contains(s.1) { out.push(s.0.clone()) } } } }
+        next += 1
+    }
+    out.filter({ p => p != package })
 }
 
 pub fn main() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
