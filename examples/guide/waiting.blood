@@ -1,0 +1,90 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// A time limit and a choice of two.
+namespace guide.waiting
+// From line 5.
+pub linear enum Ask {
+    B0 { kept_: AskB0 }
+    W0 { kept_: AskW0 }
+}
+pub linear struct AskB0 { ms: i64, server: str }
+pub linear struct AskW0 { server: str, call_: cardio.Sleep }
+/// A question to a server. The sleep stands in for the network.
+fn ask(move server: str, ms: i64) -> Ask { .B0 { kept_: AskB0 { ms, server: move server } } }
+
+fn ask_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Ask, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Ask, str> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let AskB0 { ms, server } = move kept_
+                let call_ = cardio.sleep(std.time.millis(ms))
+                st_ = .W0 { kept_: AskW0 { server: move server, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let AskW0 { server, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: AskW0 { server: move server, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: str = "answer from $server"
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn ask_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Ask, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { kept_ } => { let AskB0 { .. } = move kept_ }
+        .W0 { kept_ } => { let AskW0 { call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+// From line 11.
+pub linear enum FirstAnswer {
+    B0 { limit: i64 }
+    W0 { call_: cardio.Timeout<cardio.Any<Ask, Ask>> }
+}
+/// Asks two servers, takes the first answer and gives up after `limit` ms.
+pub fn first_answer(limit: i64) -> FirstAnswer { .B0 { limit } }
+
+pub fn first_answer_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: FirstAnswer, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<FirstAnswer, str> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { limit } => {
+                let call_ = cardio.timeout(std.time.millis(limit), cardio.any(ask("a", 80), ask("b", 40)))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try cardio.timeout_step(move call_, mut cx, first_answer_part1_step<S_, R_>, first_answer_part1_cancel<S_, R_>)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(.First(text)) | .Ok(.Second(text)) => {
+                                let out_: str = move text
+                                return .Done(move out_)
+                            }
+                            .Err(_) => {
+                                let out_: str = "too late"
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn first_answer_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: FirstAnswer, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { cardio.timeout_cancel(move call_, mut cx, first_answer_part1_cancel<S_, R_>) }
+    }
+}
+
+priv fn first_answer_part1_step<S_: std.Storable + ?Discard, R_: std.Storable>(move w: cardio.Any<Ask, Ask>, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<cardio.Any<Ask, Ask>, cardio.Either<str, str>> needs { std.sys.Clock } { cardio.any_step(move w, mut cx, ask_step<S_, R_>, ask_cancel<S_, R_>, ask_step<S_, R_>, ask_cancel<S_, R_>) }
+priv fn first_answer_part1_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move w: cardio.Any<Ask, Ask>, mut cx: cardio.Cx<S_, R_>) { cardio.any_cancel(move w, mut cx, ask_cancel<S_, R_>, ask_cancel<S_, R_>) }
+

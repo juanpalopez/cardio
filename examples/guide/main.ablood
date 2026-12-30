@@ -1,0 +1,11 @@
+/// Runs the programs of the pages on one CPU, one after another.
+namespace guide
+
+async fn main() needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.TimedOut, std.sys.IoError } {
+    let sum = await guide.tasks.crew(1000)?
+    let answer: str = await guide.waiting.first_answer(100)
+    let size = await guide.channels.crawl(100)
+    let lines = await guide.blocking.both("README.md", "LICENSE")
+    let echo = await guide.network.try_out(7979)?
+    std.sys.Stdio.write_out("crew: $sum\nask: $answer\ncrawl: $size\nlines: $lines\necho: $echo\n")?
+}

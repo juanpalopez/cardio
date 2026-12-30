@@ -1,0 +1,37 @@
+/// Counts the primes below ten million on all CPUs: `cardio-await run --release cpus.main`.
+namespace cpus
+
+const PART: u64 = 50_000
+
+fn is_prime(n: u64) -> bool {
+    if n < 2 { return false }
+    let d: u64 = 2
+    while d * d <= n { if n % d == 0 { return false }; d += 1 }
+    true
+}
+
+async fn part(from: u64, to: u64) -> u64 {
+    let found: u64 = 0
+    for n in from..to { if is_prime(n) { found += 1 } }
+    found
+}
+
+/// Cuts the numbers into parts and gives them to the workers in turn.
+pub async fn primes(below: u64) -> u64 fails { cardio.Cancelled } {
+    let parts: Vec<cardio.Task<Part>> = []
+    let from: u64 = 0
+    while from < below {
+        parts.push(cx.spawn_on(cx.next_worker(), part(from, std.num.min(from + PART, below))))
+        from += PART
+    }
+    let found: u64 = 0
+    for p in parts { found += await p? }
+    found
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    provide { std.tasks.PoolTasks } {
+        let found = cardio.run_on(std.tasks.Tasks.width(), primes(10_000_000))?
+        std.sys.Stdio.write_out("$found primes\n")?
+    }
+}

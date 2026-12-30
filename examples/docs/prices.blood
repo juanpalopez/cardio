@@ -1,0 +1,117 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// A program that gives its `async fn`s to the library in `batch.blood`: `cardio-await run prices.main`.
+namespace prices
+/// What the tasks share. `db.share()` makes one more handle.
+struct Db { prices: Vec<u64> }
+// From line 7.
+pub linear enum Price {
+    B0 { kept_: PriceB0 }
+    W0 { kept_: PriceW0 }
+}
+pub linear struct PriceB0 { db: std.sync.Shared<Db>, id: u64 }
+pub linear struct PriceW0 { db: std.sync.Shared<Db>, id: u64, call_: cardio.Sleep }
+fn price(id: u64, move db: std.sync.Shared<Db>) -> Price { .B0 { kept_: PriceB0 { db: move db, id } } }
+
+fn price_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Price, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Price, u64> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let PriceB0 { db, id } = move kept_
+                let call_ = cardio.sleep(std.time.millis(50))
+                st_ = .W0 { kept_: PriceW0 { db: move db, id, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let PriceW0 { db, id, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: PriceW0 { db: move db, id, call_: move call_ } }) }
+                    .Done(_) => {
+                        let out_: u64 = db.with({ d => d.prices[id] })
+                        db.release()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn price_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Price, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { kept_ } => { let PriceB0 { db, .. } = move kept_; db.release() }
+        .W0 { kept_ } => { let PriceW0 { db, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); db.release() }
+    }
+}
+
+// From line 12.
+pub linear enum Delivery {
+    B0
+    W0 { call_: cardio.Sleep }
+}
+fn delivery() -> Delivery { .B0 }
+
+fn delivery_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Delivery, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Delivery, u64> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                let call_ = cardio.sleep(std.time.millis(20))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(_) => {
+                        let out_: u64 = 5
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn delivery_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Delivery, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 => {}
+        .W0 { call_ } => { cardio.sleep_cancel(move call_, mut cx) }
+    }
+}
+
+/// One type for both, which the library takes as its `H`.
+pub linear enum Ask {
+    Price { w: Price }
+    Delivery { w: Delivery }
+}
+pub fn price_ask(move w: Price) -> Ask { .Price { w: move w } }
+pub fn delivery_ask(move w: Delivery) -> Ask { .Delivery { w: move w } }
+pub fn ask_step<S_: std.Storable + ?Discard, R_: std.Storable>(move p: Ask, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Ask, u64> needs { std.sys.Clock } {
+    match move p {
+        .Price { w } => match move price_step(move w, mut cx) { .Wait(w) => .Wait(.Price { w: move w }), .Done(v) => .Done(move v) }
+        .Delivery { w } => match move delivery_step(move w, mut cx) { .Wait(w) => .Wait(.Delivery { w: move w }), .Done(v) => .Done(move v) }
+    }
+}
+pub fn ask_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move p: Ask, mut cx: cardio.Cx<S_, R_>) {
+    match move p {
+        .Price { w } => price_cancel(move w, mut cx)
+        .Delivery { w } => delivery_cancel(move w, mut cx)
+    }
+}
+fn total(db: std.sync.Shared<Db>) -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let asks = Vec.new_linear<Ask>()
+    for id in 0..3 { asks.push_linear(price_ask(price(id, db.share()))) }
+    asks.push_linear(delivery_ask(delivery()))
+    batch.run_all(move asks, { move a, mut cx => ask_step(move a, mut cx) }, { move a, mut cx => ask_cancel(move a, mut cx) })?
+}
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let db = std.sync.Shared.new<Db>(Db { prices: [3, 4, 5] })
+    defer db.release()
+    provide { std.tasks.PoolTasks } { std.sys.Stdio.write_out("${total(db)?}\n")? }
+}
+test "a library runs async functions of its user" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.tasks.Tasks.Deterministic } {
+        let db = std.sync.Shared.new<Db>(Db { prices: [3, 4, 5] })
+        defer db.release()
+        assert total(db)? == 17
+    }
+}

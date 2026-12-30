@@ -233,12 +233,17 @@ fn gives_back(f: AsyncFn, p: Plan, text: str) -> bool {
     f.params.any({ a => !is_copy(a.ty) && named.contains(a.name) })
 }
 /// The waits among the values a state holds, which nobody awaited yet, and the functions that cancel them.
-/// A `defer` that uses one takes care of it.
+/// A `defer` that uses one takes care of it. Also connections on their way to another worker: no `defer` can close one
+/// that the function later attaches.
 fn unused_waits(p: Plan, held: Vec<str>, armed: Vec<str>) -> Vec<(str, Sig)> {
     let out: Vec<(str, Sig)> = []
     for n in held {
         let ty = ty_of(p, n)
         if ty.starts_with("cardio.Task<") || armed.any({ d => uses(d).contains(n) }) { continue }
+        if ty == "cardio.LooseConn" {
+            out.push((n.clone(), Sig { name: "cardio.LooseConn.close", generics: [], params: [ty], ret: "()", needs: ["std.sys.Net"], fails: [] }))
+            continue
+        }
         if handler(p, ty, "_cancel") is .Some(h) { out.push((n.clone(), h.0.clone())) }
     }
     move out
@@ -252,7 +257,7 @@ fn cancel_arm(f: AsyncFn, p: Plan, tag: str, held: Vec<str>, armed: Vec<str>, ca
     if call is .Some(w) { acts.push("${w.by}_cancel(move call_, mut cx${w.stops})") }
     let k = armed.len()
     while k > 0 { k -= 1; acts.push(armed[k].clone()) }
-    for u in unused_waits(p, held, armed) { acts.push("${u.1.name}(move ${u.0}, mut cx)"); used.push(u.0.clone()) }
+    for u in unused_waits(p, held, armed) { acts.push("${u.1.name}(move ${u.0}${if u.1.params.len() > 1 { ", mut cx" } else { "" }})"); used.push(u.0.clone()) }
     // `{ .. }` alone doesn't count as taking a `linear` value apart.
     if used.is_empty() && held.len() == 1 && !p.states.any({ s => s.reached && s.next is .Wait { .. } }) { return "        .$tag { ${held[0]} } => ${if acts.is_empty() { "{}" } else { "{ ${std.text.join(acts, "; ")} }" }}" }
     let rest = used.len() < held.len()
