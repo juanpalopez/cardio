@@ -1,0 +1,7 @@
+/// A program without a `tasks` line: the translator writes its tasks, `step`, `cancel` and `main`.
+Package {
+    name: "program"
+    entry: "program.main"
+    caps: [.Clock, .Net, .Scheduler, .Stdio]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
+}

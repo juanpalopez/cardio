@@ -291,6 +291,22 @@ fn code_line(mut r: Reader) -> Option<Src> fails { Bad } {
     .None
 }
 
+/// `await h` for a wait or a task that has a name: `await cardio.own(move h)`.
+fn saved(t: str) -> str {
+    let l = t.clone()
+    let k = l.len()
+    while k > 0 {
+        k -= 1
+        let kind = marks(l).kinds.byte(k)
+        if kind != 'c' && kind != 'h' || !stands(l, k, "await ") || k > 0 && (is_word(l.byte(k - 1)) || l.byte(k - 1) == '.') { continue }
+        let at = k + 6 + (if stands(l, k + 6, "move ") { 5u64 } else { 0u64 })
+        let end = word_end(l, at)
+        if end == at || end < l.len() && (l.byte(end) == '(' || l.byte(end) == '.' || l.byte(end) == '<' || l.byte(end) == '[') { continue }
+        l = "${l[0..k + 6].clone()}cardio.own(move ${l[at..end].clone()})${tail(l, end)}"
+    }
+    move l
+}
+
 /// Reads one `async fn` whose header is the reader's current line.
 pub fn async_fn(mut r: Reader) -> AsyncFn fails { Bad } {
     let line = r.at + 1
@@ -299,9 +315,22 @@ pub fn async_fn(mut r: Reader) -> AsyncFn fails { Bad } {
     let open = head.starts_with("pub ")
     if open { head = tail(head, 4) }
     let name = between(head, "async fn ", "(")
-    let close = head.find(") -> ") ?? fail Bad { line, why: "write `async fn name(..) -> Type .. {` on one line" }
+    // The whole function on one line.
+    let only = ""
+    let short = false
+    let from: u64 = 0
+    while find_top(head, " {", from) is .Some(at) {
+        from = at + 1
+        if head.ends_with("}") && (closing(head, from) ?? 0) + 1 == head.len() && !head[0..at].clone().ends_with(" needs") && !head[0..at].clone().ends_with(" fails") {
+            only = head[from + 1..head.len() - 1].clone().trim()
+            head = head[0..from + 1].clone()
+            short = true
+            break
+        }
+    }
     if !name.is_empty() && word_end(name, 0) != name.len() { fail Bad { line, why: "an `async fn` has a plain name and no type parameters: write one for each type" } }
     if name.is_empty() || !head.ends_with(" {") { fail Bad { line, why: "write `async fn name(..) -> Type .. {` on one line" } }
+    let close = closing(head, 9 + name.len()) ?? fail Bad { line, why: "write `async fn name(..) -> Type .. {` on one line" }
     let params: Vec<Param> = []
     for p in split_types(head[9 + name.len() + 1..close].clone()) {
         let c = p.find(": ") ?? fail Bad { line, why: "every parameter needs a type" }
@@ -309,10 +338,15 @@ pub fn async_fn(mut r: Reader) -> AsyncFn fails { Bad } {
         if word_end(own, 0) != own.len() { fail Bad { line, why: "an `async fn` owns its parameters: write `$p` without `${own[0..word_end(own, 0)].clone()}`" } }
         params.push(Param { name: move own, ty: tail(p, c + 2), line })
     }
-    let rest = head[close + 5..head.len() - 2].clone()
+    let rest = head[close + 1..head.len() - 2].clone()
+    if rest.starts_with(" -> ") { rest = tail(rest, 4) } else { rest = "()$rest" }
     let end = rest.find(" needs {") ?? (rest.find(" fails {") ?? rest.len())
     let lines: Vec<Src> = []
-    let nested: Vec<u8> = ['{']
+    let nested: Vec<u8> = if short { [] } else { ['{'] }
+    if short {
+        if !only.is_empty() { expand(saved(only), line, mut lines)? }
+        lines.push(Src { text: "}", line })
+    }
     while !nested.is_empty() {
         let one = code_line(mut r)? ?? fail Bad { line, why: "this `async fn` is never closed" }
         let t = one.text.clone()
@@ -328,7 +362,7 @@ pub fn async_fn(mut r: Reader) -> AsyncFn fails { Bad } {
             t = "$t${if comma { "," } else { "" }} ${next.text}"
             nest(next.text, mut nested)
         }
-        expand(t, one.line, mut lines)?
+        expand(saved(t), one.line, mut lines)?
     }
     let b = Body { lines: move lines, at: 0 }
     let body = closed(mut b)?
@@ -338,10 +372,10 @@ pub fn async_fn(mut r: Reader) -> AsyncFn fails { Bad } {
 }
 
 /// `whole`: the outcome is kept as a `Result`. `drops`: kept as an `Option`. The rest is filled in by [[plan]]:
-/// `state` is the wait's type, `gives` its result's, `steps` and `stops` name the functions of waits inside it.
+/// `by` names the wait's functions, `state` is its type, `gives` its result's, `steps` and `stops` name the functions of waits inside it.
 pub struct Wait {
     name: str, ty: str, callee: str, args: str, tries: bool, whole: bool, line: u64,
-    drops: bool = false, state: str = "", gives: str = "", steps: str = "", stops: str = "",
+    drops: bool = false, by: str = "", state: str = "", gives: str = "", steps: str = "", stops: str = "",
 }
 
 /// `f(..)?` after `await`, in its parts.
@@ -447,7 +481,7 @@ fn opened_by(cond: str, line: u64) -> Vec<str> {
 }
 /// Names the translated code uses for itself.
 fn is_taken(name: str) -> bool {
-    if ["call_", "st_", "kept_", "out_", "tried_", "state_"].any({ w => w == name }) { return true }
+    if ["call_", "st_", "kept_", "out_", "tried_", "state_", "list_"].any({ w => w == name }) { return true }
     for w in ["got_", "at_", "list_", "end_", "more_"] {
         if name.starts_with(w) && is_number(tail(name, w.len())) { return true }
     }

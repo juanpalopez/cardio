@@ -1,0 +1,8 @@
+/// Runs a task of `main.ablood` on a simulated clock.
+namespace greet
+
+test "it greets" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Stdio.Null } {
+        assert cardio.run(hello("you"))? == "hello, you"
+    }
+}
