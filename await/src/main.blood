@@ -410,6 +410,8 @@ fn call(args: Vec<str>, mut places: Places) -> u8 needs { std.sys.Stdio, std.sys
 fn build_first(args: Vec<str>, mut places: Places) -> Option<u8> needs { std.sys.Stdio, std.sys.Process, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
     let build: Vec<str> = ["build"]
     for a in args[1..args.len()] { if a == "--" { break }; build.push(a.clone()) }
+    // `build` alone would make a release, which takes longer and leaves nothing for `run` to use again.
+    if !build.any({ a => a == "--release" || a == "--dev" }) { build.push("--dev") }
     let dir = std.test.TempDir.with_prefix("cardio-await")?
     build.push("-o")
     build.push("${dir.path()}/program")
