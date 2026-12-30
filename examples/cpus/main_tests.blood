@@ -1,0 +1,7 @@
+// Written by cardio_await. Edit the .ablood file instead.
+namespace cpus.tests
+test "it counts primes" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.tasks.Tasks.Deterministic } {
+        assert cpus.run_primes_on(4, cpus.primes(200_000))? == 17_984
+    }
+}

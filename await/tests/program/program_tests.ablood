@@ -10,6 +10,7 @@ test "started tasks give their results" {
         assert cardio.run(at_once(false))? == 136
         assert "${cardio.run(half(12))?}" == "6"
         same("a ${"b${cardio.run(half(4))?}"})", ("a b2)"))
+        assert cardio.run(pick_two())? == "ann bo"
         assert cardio.run(mixed(50))? == "2 40 1 3 10 50"
         assert cardio.run(mixed(5))? == "2 40 1 3 0 50"
     }

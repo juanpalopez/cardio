@@ -46,6 +46,10 @@ jobs:
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
         run: blood lint
 
+      - name: Install cardio-await as a user does
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: sh await/install_test.sh
+
       # Projects that use Cardio may still be on an older Blood. These steps are in this job, not one
       # of their own, so that the required check "test" covers them.
       - name: Install Blood ${{ env.OLDER }}
@@ -60,3 +64,13 @@ jobs:
       - name: Test with Blood ${{ env.OLDER }}
         if: ${{ !cancelled() && steps.older.outcome == 'success' }}
         run: BLOOD_TOOLCHAIN="$OLDER" blood test --timeout 20 --skip-tag needs-blood-26
+
+      - name: Install cardio-await with Blood ${{ env.OLDER }}
+        if: ${{ !cancelled() && steps.older.outcome == 'success' }}
+        run: BLOOD_TOOLCHAIN="$OLDER" sh await/install_test.sh
+
+      - name: Install cardio-await where a project pins a newer Blood
+        if: ${{ !cancelled() && steps.older.outcome == 'success' }}
+        run: |
+          newer=$(blood -V | sed 's/^blood \([^ ]*\).*/\1/')
+          PATH="$HOME/.blood/toolchains/v$OLDER:$PATH" sh await/install_test.sh "$newer"

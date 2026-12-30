@@ -1,0 +1,16 @@
+/// A time limit and a choice of two.
+namespace guide.waiting
+
+/// A question to a server. The sleep stands in for the network.
+async fn ask(server: str, ms: i64) -> str needs { std.sys.Clock } {
+    await cardio.sleep(std.time.millis(ms))
+    "answer from $server"
+}
+
+/// Asks two servers, takes the first answer and gives up after `limit` ms.
+pub async fn first_answer(limit: i64) -> str needs { std.sys.Clock } {
+    match await cardio.timeout(std.time.millis(limit), cardio.any(ask("a", 80), ask("b", 40))) {
+        .Ok(.First(text)) | .Ok(.Second(text)) => move text
+        .Err(_) => "too late"
+    }
+}

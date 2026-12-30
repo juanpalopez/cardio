@@ -1,0 +1,15 @@
+/// Many tasks, and the sum of their results.
+namespace guide.tasks
+
+async fn worker(id: u64) -> u64 needs { std.sys.Clock } {
+    await cardio.sleep(std.time.millis(20))
+    id
+}
+
+pub async fn crew(n: u64) -> u64 fails { cardio.Cancelled } {
+    let started: Vec<cardio.Task<Worker>> = []
+    for id in 0..n { started.push(cx.spawn(worker(id))) }
+    let sum: u64 = 0
+    for w in started { sum += await w? }
+    sum
+}

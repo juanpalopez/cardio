@@ -1,0 +1,193 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Runs the programs of the pages on one CPU, one after another.
+namespace guide
+// From line 4.
+pub linear enum AsyncMain {
+    B0
+    W0 { call_: guide.tasks.Crew }
+    W1 { kept_: AsyncMainW1 }
+    W2 { kept_: AsyncMainW2 }
+    W3 { kept_: AsyncMainW3 }
+    W4 { kept_: AsyncMainW4 }
+}
+pub linear struct AsyncMainW1 { sum: u64, call_: guide.waiting.FirstAnswer }
+pub linear struct AsyncMainW2 { answer: str, sum: u64, call_: guide.channels.Crawl }
+pub linear struct AsyncMainW3 { answer: str, size: u64, sum: u64, call_: guide.blocking.Both }
+pub linear struct AsyncMainW4 { answer: str, lines: u64, size: u64, sum: u64, call_: guide.network.TryOut }
+fn async_main() -> AsyncMain { .B0 }
+
+fn async_main_step(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncMain, ()> needs { std.sys.Clock, std.sys.Threads, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio } fails { cardio.Cancelled, cardio.TimedOut, std.sys.IoError } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 => {
+                let call_ = guide.tasks.crew(1000)
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match guide.tasks.crew_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(sum) => {
+                        let call_ = guide.waiting.first_answer(100)
+                        st_ = .W1 { kept_: AsyncMainW1 { sum, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let AsyncMainW1 { sum, call_ } = move kept_
+                match guide.waiting.first_answer_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: AsyncMainW1 { sum, call_: move call_ } }) }
+                    .Done(answer) => {
+                        let call_ = guide.channels.crawl(100)
+                        st_ = .W2 { kept_: AsyncMainW2 { answer: move answer, sum, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let AsyncMainW2 { answer, sum, call_ } = move kept_
+                match guide.channels.crawl_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: AsyncMainW2 { answer: move answer, sum, call_: move call_ } }) }
+                    .Done(size) => {
+                        let call_ = guide.blocking.both("README.md", "LICENSE")
+                        st_ = .W3 { kept_: AsyncMainW3 { answer: move answer, size, sum, call_: move call_ } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let AsyncMainW3 { answer, size, sum, call_ } = move kept_
+                match guide.blocking.both_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: AsyncMainW3 { answer: move answer, size, sum, call_: move call_ } }) }
+                    .Done(lines) => {
+                        let call_ = guide.network.try_out(7979)
+                        st_ = .W4 { kept_: AsyncMainW4 { answer: move answer, lines, size, sum, call_: move call_ } }
+                    }
+                }
+            }
+            .W4 { kept_ } => {
+                let AsyncMainW4 { answer, lines, size, sum, call_ } = move kept_
+                match guide.network.try_out_step(move call_, mut cx)? {
+                    .Wait(call_) => { return .Wait(.W4 { kept_: AsyncMainW4 { answer: move answer, lines, size, sum, call_: move call_ } }) }
+                    .Done(echo) => {
+                        std.sys.Stdio.write_out("crew: $sum\nask: $answer\ncrawl: $size\nlines: $lines\necho: $echo\n")?
+                        let out_: () = ()
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn async_main_cancel(move state_: AsyncMain, mut cx: cardio.Cx<AsyncTask, AsyncResult>) needs { std.sys.Net } {
+    match move state_ {
+        .B0 => {}
+        .W0 { call_ } => { guide.tasks.crew_cancel(move call_, mut cx) }
+        .W1 { kept_ } => { let AsyncMainW1 { call_, .. } = move kept_; guide.waiting.first_answer_cancel(move call_, mut cx) }
+        .W2 { kept_ } => { let AsyncMainW2 { call_, .. } = move kept_; guide.channels.crawl_cancel(move call_, mut cx) }
+        .W3 { kept_ } => { let AsyncMainW3 { call_, .. } = move kept_; guide.blocking.both_cancel(move call_, mut cx) }
+        .W4 { kept_ } => { let AsyncMainW4 { call_, .. } = move kept_; guide.network.try_out_cancel(move call_, mut cx) }
+    }
+}
+
+
+// ---- the program's tasks ----
+
+/// Every kind of task in this program.
+pub linear enum AsyncTask {
+    GuideChannelsWorker { w: guide.channels.Worker }
+    GuideChannelsList { w: guide.channels.List }
+    GuideTasksCrew { w: guide.tasks.Crew }
+    GuideWaitingFirstAnswer { w: guide.waiting.FirstAnswer }
+    GuideChannelsCrawl { w: guide.channels.Crawl }
+    GuideBlockingBoth { w: guide.blocking.Both }
+    GuideNetworkTryOut { w: guide.network.TryOut }
+    GuideNetworkTalk { w: guide.network.Talk }
+    GuideNetworkServe { w: guide.network.Serve }
+    GuideTasksWorker { w: guide.tasks.Worker }
+    AsyncMain { w: AsyncMain }
+}
+/// What they result in.
+pub enum AsyncResult {
+    GuideChannelsWorker { v: () }
+    GuideChannelsList { v: () }
+    GuideTasksCrew { v: Result<u64, cardio.Cancelled> }
+    GuideWaitingFirstAnswer { v: str }
+    GuideChannelsCrawl { v: u64 }
+    GuideBlockingBoth { v: u64 }
+    GuideNetworkTryOut { v: str }
+    GuideNetworkTryOutFail1 { e: std.sys.IoError }
+    GuideNetworkTryOutFail2 { e: cardio.TimedOut }
+    GuideNetworkTalk { v: () }
+    GuideNetworkServe { v: Result<(), std.sys.IoError> }
+    GuideTasksWorker { v: u64 }
+    AsyncMain { v: () }
+    AsyncMainFail1 { e: cardio.Cancelled }
+    AsyncMainFail2 { e: cardio.TimedOut }
+    AsyncMainFail3 { e: std.sys.IoError }
+}
+
+pub fn async_step(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<AsyncTask, AsyncResult> needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } {
+    match move t {
+        .GuideChannelsWorker { w } => match move guide.channels.worker_step(move w, mut cx) { .Wait(w) => .Wait(.GuideChannelsWorker { w: move w }), .Done(v) => .Done(.GuideChannelsWorker { v: move v }) }
+        .GuideChannelsList { w } => match move guide.channels.list_step(move w, mut cx) { .Wait(w) => .Wait(.GuideChannelsList { w: move w }), .Done(v) => .Done(.GuideChannelsList { v: move v }) }
+        .GuideTasksCrew { w } => match move cardio.settle(try guide.tasks.crew_step(move w, mut cx)) { .Wait(w) => .Wait(.GuideTasksCrew { w: move w }), .Done(v) => .Done(.GuideTasksCrew { v: move v }) }
+        .GuideWaitingFirstAnswer { w } => match move guide.waiting.first_answer_step(move w, mut cx) { .Wait(w) => .Wait(.GuideWaitingFirstAnswer { w: move w }), .Done(v) => .Done(.GuideWaitingFirstAnswer { v: move v }) }
+        .GuideChannelsCrawl { w } => match move guide.channels.crawl_step(move w, mut cx) { .Wait(w) => .Wait(.GuideChannelsCrawl { w: move w }), .Done(v) => .Done(.GuideChannelsCrawl { v: move v }) }
+        .GuideBlockingBoth { w } => match move guide.blocking.both_step(move w, mut cx) { .Wait(w) => .Wait(.GuideBlockingBoth { w: move w }), .Done(v) => .Done(.GuideBlockingBoth { v: move v }) }
+        .GuideNetworkTryOut { w } => try {
+            match move guide.network.try_out_step(move w, mut cx)? { .Wait(w) => .Wait(.GuideNetworkTryOut { w: move w }), .Done(v) => .Done(.GuideNetworkTryOut { v: move v }) }
+        } catch {
+            std.sys.IoError { path, kind } => .Done(.GuideNetworkTryOutFail1 { e: std.sys.IoError { path: move path, kind: move kind } })
+            e => .Done(.GuideNetworkTryOutFail2 { e: move e })
+        }
+        .GuideNetworkTalk { w } => match move guide.network.talk_step(move w, mut cx) { .Wait(w) => .Wait(.GuideNetworkTalk { w: move w }), .Done(v) => .Done(.GuideNetworkTalk { v: move v }) }
+        .GuideNetworkServe { w } => match move cardio.settle(try guide.network.serve_step(move w, mut cx)) { .Wait(w) => .Wait(.GuideNetworkServe { w: move w }), .Done(v) => .Done(.GuideNetworkServe { v: move v }) }
+        .GuideTasksWorker { w } => match move guide.tasks.worker_step(move w, mut cx) { .Wait(w) => .Wait(.GuideTasksWorker { w: move w }), .Done(v) => .Done(.GuideTasksWorker { v: move v }) }
+        .AsyncMain { w } => try {
+            match move async_main_step(move w, mut cx)? { .Wait(w) => .Wait(.AsyncMain { w: move w }), .Done(v) => .Done(.AsyncMain { v: move v }) }
+        } catch {
+            cardio.Cancelled => .Done(.AsyncMainFail1 { e: cardio.Cancelled {  } })
+            cardio.TimedOut => .Done(.AsyncMainFail2 { e: cardio.TimedOut {  } })
+            e => .Done(.AsyncMainFail3 { e: move e })
+        }
+    }
+}
+pub fn async_cancel(move t: AsyncTask, mut cx: cardio.Cx<AsyncTask, AsyncResult>) needs { std.sys.Net } {
+    match move t {
+        .GuideChannelsWorker { w } => guide.channels.worker_cancel(move w, mut cx)
+        .GuideChannelsList { w } => guide.channels.list_cancel(move w, mut cx)
+        .GuideTasksCrew { w } => guide.tasks.crew_cancel(move w, mut cx)
+        .GuideWaitingFirstAnswer { w } => guide.waiting.first_answer_cancel(move w, mut cx)
+        .GuideChannelsCrawl { w } => guide.channels.crawl_cancel(move w, mut cx)
+        .GuideBlockingBoth { w } => guide.blocking.both_cancel(move w, mut cx)
+        .GuideNetworkTryOut { w } => guide.network.try_out_cancel(move w, mut cx)
+        .GuideNetworkTalk { w } => guide.network.talk_cancel(move w, mut cx)
+        .GuideNetworkServe { w } => guide.network.serve_cancel(move w, mut cx)
+        .GuideTasksWorker { w } => guide.tasks.worker_cancel(move w, mut cx)
+        .AsyncMain { w } => async_main_cancel(move w, mut cx)
+    }
+}
+
+pub fn start_guide_channels_worker_aside(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: guide.channels.Worker) { let _ = cx.spawn_detached(AsyncTask.GuideChannelsWorker { w: move w }) }
+
+pub fn start_guide_channels_list_aside(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: guide.channels.List) { let _ = cx.spawn_detached(AsyncTask.GuideChannelsList { w: move w }) }
+
+pub fn start_guide_network_talk_aside_on(mut cx: cardio.Cx<AsyncTask, AsyncResult>, worker: u64, move w: guide.network.Talk) requires worker < cx.workers() { cx.spawn_detached_on(worker, AsyncTask.GuideNetworkTalk { w: move w }) }
+
+pub fn start_guide_network_serve_aside(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: guide.network.Serve) { let _ = cx.spawn_detached(AsyncTask.GuideNetworkServe { w: move w }) }
+
+pub fn start_guide_tasks_worker(mut cx: cardio.Cx<AsyncTask, AsyncResult>, move w: guide.tasks.Worker) -> cardio.Task<guide.tasks.Worker> { let h = cx.spawn(AsyncTask.GuideTasksWorker { w: move w }); cardio.task<guide.tasks.Worker, AsyncTask, AsyncResult>(move h, mut cx) }
+pub fn guide_tasks_worker_task_step(move t: cardio.Task<guide.tasks.Worker>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> cardio.Step<cardio.Task<guide.tasks.Worker>, u64> fails { cardio.Cancelled } {
+    match move cardio.task_step<guide.tasks.Worker, AsyncTask, AsyncResult>(move t, mut cx)? {
+        .Wait(task) => .Wait(move task)
+        .Done(r) => .Done(match move r { .GuideTasksWorker { v } => move v, _ => fail cardio.Cancelled {} })
+    }
+}
+pub fn guide_tasks_worker_task_cancel(move t: cardio.Task<guide.tasks.Worker>, mut cx: cardio.Cx<AsyncTask, AsyncResult>) { cardio.task_cancel<guide.tasks.Worker, AsyncTask, AsyncResult>(move t, mut cx) }
+
+pub fn run_async_main(move first: AsyncMain) needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } fails { cardio.Cancelled, cardio.Stuck, cardio.TimedOut, std.sys.IoError } {
+    let out = cardio.run(AsyncTask.AsyncMain { w: move first }, { move t, mut cx => async_step(move t, mut cx) }, { move t, mut cx => async_cancel(move t, mut cx) })?
+    match move out { .AsyncMain { v } => move v, .AsyncMainFail1 { e } => fail move e, .AsyncMainFail2 { e } => fail move e, .AsyncMainFail3 { e } => fail move e, _ => fail cardio.Cancelled {} }
+}
+
+pub fn main() needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Threads } fails { cardio.Cancelled, cardio.Stuck, cardio.TimedOut, std.sys.IoError } { run_async_main(async_main())? }

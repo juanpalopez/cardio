@@ -1,0 +1,42 @@
+/// A program that gives its `async fn`s to the library in `batch.blood`: `cardio-await run prices.main`.
+namespace prices
+
+/// What the tasks share. `db.share()` makes one more handle.
+struct Db { prices: Vec<u64> }
+
+async fn price(id: u64, db: std.sync.Shared<Db>) -> u64 needs { std.sys.Clock } {
+    defer db.release()
+    await cardio.sleep(std.time.millis(50))
+    db.with({ d => d.prices[id] })
+}
+async fn delivery() -> u64 needs { std.sys.Clock } {
+    await cardio.sleep(std.time.millis(20))
+    5
+}
+
+/// One type for both, which the library takes as its `H`.
+pub async enum Ask {
+    price
+    delivery
+}
+
+fn total(db: std.sync.Shared<Db>) -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let asks = Vec.new_linear<Ask>()
+    for id in 0..3 { asks.push_linear(price_ask(price(id, db.share()))) }
+    asks.push_linear(delivery_ask(delivery()))
+    batch.run_all(move asks, { move a, mut cx => ask_step(move a, mut cx) }, { move a, mut cx => ask_cancel(move a, mut cx) })?
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError, cardio.Cancelled, cardio.Stuck } {
+    let db = std.sync.Shared.new<Db>(Db { prices: [3, 4, 5] })
+    defer db.release()
+    provide { std.tasks.PoolTasks } { std.sys.Stdio.write_out("${total(db)?}\n")? }
+}
+
+test "a library runs async functions of its user" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.tasks.Tasks.Deterministic } {
+        let db = std.sync.Shared.new<Db>(Db { prices: [3, 4, 5] })
+        defer db.release()
+        assert total(db)? == 17
+    }
+}

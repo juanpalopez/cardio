@@ -45,52 +45,74 @@ fn go(f: AsyncFn, p: Plan, to: u64, pad: str, mut o: Vec<str>) {
     if p.states[to].inline { run(f, p, to, pad, mut o) } else { o.push("${pad}st_ = ${make(f, p, "B$to", p.states[to].live, false)}") }
 }
 
+/// Notes behind a written line which line of the source it is for. [[unmarked]] takes that off again.
+fn at(text: str, line: u64) -> str { "$text$MARK$line" }
+const MARK: str = "\u{1}"
+/// The text of the written lines, and for each the source line it is for. 0: none.
+pub fn unmarked(lines: Vec<str>) -> (str, Vec<u64>) {
+    let out: Vec<str> = []
+    let from: Vec<u64> = []
+    for l in lines {
+        // Lines inside one text may have notes of their own, which count first.
+        let last = l.split(MARK)
+        for one in l.split("\n") {
+            let notes = one.split(MARK)
+            out.push(notes[0].clone())
+            let note = if notes.len() > 1 { notes[1].clone() } else if last.len() > 1 { last[last.len() - 1].clone() } else { "0" }
+            from.push(std.num.parse_u64(note) ?? 0)
+        }
+    }
+    (std.text.join(out, "\n"), move from)
+}
+
 /// A state's lines and where it goes next.
 fn run(f: AsyncFn, p: Plan, i: u64, pad: str, mut o: Vec<str>) {
     let deeper = "$pad    "
-    for l in p.states[i].lines {
-        match l {
-            .Defer { text } => { if !f.fails.is_empty() { o.push("${pad}errdefer $text") } }
-            .Text { text } | .Release { text } => o.push("$pad$text")
-            .Raw { lines } => { for x in lines { o.push("$pad$x") } }
+    for k in 0..p.states[i].lines.len() {
+        let from = p.states[i].from[k]
+        match p.states[i].lines[k] {
+            .Defer { text } => { if !f.fails.is_empty() { o.push(at("${pad}errdefer $text", from)) } }
+            .Text { text } | .Release { text } => o.push(at("$pad$text", from))
+            .Raw { lines, from: each } => { for j in 0..lines.len() { o.push(at("$pad${lines[j]}", each[j])) } }
         }
     }
+    let end = p.states[i].line
     match p.states[i].next {
         .Goto { to } => go(f, p, to, pad, mut o)
         .If { cond, yes, no, .. } => {
-            o.push("${pad}if $cond {")
+            o.push(at("${pad}if $cond {", end))
             go(f, p, yes, deeper, mut o)
-            o.push("$pad} else {")
+            o.push(at("$pad} else {", end))
             go(f, p, no, deeper, mut o)
-            o.push("$pad}")
+            o.push(at("$pad}", end))
         }
         .Or { name, on, some, none } => {
-            o.push("${pad}let $name${if ty_of(p, name).is_empty() { "" } else { ": ${ty_of(p, name)}" }} = $on ?? {")
+            o.push(at("${pad}let $name${if ty_of(p, name).is_empty() { "" } else { ": ${ty_of(p, name)}" }} = $on ?? {", end))
             go(f, p, none, deeper, mut o)
-            if !(p.states[none].inline && p.states[none].next is .Return | .Stop) { o.push("${deeper}continue") }
-            o.push("$pad}")
+            if !(p.states[none].inline && p.states[none].next is .Return | .Stop) { o.push(at("${deeper}continue", end)) }
+            o.push(at("$pad}", end))
             go(f, p, some, pad, mut o)
         }
         .Match { on, ways } => {
-            o.push("${pad}match $on {")
+            o.push(at("${pad}match $on {", end))
             for w in ways {
-                o.push("$deeper${w.pat} => {")
+                o.push(at("$deeper${w.pat} => {", end))
                 go(f, p, w.to, "$deeper    ", mut o)
-                o.push("$deeper}")
+                o.push(at("$deeper}", end))
             }
-            o.push("$pad}")
+            o.push(at("$pad}", end))
         }
         .Wait { wait, to } => {
             // The call is made first: its arguments may still borrow from a value that moves into the state.
-            o.push("${pad}let call_ = ${wait.callee}(${wait.args})")
-            o.push("${pad}st_ = ${make(f, p, "W$i", without(p.states[to].live, wait.name), true)}")
+            o.push(at("${pad}let call_ = ${wait.callee}(${wait.args})", end))
+            o.push(at("${pad}st_ = ${make(f, p, "W$i", without(p.states[to].live, wait.name), true)}", end))
         }
         .Return { value } => {
-            o.push("${pad}let out_: ${f.ret} = $value")
+            o.push(at("${pad}let out_: ${f.ret} = $value", end))
             let after = armed_after(p.states[i])
             let k = after.len()
-            while k > 0 { k -= 1; o.push("$pad${after[k]}") }
-            o.push("${pad}return .Done(move out_)")
+            while k > 0 { k -= 1; o.push(at("$pad${after[k]}", end)) }
+            o.push(at("${pad}return .Done(move out_)", end))
         }
         .Stop | .Open => {}
     }
@@ -106,19 +128,20 @@ pub fn emit(f: AsyncFn, mut p: Plan, stops: Vec<str>, docs: Vec<str>, mut o: Vec
     o.push("// From line ${f.line}.")
     // Blood wants a `linear` type to hold something.
     let bare = !p.states.any({ s => s.reached && (!s.inline && !s.live.is_empty() || s.next is .Wait { .. }) })
-    o.push("pub ${if bare { "" } else { "linear " }}enum $ty {")
+    // What a value has to be is known from the function, so mistakes in its types are shown there.
+    o.push(at("pub ${if bare { "" } else { "linear " }}enum $ty {", f.line))
     for i in 0..p.states.len() {
         if !p.states[i].reached { continue }
-        if !p.states[i].inline { o.push(declare(f, p, "B$i", p.states[i].live, "", mut structs)) }
-        if p.states[i].next is .Wait { wait, to } { o.push(declare(f, p, "W$i", without(p.states[to].live, wait.name), "call_: ${wait.state}", mut structs)) }
+        if !p.states[i].inline { o.push(at(declare(f, p, "B$i", p.states[i].live, "", mut structs), f.line)) }
+        if p.states[i].next is .Wait { wait, to } { o.push(at(declare(f, p, "W$i", without(p.states[to].live, wait.name), "call_: ${wait.state}", mut structs), f.line)) }
     }
     o.push("}")
-    for x in structs { o.push(x.clone()) }
+    for x in structs { o.push(at(x, f.line)) }
     for d in docs { o.push(d.clone()) }
     let vis = if f.open { "pub " } else { "" }
-    o.push("${vis}fn $name(${std.text.join(ps, ", ")}) -> $ty { ${make(f, p, "B0", p.states[0].live, false)} }")
+    o.push(at("${vis}fn $name(${std.text.join(ps, ", ")}) -> $ty { ${make(f, p, "B0", p.states[0].live, false)} }", f.line))
     o.push("")
-    o.push("${vis}fn ${name}_step${bounds(p)}(move state_: $ty, mut cx: ${p.cx}) -> cardio.Step<$ty, ${f.ret}>${row("needs", f.needs)}${row("fails", f.fails)} {")
+    o.push(at("${vis}fn ${name}_step${bounds(p)}(move state_: $ty, mut cx: ${p.cx}) -> cardio.Step<$ty, ${f.ret}>${row("needs", f.needs)}${row("fails", f.fails)} {", f.line))
     o.push("    let st_ = move state_")
     o.push("    loop {")
     o.push("        match move st_ {")
@@ -176,28 +199,28 @@ fn emit_wait(f: AsyncFn, p: Plan, i: u64, w: Wait, to: u64, pad: str, mut o: Vec
     let again = "return .Wait(${make(f, p, "W$i", kept, true)})"
     let used = !w.name.is_empty()
     take(f, "W$i", kept, true, pad, mut o)
-    if !f.fails.is_empty() { for d in armed_after(p.states[i]) { o.push("${pad}errdefer $d") } }
+    if !f.fails.is_empty() { for d in armed_after(p.states[i]) { o.push(at("${pad}errdefer $d", w.line)) } }
     let step = "${w.by}_step(move call_, mut cx${w.steps})"
-    if w.drops { o.push("${pad}let tried_: Option<cardio.Step<${w.state}, ${w.gives}>> = try $step") }
-    o.push("${pad}match ${if w.drops { "move cardio.maybe(move tried_)" } else if used && w.whole { "cardio.settle(try $step)" } else { step.clone() }}${if w.tries { "?" } else { "" }} {")
-    o.push("$pad    .Wait(call_) => { $again }")
-    o.push("$pad    .Done(${if used { w.name.clone() } else { "_" }}) => {")
+    if w.drops { o.push(at("${pad}let tried_: Option<cardio.Step<${w.state}, ${w.gives}>> = try $step", w.line)) }
+    o.push(at("${pad}match ${if w.drops { "move cardio.maybe(move tried_)" } else if used && w.whole { "cardio.settle(try $step)" } else { step.clone() }}${if w.tries { "?" } else { "" }} {", w.line))
+    o.push(at("$pad    .Wait(call_) => { $again }", w.line))
+    o.push(at("$pad    .Done(${if used { w.name.clone() } else { "_" }}) => {", w.line))
     go(f, p, to, "$pad        ", mut o)
-    o.push("$pad    }")
-    o.push("$pad}")
-    o.push("            }")
+    o.push(at("$pad    }", w.line))
+    o.push(at("$pad}", w.line))
+    o.push(at("            }", w.line))
 }
 
 fn emit_cancel(f: AsyncFn, p: Plan, ty: str, vis: str, stops: Vec<str>, mut o: Vec<str>) {
-    o.push("${vis}fn ${f.name}_cancel${bounds(p)}(move state_: $ty, mut cx: ${p.cx})${row("needs", std.text.join(stops, ", "))} {")
+    o.push(at("${vis}fn ${f.name}_cancel${bounds(p)}(move state_: $ty, mut cx: ${p.cx})${row("needs", std.text.join(stops, ", "))} {", f.line))
     o.push("    match move state_ {")
     for i in 0..p.states.len() {
         if !p.states[i].reached { continue }
         let before = p.states[i].armed.clone()
         // The function owns its parameters before the first step, so their `defer`s already count.
         if i == 0 { for l in p.states[0].lines { if l is .Defer { text } && gives_back(f, p, text) { before.push(text.clone()) } } }
-        if !p.states[i].inline { o.push(cancel_arm(f, p, "B$i", p.states[i].live, before, .None)) }
-        if p.states[i].next is .Wait { wait, to } { o.push(cancel_arm(f, p, "W$i", without(p.states[to].live, wait.name), armed_after(p.states[i]), .Some(wait.clone()))) }
+        if !p.states[i].inline { o.push(at(cancel_arm(f, p, "B$i", p.states[i].live, before, .None), f.line)) }
+        if p.states[i].next is .Wait { wait, to } { o.push(at(cancel_arm(f, p, "W$i", without(p.states[to].live, wait.name), armed_after(p.states[i]), .Some(wait.clone())), f.line)) }
     }
     o.push("    }")
     o.push("}")
@@ -210,12 +233,17 @@ fn gives_back(f: AsyncFn, p: Plan, text: str) -> bool {
     f.params.any({ a => !is_copy(a.ty) && named.contains(a.name) })
 }
 /// The waits among the values a state holds, which nobody awaited yet, and the functions that cancel them.
-/// A `defer` that uses one takes care of it.
+/// A `defer` that uses one takes care of it. Also connections on their way to another worker: no `defer` can close one
+/// that the function later attaches.
 fn unused_waits(p: Plan, held: Vec<str>, armed: Vec<str>) -> Vec<(str, Sig)> {
     let out: Vec<(str, Sig)> = []
     for n in held {
         let ty = ty_of(p, n)
         if ty.starts_with("cardio.Task<") || armed.any({ d => uses(d).contains(n) }) { continue }
+        if ty == "cardio.LooseConn" {
+            out.push((n.clone(), Sig { name: "cardio.LooseConn.close", generics: [], params: [ty], ret: "()", needs: ["std.sys.Net"], fails: [] }))
+            continue
+        }
         if handler(p, ty, "_cancel") is .Some(h) { out.push((n.clone(), h.0.clone())) }
     }
     move out
@@ -229,7 +257,7 @@ fn cancel_arm(f: AsyncFn, p: Plan, tag: str, held: Vec<str>, armed: Vec<str>, ca
     if call is .Some(w) { acts.push("${w.by}_cancel(move call_, mut cx${w.stops})") }
     let k = armed.len()
     while k > 0 { k -= 1; acts.push(armed[k].clone()) }
-    for u in unused_waits(p, held, armed) { acts.push("${u.1.name}(move ${u.0}, mut cx)"); used.push(u.0.clone()) }
+    for u in unused_waits(p, held, armed) { acts.push("${u.1.name}(move ${u.0}${if u.1.params.len() > 1 { ", mut cx" } else { "" }})"); used.push(u.0.clone()) }
     // `{ .. }` alone doesn't count as taking a `linear` value apart.
     if used.is_empty() && held.len() == 1 && !p.states.any({ s => s.reached && s.next is .Wait { .. } }) { return "        .$tag { ${held[0]} } => ${if acts.is_empty() { "{}" } else { "{ ${std.text.join(acts, "; ")} }" }}" }
     let rest = used.len() < held.len()

@@ -1,0 +1,7 @@
+/// Calculates on all CPUs. `main.blood` is what the translator makes of `main.ablood`.
+Package {
+    name: "cpus"
+    entry: "cpus.main"
+    caps: [.Clock, .Net, .Scheduler, .Stdio]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
+}
