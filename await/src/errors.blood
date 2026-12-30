@@ -1,0 +1,143 @@
+/// Turns the places in Blood's messages, which are in translated files, into places in the `.ablood` files.
+namespace cardio_await
+
+/// A translated file. `source` and `made`: the lines of both. `from`: for each made line the source line it is
+/// for, or 0.
+pub struct Origin { path: str, source: Vec<str>, made: Vec<str>, from: Vec<u64> }
+/// Reads messages line by line. `file`: the one that the last place was in. `shown`: the source line shown last.
+/// `last`: the made line of the last place. `found`: the source line it turned out to be for.
+pub struct Places { files: Vec<Origin>, file: Option<u64>, shown: u64, last: u64 = 0, found: u64 = 0 }
+
+fn digits(l: str, from: u64) -> u64 {
+    let i = from
+    while i < l.len() && l.byte(i) >= '0' && l.byte(i) <= '9' { i += 1 }
+    i
+}
+/// Whether Blood's `said` is the file `path`: it may name it from the workspace's folder, or from this one.
+fn is_file(said: str, path: str) -> bool { said == path || said.ends_with("/$path") || path.ends_with("/$said") }
+
+/// A line of a message for people who only know the source, or nothing when it says the same again.
+pub fn Places.line(mut p: Places, l: str) -> Option<str> {
+    if snippet(mut p, l) is .Some(shown) { return shown }
+    let out = ""
+    let done: u64 = 0
+    let from: u64 = 0
+    while (try l.find_from(".blood:", from)) is .Ok(dot) {
+        let end = dot + 6
+        from = end + 1
+        let start = dot
+        while start > done && !" (`\"'".contains(l[start - 1..start].clone()) { start -= 1 }
+        let to = digits(l, end + 1)
+        if to == end + 1 { continue }
+        p.shown = 0
+        p.file = .None
+        for i in 0..p.files.len() { if is_file(l[start..end].clone(), p.files[i].path) { p.file = .Some(i) } }
+        let i = p.file ?? { continue }
+        let made = std.num.parse_u64(l[end + 1..to].clone()) ?? 0
+        let line = source_of(p.files[i], made)
+        if line == 0 { p.file = .None; continue }
+        let head = l[done..dot].clone()
+        done = to
+        let place = ""
+        // The column, if the same code is on the source line.
+        if to + 1 < l.len() && l.byte(to) == ':' && digits(l, to + 1) > to + 1 {
+            done = digits(l, to + 1)
+            let column = std.num.parse_u64(l[to + 1..done].clone()) ?? 1
+            // A statement over several lines is one line in the translation.
+            let first = line
+            for k in first..std.num.min(end_of(p.files[i], first), p.files[i].source.len() + 1) {
+                if column_of(p.files[i].made[made - 1], column, p.files[i].source[k - 1]) is .Some(c) { line = k; place = ":$c"; break }
+            }
+        }
+        p.last = made
+        p.found = line
+        out.push("$head.ablood:$line$place")
+        from = done
+    }
+    // The code of a place follows it at once. Later lines may look like it, and are something else.
+    if done == 0 && ![ "|", "...", "-->"].any({ s => l.clone().trim().starts_with(s) }) { p.file = .None }
+    out.push(tail(l, done))
+    .Some(move out)
+}
+
+/// Finds Blood's own words in what a running program writes. `held`: the start of a line that may be such words.
+/// `way`: what is known about the line.
+pub struct Traps { held: std.bytes.Bytes, way: Speaker }
+@derive(Copy)
+pub enum Speaker { Open, Blood, Program }
+pub fn Traps.new() -> Traps { Traps { held: std.bytes.Bytes.new(), way: .Open } }
+/// What to show now that `more` came. Only lines of Blood wait until they are complete.
+pub fn Traps.feed(mut t: Traps, more: [u8], mut places: Places) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for b in more {
+        if t.way is .Program { out.push_byte(b) } else {
+            t.held.push_byte(b)
+            if t.way is .Open { t.way = way_of(t.held) }
+            if t.way is .Program || b == '\n' { t.flush(mut places, mut out) }
+        }
+        if b == '\n' { t.way = .Open }
+    }
+    move out
+}
+/// Gives out what is held.
+pub fn Traps.flush(mut t: Traps, mut places: Places, mut out: std.bytes.Bytes) {
+    if t.way is .Blood { shown(t.held, mut places, mut out) } else { for b in t.held.view_of() { out.push_byte(b) } }
+    t.held = std.bytes.Bytes.new()
+}
+fn way_of(held: std.bytes.Bytes) -> Speaker {
+    for words in ["blood trap:", "blood blame:"] {
+        let n = std.num.min(words.len(), held.len())
+        let same = true
+        for i in 0..n { if held.byte(i) != words.byte(i) { same = false } }
+        if same { return if n == words.len() { .Blood } else { .Open } }
+    }
+    .Program
+}
+/// Adds the line `raw` with places in the sources. A line without any stays as it is, byte for byte.
+pub fn shown(raw: std.bytes.Bytes, mut places: Places, mut out: std.bytes.Bytes) {
+    let text = std.text.from_utf8_lossy(raw.view_of())
+    let ends = text.ends_with("\n")
+    if ends { text = text[0..text.len() - 1].clone() }
+    let now = places.line(text) ?? return
+    if now == text { for b in raw.view_of() { out.push_byte(b) } } else { out.push_str(if ends { "$now\n" } else { now }) }
+}
+fn source_of(f: Origin, made: u64) -> u64 {
+    if made == 0 || made > f.from.len() || f.from[made - 1] > f.source.len() { return 0 }
+    f.from[made - 1]
+}
+/// The first line after `line` that the translation has code for.
+fn end_of(f: Origin, line: u64) -> u64 {
+    let out = line + 20
+    for n in f.from { if n > line && n < out { out = n } }
+    out
+}
+/// Where the code at `column` of a made line stands in its source line. Columns count from 1.
+fn column_of(made: str, column: u64, source: str) -> Option<u64> {
+    if column == 0 || column > made.len() { return .None }
+    let whole = made.trim()
+    let lead = made.find(whole) ?? 0
+    if column > lead && (try source.find(whole)) is .Ok(at) { return .Some(at + column - lead) }
+    // Else the longest code from there on that the source has just once.
+    let rest = tail(made, column - 1)
+    let end = rest.len()
+    while end > 0 {
+        let code = rest[0..end].clone()
+        if (try source.find(code)) is .Ok(at) { return if (try source.find_from(code, at + 1)) is .Ok(_) { .None } else { .Some(at + 1) } }
+        end -= 1
+        while end > 0 && is_word(rest.byte(end - 1)) && end < rest.len() && is_word(rest.byte(end)) { end -= 1 }
+    }
+    .None
+}
+/// `22 |     let x = 1`: the code of a place. Answers `.None` for another line, and `.Some(.None)` to leave it out.
+fn snippet(mut p: Places, l: str) -> Option<Option<str>> {
+    let i = p.file ?? return .None
+    let from: u64 = 0
+    while from < l.len() && l.byte(from) == ' ' { from += 1 }
+    let to = digits(l, from)
+    if to == from || !stands(l, to, " |") { return .None }
+    let made = std.num.parse_u64(l[from..to].clone()) ?? 0
+    let line = if made == p.last { p.found } else { source_of(p.files[i], made) }
+    if line == 0 || line == p.shown { return .Some(.None) }
+    p.shown = line
+    .Some(.Some("${l[0..from].clone()}$line | ${p.files[i].source[line - 1]}"))
+}
