@@ -8,7 +8,7 @@ order: 66
 
 This is what everything in Cardio comes down to, and what [`cardio-await`](await.md) writes for you. Write it yourself if you don't want a translator in your project, or for a [wait of your own](waiting.md#an-operation-of-your-own). It is more code, but plain Blood, and it runs the same way.
 
-A step runs until it must wait, then returns `.Wait` with what it needs to go on. All tasks of a program are variants of one enum. This program (`examples/docs/hello.blood`) starts a task that sleeps for 50 ms, and waits for its result:
+A step runs until it must wait, then returns `.Wait` with what it needs to go on. All tasks of a program are variants of one enum. This program (`examples/steps/hello.blood`) starts a task that sleeps for 50 ms, and waits for its result:
 
 ```blood
 namespace app
@@ -107,7 +107,7 @@ A wait must be stepped until it is done or has failed, or be cancelled. The comp
 
 `cx.spawn_detached(task)` starts a task without a handle, and `cx.spawn_detached_on(worker, task)` does so on another [worker](workers.md).
 
-This program (`examples/docs/crew.blood`) starts many workers and adds up their results:
+This program (`examples/steps/crew.blood`) starts many workers and adds up their results:
 
 ```blood
 pub enum Job {

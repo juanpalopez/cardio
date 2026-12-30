@@ -1,4 +1,5 @@
-/// The server of `examples/echo`, written with `await`: `blood run --release awaiting.main -- 7979`.
+/// An echo server on one CPU, where a new task needs no more than `cx.spawn`:
+/// `cardio-await run --release awaiting.main -- 7979`. `examples/echo` is the same on all CPUs.
 namespace awaiting
 
 /// Takes connections and starts a task for each.

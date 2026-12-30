@@ -51,7 +51,7 @@ What to expect:
 
 ## An operation of your own
 
-An `async fn` is all you need to put waits together. Write a wait by hand if a function must be passed along, as for [blocking work](blocking.md), or if it waits for something Cardio doesn't know. It is a type and three functions: `ask` creates it, `ask_step` moves it on and answers `.Wait` or `.Done`, and `ask_cancel` gives back what it holds when nobody will step it again. `Ask` (`examples/docs/ask.blood`) stands for a question to a server; the sleep takes the network's place:
+An `async fn` is all you need to put waits together. Write a wait by hand if a function must be passed along, as for [blocking work](blocking.md), or if it waits for something Cardio doesn't know. It is a type and three functions: `ask` creates it, `ask_step` moves it on and answers `.Wait` or `.Done`, and `ask_cancel` gives back what it holds when nobody will step it again. `Ask` (`examples/steps/ask.blood`) stands for a question to a server; the sleep takes the network's place:
 
 ```blood
 /// A question to a server. The sleep stands in for the network.
@@ -92,7 +92,7 @@ A state holds the wait, and `step` moves it on. The `_step` and `_cancel` functi
 | `timeout_cancel`, `any_of_cancel`, `all_of_cancel` | `cancel` |
 | `any_cancel`, `all_cancel` | `a_cancel, b_cancel` |
 
-This is the same program as above, with the `Ask` from the last section (`examples/docs/ask.blood`):
+This is the same program as above, with the `Ask` from the last section (`examples/steps/ask.blood`):
 
 ```blood
 /// Two servers, whichever answers first.

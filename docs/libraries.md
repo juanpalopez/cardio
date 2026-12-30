@@ -6,7 +6,7 @@ order: 64
 
 # Cardio in a library
 
-A web framework, a job queue or a database pool can run on Cardio and have its users write tasks too. It can't list those tasks, so it takes their type as a parameter. This library runs a list of its user's tasks on all CPUs and adds up the results (`examples/docs/batch.blood`).
+A web framework, a job queue or a database pool can run on Cardio and have its users write tasks too. It can't list those tasks, so it takes their type as a parameter. This library runs a list of its user's tasks on all CPUs and adds up the results (`examples/steps/batch.blood`).
 
 ## The user's tasks go inside yours
 
@@ -64,7 +64,7 @@ pub fn run_all<H: std.Storable + std.Portable + ?Discard>(
 
 ## What the user writes
 
-`async fn`s, and an `async enum` that makes one type of them. This program uses the library (`examples/docs/prices.ablood`):
+`async fn`s, and an `async enum` that makes one type of them. This program uses the library (`examples/steps/prices.ablood`):
 
 ```blood
 /// What the tasks share. `db.share()` makes one more handle.
