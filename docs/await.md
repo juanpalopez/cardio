@@ -28,13 +28,7 @@ It turns each `async fn` into a step function, and writes the enum of all tasks,
 
 ## Get it
 
-It is a program in Cardio's repository. Build it from the version of Cardio that you use:
-
-```sh
-git clone https://github.com/juanpalopez/cardio.git
-cd cardio
-blood build --release cardio_await.main -o ~/.local/bin/cardio-await
-```
+It comes with Cardio: [one command](start.md#get-cardio-await) after `blood pkg add` installs it, and each project uses the translator of its own Cardio version. CI needs the same command.
 
 ## Use it
 

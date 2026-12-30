@@ -1,0 +1,21 @@
+namespace guide
+
+test "the tasks of the pages" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied, std.sys.SystemFs, std.sys.Stdio.Null } {
+        let begun = std.sys.Clock.now()
+        assert cardio.run(guide.tasks.crew(1000))? == 499_500
+        // They all sleep at the same time.
+        assert std.sys.Clock.now() - begun == 20_000_000
+        assert cardio.run(guide.waiting.first_answer(100))? == "answer from b"
+        assert cardio.run(guide.waiting.first_answer(10))? == "too late"
+        assert cardio.run(guide.channels.crawl(100))? == 50_500
+        let lines = std.sys.Fs.read_text("LICENSE")?.split("\n").len() - 1
+        assert cardio.run(guide.blocking.both("LICENSE", "not there"))? == lines
+    }
+}
+
+test "the echo server" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv, std.sys.Threads.Denied, std.sys.SystemFs, std.sys.Stdio.Null } {
+        assert cardio.run(guide.network.try_out(7979))? == "ping"
+    }
+}

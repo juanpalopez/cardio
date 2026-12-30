@@ -1,0 +1,196 @@
+// Written by cardio_await. Edit the .ablood file instead.
+/// Four workers take numbers from one channel and send what they make of them to another.
+namespace guide.channels
+// From line 5.
+pub linear enum List {
+    B0 { kept_: ListB0 }
+    B1 { kept_: ListB1 }
+    W2 { kept_: ListW2 }
+}
+pub linear struct ListB0 { last: u64, pages: cardio.Sender<u64> }
+pub linear struct ListB1 { at_1: u64, end_2: u64, pages: cardio.Sender<u64> }
+pub linear struct ListW2 { at_1: u64, end_2: u64, pages: cardio.Sender<u64>, call_: cardio.Send<u64> }
+/// Sends the pages 1 to `last` to the workers.
+fn list(move pages: cardio.Sender<u64>, last: u64) -> List { .B0 { kept_: ListB0 { last, pages: move pages } } }
+
+fn list_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: List, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<List, ()> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let ListB0 { last, pages } = move kept_
+                let at_1: u64 = 1
+                let end_2: u64 = last + 1
+                st_ = .B1 { kept_: ListB1 { at_1, end_2, pages: move pages } }
+            }
+            .B1 { kept_ } => {
+                let ListB1 { at_1, end_2, pages } = move kept_
+                if at_1 < end_2 {
+                    let page: u64 = at_1
+                    at_1 += 1
+                    let call_ = cardio.send(pages, page)
+                    st_ = .W2 { kept_: ListW2 { at_1, end_2, pages: move pages, call_: move call_ } }
+                } else {
+                    let out_: () = ()
+                    pages.close(mut cx)
+                    return .Done(move out_)
+                }
+            }
+            .W2 { kept_ } => {
+                let ListW2 { at_1, end_2, pages, call_ } = move kept_
+                match cardio.send_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: ListW2 { at_1, end_2, pages: move pages, call_: move call_ } }) }
+                    .Done(_) => {
+                        st_ = .B1 { kept_: ListB1 { at_1, end_2, pages: move pages } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn list_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: List, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { kept_ } => { let ListB0 { pages, .. } = move kept_; pages.close(mut cx) }
+        .B1 { kept_ } => { let ListB1 { pages, .. } = move kept_; pages.close(mut cx) }
+        .W2 { kept_ } => { let ListW2 { pages, call_, .. } = move kept_; cardio.send_cancel(move call_, mut cx); pages.close(mut cx) }
+    }
+}
+
+// From line 11.
+pub linear enum Worker {
+    B0 { kept_: WorkerB0 }
+    B1 { kept_: WorkerB1 }
+    W1 { kept_: WorkerW1 }
+    W2 { kept_: WorkerW2 }
+    W5 { kept_: WorkerW5 }
+}
+pub linear struct WorkerB0 { pages: cardio.Receiver<u64>, sizes: cardio.Sender<u64> }
+pub linear struct WorkerB1 { pages: cardio.Receiver<u64>, sizes: cardio.Sender<u64> }
+pub linear struct WorkerW1 { pages: cardio.Receiver<u64>, sizes: cardio.Sender<u64>, call_: cardio.Recv<u64> }
+pub linear struct WorkerW2 { page: u64, pages: cardio.Receiver<u64>, sizes: cardio.Sender<u64>, call_: cardio.Sleep }
+pub linear struct WorkerW5 { pages: cardio.Receiver<u64>, sizes: cardio.Sender<u64>, call_: cardio.Send<u64> }
+/// Takes pages until there are no more, and sends the size of each. The sleep stands in for the work.
+fn worker(move pages: cardio.Receiver<u64>, move sizes: cardio.Sender<u64>) -> Worker { .B0 { kept_: WorkerB0 { pages: move pages, sizes: move sizes } } }
+
+fn worker_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Worker, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Worker, ()> needs { std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let WorkerB0 { pages, sizes } = move kept_
+                st_ = .B1 { kept_: WorkerB1 { pages: move pages, sizes: move sizes } }
+            }
+            .B1 { kept_ } => {
+                let WorkerB1 { pages, sizes } = move kept_
+                let call_ = cardio.recv(pages)
+                st_ = .W1 { kept_: WorkerW1 { pages: move pages, sizes: move sizes, call_: move call_ } }
+            }
+            .W1 { kept_ } => {
+                let WorkerW1 { pages, sizes, call_ } = move kept_
+                match cardio.recv_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: WorkerW1 { pages: move pages, sizes: move sizes, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        if move got_1 is .Some(page) {
+                            let call_ = cardio.sleep(std.time.millis(20))
+                            st_ = .W2 { kept_: WorkerW2 { page, pages: move pages, sizes: move sizes, call_: move call_ } }
+                        } else {
+                            let out_: () = ()
+                            sizes.close(mut cx)
+                            pages.close(mut cx)
+                            return .Done(move out_)
+                        }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let WorkerW2 { page, pages, sizes, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: WorkerW2 { page, pages: move pages, sizes: move sizes, call_: move call_ } }) }
+                    .Done(_) => {
+                        let call_ = cardio.send(sizes, page * 10)
+                        st_ = .W5 { kept_: WorkerW5 { pages: move pages, sizes: move sizes, call_: move call_ } }
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let WorkerW5 { pages, sizes, call_ } = move kept_
+                match cardio.send_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: WorkerW5 { pages: move pages, sizes: move sizes, call_: move call_ } }) }
+                    .Done(_) => {
+                        st_ = .B1 { kept_: WorkerB1 { pages: move pages, sizes: move sizes } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn worker_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Worker, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { kept_ } => { let WorkerB0 { pages, sizes } = move kept_; sizes.close(mut cx); pages.close(mut cx) }
+        .B1 { kept_ } => { let WorkerB1 { pages, sizes } = move kept_; sizes.close(mut cx); pages.close(mut cx) }
+        .W1 { kept_ } => { let WorkerW1 { pages, sizes, call_ } = move kept_; cardio.recv_cancel(move call_, mut cx); sizes.close(mut cx); pages.close(mut cx) }
+        .W2 { kept_ } => { let WorkerW2 { pages, sizes, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); sizes.close(mut cx); pages.close(mut cx) }
+        .W5 { kept_ } => { let WorkerW5 { pages, sizes, call_ } = move kept_; cardio.send_cancel(move call_, mut cx); sizes.close(mut cx); pages.close(mut cx) }
+    }
+}
+
+// From line 21.
+pub linear enum Crawl {
+    B0 { last: u64 }
+    B1 { kept_: CrawlB1 }
+    W1 { kept_: CrawlW1 }
+}
+pub linear struct CrawlB1 { size_rx: cardio.Receiver<u64>, sum: u64 }
+pub linear struct CrawlW1 { size_rx: cardio.Receiver<u64>, sum: u64, call_: cardio.Recv<u64> }
+/// Adds up the sizes until all workers have closed their sender.
+pub fn crawl(last: u64) -> Crawl { .B0 { last } }
+
+pub fn crawl_step(move state_: Crawl, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) -> cardio.Step<Crawl, u64> {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { last } => {
+                let (page_tx, page_rx) = cardio.channel<u64>(8)
+                let (size_tx, size_rx) = cardio.channel<u64>(8)
+                for _ in 0..4 { guide.start_guide_channels_worker_aside(mut cx, worker(page_rx.share(), size_tx.share())) }
+                page_rx.close(mut cx)
+                size_tx.close(mut cx)
+                guide.start_guide_channels_list_aside(mut cx, list(move page_tx, last))
+                let sum: u64 = 0
+                st_ = .B1 { kept_: CrawlB1 { size_rx: move size_rx, sum } }
+            }
+            .B1 { kept_ } => {
+                let CrawlB1 { size_rx, sum } = move kept_
+                let call_ = cardio.recv(size_rx)
+                st_ = .W1 { kept_: CrawlW1 { size_rx: move size_rx, sum, call_: move call_ } }
+            }
+            .W1 { kept_ } => {
+                let CrawlW1 { size_rx, sum, call_ } = move kept_
+                match cardio.recv_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: CrawlW1 { size_rx: move size_rx, sum, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        if move got_1 is .Some(size) {
+                            sum += size
+                            st_ = .B1 { kept_: CrawlB1 { size_rx: move size_rx, sum } }
+                        } else {
+                            let out_: u64 = sum
+                            size_rx.close(mut cx)
+                            return .Done(move out_)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub fn crawl_cancel(move state_: Crawl, mut cx: cardio.Cx<guide.AsyncTask, guide.AsyncResult>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .B1 { kept_ } => { let CrawlB1 { size_rx, .. } = move kept_; size_rx.close(mut cx) }
+        .W1 { kept_ } => { let CrawlW1 { size_rx, call_, .. } = move kept_; cardio.recv_cancel(move call_, mut cx); size_rx.close(mut cx) }
+    }
+}
+
