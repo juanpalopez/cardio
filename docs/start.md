@@ -21,7 +21,7 @@ blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clo
 Blood itself has no `async` and `await`. Cardio comes with a translator that turns them into plain Blood. Run this in your package, once on each computer, to make it a command:
 
 ```sh
-sh "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/install-await.sh"
+blood pkg fetch && sh "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/install-await.sh"
 ```
 
 It puts `cardio-await` beside `blood`, or in `~/.local/bin` if that folder can't be written to. In each project the command uses the translator of the Cardio version in `package.lock`. It builds it from source at the first run, which takes a few seconds, and keeps it in `~/.cache/cardio-await`. So after `blood pkg update cardio` there is nothing to install again.

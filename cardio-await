@@ -22,8 +22,12 @@ if [ ! -x "$kept/translator" ]; then
     # A package of its own fetches the source, so that this project needs no second dependency.
     mkdir "$tmp/fetch"
     printf 'Package { name: "fetch" }\n' > "$tmp/fetch/package.blood"
+    # The project may pin another Blood than the one that runs elsewhere.
+    version() { blood -V | sed 's/^blood \([^ ]*\).*/\1/'; }
+    pinned=$(version)
     build() {
         cd "$tmp/fetch" &&
+        if [ "$(version)" != "$pinned" ]; then export BLOOD_TOOLCHAIN="$pinned"; fi &&
         blood pkg add "$url" --rev "$commit" --path await --name cardio_await --caps Env,Fs,Process,Stdio &&
         from=$(blood --json pkg info cardio_await | sed -n 's/.*"cache_path":"\([^"]*\)".*/\1/p') &&
         cp -R "$from" "$tmp/await" &&

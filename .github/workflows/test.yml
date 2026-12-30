@@ -68,3 +68,9 @@ jobs:
       - name: Install cardio-await with Blood ${{ env.OLDER }}
         if: ${{ !cancelled() && steps.older.outcome == 'success' }}
         run: BLOOD_TOOLCHAIN="$OLDER" sh await/install_test.sh
+
+      - name: Install cardio-await where a project pins a newer Blood
+        if: ${{ !cancelled() && steps.older.outcome == 'success' }}
+        run: |
+          newer=$(blood -V | sed 's/^blood \([^ ]*\).*/\1/')
+          PATH="$HOME/.blood/toolchains/v$OLDER:$PATH" sh await/install_test.sh "$newer"

@@ -17,7 +17,7 @@ blood pkg add https://github.com/juanpalopez/cardio.git --branch main --caps Clo
 It comes with a translator that gives Blood `async` and `await`. Run this in your package, once on each computer, to make it the command `cardio-await`:
 
 ```sh
-sh "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/install-await.sh"
+blood pkg fetch && sh "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/install-await.sh"
 ```
 
 ## Write tasks with `await`

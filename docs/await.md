@@ -28,7 +28,7 @@ It turns each `async fn` into a step function, and writes the enum of all tasks,
 
 ## Get it
 
-It comes with Cardio: [one command](start.md#get-cardio-await) after `blood pkg add` installs it, and each project uses the translator of its own Cardio version. In CI, run `blood pkg fetch` and then the same command.
+It comes with Cardio: [one command](start.md#get-cardio-await) after `blood pkg add` installs it, and each project uses the translator of its own Cardio version. CI needs the same command.
 
 ## Use it
 
