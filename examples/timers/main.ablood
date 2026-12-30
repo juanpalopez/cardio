@@ -1,0 +1,26 @@
+/// Starts N tasks that each sleep twice, all on one thread, and waits for every result:
+/// `cardio-await run --release timers.main -- 100000`.
+namespace timers
+
+async fn sleeper(i: u64) -> u64 needs { std.sys.Clock } {
+    for _ in 0..2 { await cardio.sleep(std.time.millis(100 + (i % 400).to_i64())) }
+    i
+}
+
+/// Starts all sleepers, then adds up their results.
+async fn sleep_all(n: u64) -> u64 fails { cardio.Cancelled } {
+    let tasks: Vec<cardio.Task<Sleeper>> = []
+    for i in 0..n { tasks.push(cx.spawn(sleeper(i))) }
+    let sum: u64 = 0
+    for t in tasks { sum += await t? }
+    sum
+}
+
+async fn main() needs { std.sys.Clock, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError, cardio.Cancelled } {
+    let args = std.os.args()
+    let n: u64 = if args.len() > 0 { std.num.parse_u64(args[0]) ?? 100_000 } else { 100_000 }
+    let begun: u64 = std.sys.Clock.now()
+    let sum = await sleep_all(n)?
+    let ms = (std.sys.Clock.now() - begun) / 1_000_000
+    std.sys.Stdio.write_out("$n tasks, sum $sum, $ms ms\n")?
+}

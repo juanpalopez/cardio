@@ -100,7 +100,7 @@ Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking wo
 
 ## With step functions
 
-This is most of `examples/echo`, the same server with a time limit on each read. Each task is in one of these states:
+This is most of `examples/steps/echo.blood`, the same server with a time limit on each read. Each task is in one of these states:
 
 ```blood
 /// Every kind of task in this program.

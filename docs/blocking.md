@@ -56,7 +56,7 @@ The threads need the capability `Scheduler`, which is part of the [install comma
 
 ## With step functions
 
-`examples/docs/lines.blood` has the same `count_lines`, and a task that waits for it:
+`examples/steps/lines.blood` has the same `count_lines`, and a task that waits for it:
 
 ```blood
 pub linear enum Job { Count { w: cardio.Blocking<str, Option<u64>> } }

@@ -94,7 +94,7 @@ These handles never block the thread that runs the tasks: a `send` or `recv` in 
 
 ## With step functions
 
-The same program (`examples/docs/crawl.blood`) has these tasks:
+The same program (`examples/steps/crawl.blood`) has these tasks:
 
 ```blood
 pub linear enum Job {
