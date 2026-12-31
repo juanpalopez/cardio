@@ -12,5 +12,5 @@ links = [
 [agents]
 notes = """
 Use Cardio when a Blood program must wait for many things at once, such as timers, TCP connections, channels and work on other threads. `cardio.run` uses one CPU, `cardio.run_on` several.
-Blood has no async/await, so tasks are step functions. A translator, cardio-await, writes them, their enum and `main` from `async fn`, `cx.spawn` and `await`: see "Writing tasks with await". Read "Getting started" first: it has the install command and a whole program. "Coming from Tokio" maps Tokio's calls to Cardio's.
+Blood has no async/await, so tasks are step functions. A translator, run with `blood run async.blood --`, writes them, their enum and `main` from `async fn`, `cx.spawn` and `await`: see "Writing tasks with await". Read "Getting started" first: it has the install command and a whole program. "Coming from Tokio" maps Tokio's calls to Cardio's.
 """

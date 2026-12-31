@@ -8,7 +8,7 @@ order: 70
 
 Blood's simulated environment has a virtual clock. When all tasks wait, it jumps to the next timer, so a test of an hour's sleep ends at once and always sees the same times.
 
-This tests the program from [Getting started](start.md). Put it in a file whose name ends in `_tests.ablood`, beside the program, and run `cardio-await test`:
+This tests the program from [Getting started](start.md). Put it in a file whose name ends in `_tests.ablood`, beside the program, and run `blood run async.blood -- test`:
 
 ```blood
 namespace greet

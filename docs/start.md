@@ -18,21 +18,27 @@ This writes the version to `package.blood` and its exact commit to `package.lock
 
 Cardio needs `Clock` for timers, `Net` for sockets and the kernel's poller, and `Scheduler` for the threads of [blocking work](blocking.md). `blood check` asks for all three, even if your program uses no sockets or threads. If your own `package.blood` lists `caps`, it must include them too.
 
-## Get `cardio-await`
+## Get `async` and `await`
 
-Blood itself has no `async` and `await`. Cardio comes with a translator that turns them into plain Blood. Run this in your package, once on each computer, to make it a command:
+Blood itself has no `async` and `await`. Cardio comes with a translator that turns them into plain Blood. Run this in your package, once, and commit the file that it adds:
 
 ```sh
-blood pkg fetch && sh "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/install-await.sh"
+cat "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/async.blood" > async.blood
 ```
 
-It puts `cardio-await` beside `blood`, or in `~/.local/bin` if that folder can't be written to. In each project the command uses the translator of the Cardio version in `package.lock`. It builds it from source at the first run, which takes a few seconds, and keeps it in `~/.cache/cardio-await`. So after `blood pkg update cardio` there is nothing to install again.
+`async.blood` is a short script that runs the translator of the Cardio version in `package.lock`, so it stays right when you update Cardio. Other computers and CI need only Blood: the first run fetches Cardio if needed and builds the translator, which takes a few seconds, and later runs start at once.
+
+`blood` also reads `async.blood` as a part of your package. That is a problem in two cases: when your `package.blood` lists `caps`, and when other packages depend on yours. Then add this line to `package.blood`, which keeps it out:
+
+```blood
+    unloaded: ["async.blood"]
+```
 
 If you'd rather not use a translator, write [step functions](steps.md) instead: Cardio itself needs nothing else.
 
 ## A first program
 
-This starts two tasks that each sleep for 50 ms, and waits for both results. Put it in `main.ablood`. If your package has a `main.blood` from `blood new`, delete it, because `cardio-await` writes that file:
+This starts two tasks that each sleep for 50 ms, and waits for both results. Put it in `main.ablood`. If your package has a `main.blood` from `blood new`, delete it, because the translator writes that file:
 
 ```blood
 namespace greet
@@ -52,7 +58,7 @@ async fn main() needs { std.sys.Stdio } fails { cardio.Cancelled, std.sys.IoErro
 Then run it. The name before `.main` is the namespace:
 
 ```sh
-cardio-await run greet.main
+blood run async.blood -- run greet.main
 ```
 
 It prints `hello, blood, hello, cardio` after 50 ms, not 100, because both tasks sleep at the same time.
@@ -67,7 +73,7 @@ It prints `hello, blood, hello, cardio` after 50 ms, not 100, because both tasks
 
 **`await a?` gives a task's result**, or fails with `cardio.Cancelled` when the task was cancelled. `main` says so after `fails`, as every function in Blood does. After `needs` stands which services it uses itself.
 
-**`cardio-await run` writes `main.blood` beside `main.ablood`** and calls `blood run`. You can read that file, but change only the first one. In a package with another name, use that name in `entry`, `namespace` and the command.
+**The command writes `main.blood` beside `main.ablood`** and calls `blood run`. You can read that file, but change only the first one. In a package with another name, use that name in `entry`, `namespace` and the command.
 
 When `async fn main` ends, the tasks that are left are cancelled and the program ends.
 

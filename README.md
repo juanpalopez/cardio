@@ -14,15 +14,15 @@ Add the library to your Blood package:
 blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net,Scheduler
 ```
 
-It comes with a translator that gives Blood `async` and `await`. Run this in your package, once on each computer, to make it the command `cardio-await`:
+It comes with a translator that gives Blood `async` and `await`. Nothing has to be installed for it: copy one small file, `async.blood`, into your package and commit it:
 
 ```sh
-blood pkg fetch && sh "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/install-await.sh"
+cat "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/async.blood" > async.blood
 ```
 
 ## Write tasks with `await`
 
-Put this in `main.ablood`. If your package has a `main.blood` from `blood new`, delete it, because `cardio-await` writes that file:
+Put this in `main.ablood`. If your package has a `main.blood` from `blood new`, delete it, because the translator writes that file:
 
 ```blood
 namespace greet
@@ -40,10 +40,10 @@ async fn main() needs { std.sys.Stdio } fails { cardio.Cancelled, std.sys.IoErro
 ```
 
 ```sh
-cardio-await run greet.main
+blood run async.blood -- run greet.main
 ```
 
-It prints `hello, blood, hello, cardio`. [`cardio-await`](docs/await.md) turns the file into plain Blood, `main.blood`, and then calls `blood`.
+It prints `hello, blood, hello, cardio`. [The translator](docs/await.md) turns the file into plain Blood, `main.blood`, and then calls `blood run`.
 
 Both tasks sleep at the same time, on one thread. The same style gives you [TCP servers and clients](docs/network.md), [channels](docs/channels.md), [time limits and choices](docs/waiting.md), [work on other threads](docs/blocking.md) and [all CPUs](docs/workers.md).
 
@@ -86,7 +86,7 @@ In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every functio
 
 The site is made from this README, `docs/` and the `///` comments by [blud](https://github.com/ryuzcorp/blud) (Linux only). `sh docs/build.sh` writes it to `site/`, and `blud.toml` has its options. A new page in `docs/` needs a `title`, a `description` and an `order` at its top. A merge to `main` publishes the site.
 
-The `await` translator is in `await/`. After a change to the translator or to an `.ablood` file, run `await/update.sh`. `cardio-await` in the top folder is the command that users install; `await/install_test.sh` tries it in a new package. When Cardio gets a new function or wait, add its header to `await/src/known.blood`. A test fails when either is forgotten.
+The `await` translator is in `await/`. After a change to the translator or to an `.ablood` file, run `await/update.sh`. That also joins its files into the script `await.blood`, which the `async.blood` of a project runs. `cardio-await` in the top folder is the command that users can install instead. `await/install_test.sh` tries both in a new package. When Cardio gets a new function or wait, add its header to `await/src/known.blood`. A test fails when either is forgotten.
 
 `blood test` runs all tests. The programs in the docs live in `examples/`: those with step functions in `steps`, those with `await` in the other folders; change a page and its program together, or a test fails.
 

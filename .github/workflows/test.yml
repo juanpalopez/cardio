@@ -46,7 +46,7 @@ jobs:
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
         run: blood lint
 
-      - name: Install cardio-await as a user does
+      - name: Use the translator as a user does
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
         run: sh await/install_test.sh
 
@@ -65,11 +65,11 @@ jobs:
         if: ${{ !cancelled() && steps.older.outcome == 'success' }}
         run: BLOOD_TOOLCHAIN="$OLDER" blood test --timeout 20 --skip-tag needs-blood-26
 
-      - name: Install cardio-await with Blood ${{ env.OLDER }}
+      - name: Use the translator with Blood ${{ env.OLDER }}
         if: ${{ !cancelled() && steps.older.outcome == 'success' }}
         run: BLOOD_TOOLCHAIN="$OLDER" sh await/install_test.sh
 
-      - name: Install cardio-await where a project pins a newer Blood
+      - name: Use the translator where a project pins a newer Blood
         if: ${{ !cancelled() && steps.older.outcome == 'success' }}
         run: |
           newer=$(blood -V | sed 's/^blood \([^ ]*\).*/\1/')
@@ -97,6 +97,6 @@ jobs:
       - name: Test
         run: blood test --timeout 20
 
-      - name: Install cardio-await as a user does
+      - name: Use the translator as a user does
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
         run: sh await/install_test.sh
