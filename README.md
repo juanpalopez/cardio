@@ -6,14 +6,14 @@
 
 An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks, and a program can use all CPUs. In `examples/timers`, 100,000 tasks sleep at once on one thread with 22 MB.
 
-Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Works with Blood 0.0.25 to 0.0.28.
+Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Works with Blood 0.0.25 to 0.0.29.
 
 ## Install
 
 Add the library to your Blood package:
 
 ```sh
-blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net,Scheduler
+blood pkg add github:juanpalopez/cardio@v0.2.0 --caps Clock,Net,Scheduler
 ```
 
 It comes with a translator that gives Blood `async` and `await`. Nothing has to be installed for it: copy one small file, `async.blood`, into your package and commit it:
@@ -90,6 +90,8 @@ The site is made from this README, `docs/` and the `///` comments by [blud](http
 
 The `await` translator is in `await/`. After a change to the translator or to an `.ablood` file, run `await/update.sh`. That also joins its files into the script `await.blood`, which the `async.blood` of a project runs. `cardio-await` in the top folder is the command that users can install instead. `await/install_test.sh` tries both in a new package. When Cardio gets a new function or wait, add its header to `await/src/known.blood`. A test fails when either is forgotten.
 
-`blood test` runs all tests. The programs in the docs live in `examples/`: those with step functions in `steps`, those with `await` in the other folders; change a page and its program together, or a test fails.
+`https/` is a package of its own, `cardio.https`, so that Cardio itself depends on nothing. It isn't in the workspace, because it needs more rights than Cardio has. `sh https/test.sh` checks, tests and lints it with the Cardio beside it, on the Blood that `workspace.blood` names; it doesn't work on the oldest one.
 
-To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` lines (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.
+`blood test` runs all other tests. The programs in the docs live in `examples/`: those with step functions in `steps`, those with `await` in the other folders; change a page and its program together, or a test fails.
+
+To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` lines, and the `tag` in `https/package.blood` (a test compares them), merge, and tag that commit on `main`: `git tag v0.2.0 && git push origin v0.2.0`. Never move a tag that is out: `package.lock` files point at its commit.

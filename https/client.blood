@@ -1,0 +1,349 @@
+/// The client's thread: Blood's HTTP client, which does the connections, HTTP and TLS, and the lookups of
+/// host names, each on a short thread of its own because they block.
+namespace cardio.https
+
+/// How many bytes of an answer to ask for at once.
+priv const PIECE: u64 = 16384
+
+/// How many host names to look up at once. More wait in line.
+priv const LOOKUPS: u64 = 16
+
+/// How long the addresses of a host are used before it is looked up again: 10 s.
+priv const KEEP: u64 = 10_000_000_000
+
+/// A request that hasn't been answered. `body` is there while its answer comes in, and `addrs` once the host was
+/// looked up.
+priv linear struct Call {
+    id: u64, req: http.ClientRequest, back: cardio.ThreadSender<Reply>, since: u64,
+    addrs: Vec<str>, sent: bool, again: bool,
+    ticket: u64, body: Option<http.BodyHandle>, status: u16, headers: http.ClientHeaders, got: Vec<u8>,
+}
+
+/// A host name. Without `addrs` it is still being looked up, for the requests in `who`.
+priv struct Host { name: str, addrs: Option<Vec<str>>, until: u64, begun: bool, who: Vec<std.SlotMap.Key<Call>> }
+
+/// `by_ticket` finds a request by its slot in `core`, and `by_id` by the number its task knows.
+priv linear struct Desk {
+    core: http.ClientReactorCore, trust: Option<Shared<tls.TrustStore>>,
+    calls: std.SlotMap<Call>, by_ticket: std.Map<u64, std.SlotMap.Key<Call>>, by_id: std.Map<u64, std.SlotMap.Key<Call>>,
+    hosts: Vec<Host>, lookups: Vec<std.sys.Thread<()>>, busy: u64,
+}
+
+/// Answers requests until [[Live]] is over.
+priv fn serve(door: Door, config: http.ClientReactorConfig, move trust: Option<Shared<tls.TrustStore>>)
+    needs { std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    match move (try http.ClientReactorCore.open(config)) {
+        .Err(e) => { drop_trust(move trust); refuse_all(door, "$e") }
+        .Ok(core) => {
+            match move (try core.waker(std.sys.WAKE_TOKEN)) {
+                .Err(e) => { core.shutdown(); drop_trust(move trust); refuse_all(door, "$e") }
+                .Ok(w) => {
+                    hang(door, .Some(move w))
+                    let d = Desk {
+                        core: move core, trust: move trust,
+                        calls: std.SlotMap.new<Call>(), by_ticket: std.Map.new(), by_id: std.Map.new(),
+                        hosts: [], lookups: Vec.new_linear<std.sys.Thread<()>>(), busy: 0,
+                    }
+                    let why = work(door, mut d)
+                    hang(door, .None)
+                    leave(move d, why ?? "")
+                    match why { .Some(why) => refuse_all(door, why), .None => () }
+                }
+            }
+        }
+    }
+}
+
+/// Puts the bell up or takes it down.
+priv fn hang(door: Door, move bell: Option<std.sys.Waker>) {
+    let hold: Option<std.sys.Waker> = move bell
+    Shared.with_mutex(door.post) { mut p => std.mem.swap(mut p.bell, mut hold) }
+    match move hold { .Some(w) => w.release(), .None => () }
+}
+
+priv struct Mail { found: Vec<Found>, gone: Vec<u64>, over: bool }
+
+/// Until it is over, or why it can't go on.
+priv fn work(door: Door, mut d: Desk) -> Option<str>
+    needs { std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    loop {
+        let asks: Vec<Ask> = Vec.new_linear<Ask>()
+        let m = Shared.with_mutex(door.post) { mut p =>
+            p.rung = false
+            std.mem.swap(mut p.asks, mut asks)
+            Mail { found: std.mem.replace(mut p.found, []), gone: std.mem.replace(mut p.gone, []), over: p.over }
+        }
+        let now = std.sys.Clock.now()
+        for a in move asks { if m.over { refuse(move a, "") } else { take(mut d, move a, now) } }
+        if m.over { return .None }
+        for f in m.found { learn(mut d, f, now) }
+        for id in m.gone { give_up(mut d, id, now) }
+        look_up(door, mut d)
+        let late = expire(mut d, now)
+        // What the client has to say may lead to more of it.
+        while d.core.has_events() { for e in move d.core.take_events() { hear(mut d, move e, now) } }
+        let wait: Option<u64> = match late { .Some(at) => .Some(std.num.max(at, now) - now), .None => .None }
+        if (try d.core.poll_once(wait)) is .Err(e) { return .Some("$e") }
+        let now = std.sys.Clock.now()
+        for e in move d.core.take_events() { hear(mut d, move e, now) }
+    }
+}
+
+// ---- one request ----
+
+priv fn take(mut d: Desk, move a: Ask, now: u64) needs { std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let Ask { id, req, back } = move a
+    let (name, addrs) = where_to(req.url, d.core.config())
+    let key = d.calls.insert(Call { id, req: move req, back: move back, since: now, addrs, sent: false, again: false, ticket: 0, body: .None, status: 0, headers: http.ClientHeaders.new(), got: [] })
+    d.by_id.insert(id, key)
+    let .Some(name) = name else { submit(mut d, key, now); return }
+    // Addresses that are too old are looked up anew.
+    d.hosts.retain({ h => h.addrs.is_none() || h.until > now })
+    if d.hosts.find_index({ h => h.name == name }) is .Some(i) {
+        if d.hosts[i].addrs is .Some(all) { point(mut d.calls, key, all); submit(mut d, key, now) } else { d.hosts[i].who.push(key) }
+        return
+    }
+    d.hosts.push(Host { name, addrs: .None, until: 0, begun: false, who: [key] })
+}
+
+/// The host name to look up, or the address if the URL has one. It is neither for a URL that the client refuses
+/// anyway.
+priv fn where_to(url: str, config: http.ClientReactorConfig) -> (Option<str>, Vec<str>) {
+    let u = http.parse_url(url) ?? return (.None, [])
+    if u.scheme is .Http && !config.allow_http { return (.None, []) }
+    let bare = u.host.replace("[", "").replace("]", "")
+    if http.parse_ip(bare) is .Some(_) { (.None, [bare]) } else { (.Some(u.host), []) }
+}
+
+priv fn point(mut calls: std.SlotMap<Call>, key: std.SlotMap.Key<Call>, addrs: Vec<str>) { calls.update(key, { mut c => c.addrs = addrs.clone() }) ?? () }
+
+/// Gives a request to Blood's client.
+priv fn submit(mut d: Desk, key: std.SlotMap.Key<Call>, now: u64) needs { std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let config = d.core.config()
+    let .Some(c) = d.calls.get_view(key) else { return }
+    let (method, url, addrs) = (c.req.method, c.req.url.clone(), c.addrs.clone())
+    // The lookup counts for the time limits. 0 is no limit.
+    let spent = (now - c.since) / 1_000_000
+    let limits = c.req.timeout
+    limits.connect_ms = left(limits.connect_ms, spent)
+    limits.total_ms = left(limits.total_ms, spent)
+    let req = http.ClientRequest { method, url: url.clone(), headers: c.req.headers.clone(), body: c.req.body.clone(), timeout: limits, max_response_bytes: c.req.max_response_bytes }
+    if d.trust.is_none() && std.text.ascii_lower_str(url).starts_with("https:") {
+        match move (try tls.TrustStore.system()) {
+            .Ok(t) => { let none: Option<Shared<tls.TrustStore>> = std.mem.replace(mut d.trust, .Some(Shared.new(move t))); drop_trust(move none) }
+            .Err(e) => {
+                drop_call(mut d, key, .Request { method, url, kind: .Tls { kind: .UnknownCa, detail: "can't read the certificates that the system trusts: $e" } }, now)
+                return
+            }
+        }
+    }
+    let trust: Option<Shared<tls.TrustStore>> = match d.trust { .Some(t) => .Some(t.share()), .None => .None }
+    match try { d.core.submit_open(config.prepare_request_shared(move req, move trust, addrs)?, now)? } {
+        .Ok(t) => {
+            let ticket = ticket_of(t.slot, t.gen)
+            d.by_ticket.insert(ticket, key)
+            d.calls.update(key, { mut c => c.sent = true; c.ticket = ticket }) ?? ()
+        }
+        .Err(e) => drop_call(mut d, key, e, now)
+    }
+}
+
+priv fn left(limit: u64, spent: u64) -> u64 { if limit == 0 { 0 } else if spent < limit { limit - spent } else { 1 } }
+
+priv fn ticket_of(slot: u32, gen: u32) -> u64 { (slot.to_u64() << 32) | gen.to_u64() }
+
+priv fn whose(d: Desk, slot: u32, gen: u32) -> Option<std.SlotMap.Key<Call>> { d.by_ticket.get_cloned(ticket_of(slot, gen)) }
+
+/// Takes in what Blood's client says. Nobody may want it any more.
+priv fn hear(mut d: Desk, move e: http.ReactorEvent, now: u64) needs { std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    match move e {
+        .Opened { slot, gen, response } => {
+            let (status, headers, body) = response.into_parts()
+            let key = whose(d, slot, gen)
+            let asked = try d.core.submit_read(body, PIECE, now)
+            let hold: Option<http.BodyHandle> = .Some(move body)
+            if key is .Some(key) {
+                d.calls.update(key, { mut c => std.mem.swap(mut c.body, mut hold); c.status = status; c.headers = headers.clone() }) ?? ()
+                if asked is .Err(why) { drop_call(mut d, key, why, now) }
+            }
+            hang_up(mut d, move hold, .Abort, now)
+        }
+        .ReadDone { slot, gen, chunk } => {
+            let .Some(key) = whose(d, slot, gen) else { return }
+            d.calls.update(key, { mut c => c.got.append_copy(chunk.data) }) ?? ()
+            let .Some(c) = d.calls.get_view(key) else { return }
+            let (seen, max) = (c.got.len(), c.req.max_response_bytes)
+            if seen > max { drop_call(mut d, key, too_large(c, seen, max), now); return }
+            if chunk.done { finish(mut d, key, now); return }
+            let asked: Result<(), http.ClientError> = if c.body is .Some(b) { try d.core.submit_read(b, PIECE, now) } else { .Ok(()) }
+            if asked is .Err(why) { drop_call(mut d, key, why, now) }
+        }
+        .OpenFailed { slot, gen, err, retryable_stale } => {
+            let .Some(key) = whose(d, slot, gen) else { return }
+            let .Some(c) = d.calls.get_view(key) else { return }
+            // The server had closed a kept connection before it saw anything of the request.
+            if retryable_stale && !c.again {
+                d.by_ticket.remove(ticket_of(slot, gen))
+                d.calls.update(key, { mut c => c.again = true; c.sent = false }) ?? ()
+                submit(mut d, key, now)
+            } else { drop_call(mut d, key, err, now) }
+        }
+        .ReadFailed { slot, gen, err } => { if whose(d, slot, gen) is .Some(key) { drop_call(mut d, key, err, now) } }
+        .Closed { .. } => ()
+    }
+}
+
+priv fn too_large(c: Call, seen: u64, max: u64) -> http.ClientError {
+    .Response { method: c.req.method, url: c.req.url.clone(), status: c.status, headers: c.headers.clone(), body: [], kind: .BodyTooLarge { seen, max } }
+}
+
+/// Forgets a request.
+priv fn forget(mut d: Desk, key: std.SlotMap.Key<Call>) -> Option<Call> {
+    let c = d.calls.remove(key)
+    if c is .Some(x) { d.by_id.remove(x.id); d.by_ticket.remove(x.ticket) }
+    move c
+}
+
+/// The whole answer is there.
+priv fn finish(mut d: Desk, key: std.SlotMap.Key<Call>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    match move forget(mut d, key) {
+        .Some(c) => {
+            let Call { req, back, body, status, headers, got, .. } = move c
+            hang_up(mut d, move body, .Graceful, now)
+            answer(move back, .Ok(http.ClientResponse { status, headers, body: got, method: req.method, url: req.url }))
+        }
+        .None => ()
+    }
+}
+
+/// Fails a request.
+priv fn drop_call(mut d: Desk, key: std.SlotMap.Key<Call>, why: http.ClientError, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    match move forget(mut d, key) {
+        .Some(c) => {
+            let Call { back, body, .. } = move c
+            hang_up(mut d, move body, .Abort, now)
+            answer(move back, .Err(why.clone()))
+        }
+        .None => ()
+    }
+}
+
+priv fn hang_up(mut d: Desk, move body: Option<http.BodyHandle>, how: http.ClientReactorCore.CloseMode, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    match move body { .Some(b) => { let _ = try d.core.submit_close(move b, how, now) }, .None => () }
+}
+
+/// Its task doesn't wait any more.
+priv fn give_up(mut d: Desk, id: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let .Some(key) = d.by_id.get_cloned(id) else { return }
+    match move forget(mut d, key) {
+        .Some(c) => {
+            let Call { back, body, sent, ticket, .. } = move c
+            back.close()
+            if body.is_none() && sent { let _ = d.core.submit_cancel(http.ReactorTicket { slot: (ticket >> 32).to_u32(), gen: (ticket & 0xffff_ffff).to_u32() }, now) }
+            hang_up(mut d, move body, .Abort, now)
+        }
+        .None => ()
+    }
+}
+
+// ---- host names ----
+
+priv linear struct Lookup { name: str, door: Door }
+
+/// Starts lookups while there may be more of them.
+priv fn look_up(web: Door, mut d: Desk) needs { std.sys.Threads, std.sys.Dns, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    while d.busy < LOOKUPS {
+        let .Some(i) = d.hosts.find_index({ h => !h.begun }) else { return }
+        let l = Lookup { name: d.hosts[i].name.clone(), door: web.share() }
+        match move std.sys.Thread.spawn(move l, std.sys.Thread.Options { name: .Some("cardio-lookup") }, { move l => ask_system(move l) }) {
+            .Ok(t) => { d.hosts[i].begun = true; d.busy += 1; d.lookups.push_linear(move t) }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                let Lookup { door, .. } = move arg
+                door.release()
+                // One that goes on will end, and then there is another try.
+                if d.busy > 0 { return }
+                not_found(mut d, i, "the system has no thread left")
+            }
+        }
+    }
+}
+
+/// Runs on a thread of its own.
+priv fn ask_system(move l: Lookup) needs { std.sys.Dns } {
+    let Lookup { name, door } = move l
+    let addrs: Result<Vec<str>, str> = match try std.sys.Dns.resolve(name) { .Ok(all) => .Ok(all), .Err(e) => .Err("$e") }
+    Shared.with_mutex(door.post) { mut p => p.found.push(Found { host: name, addrs }); ring(mut p) }
+    door.release()
+}
+
+priv fn learn(mut d: Desk, f: Found, now: u64) needs { std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    d.busy -= 1
+    let n = d.lookups.len()
+    while n > 0 {
+        n -= 1
+        if d.lookups[n].is_finished() { match move (try d.lookups.swap_remove(n)) { .Ok(t) => std.sys.Thread.join(move t), .Err(_) => () } }
+    }
+    let .Some(i) = d.hosts.find_index({ h => h.name == f.host }) else { return }
+    match f.addrs {
+        .Err(why) => not_found(mut d, i, why)
+        .Ok(addrs) => {
+            let who = std.mem.replace(mut d.hosts[i].who, [])
+            for key in who { point(mut d.calls, key, addrs); submit(mut d, key, now) }
+            d.hosts[i].addrs = .Some(addrs.clone())
+            d.hosts[i].until = now + KEEP
+        }
+    }
+}
+
+/// Tells those who wait for a host name that it has no address, and forgets it, so that the next request asks again.
+priv fn not_found(mut d: Desk, i: u64, why: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let Ok(h) = try d.hosts.swap_remove(i) else { return }
+    for key in h.who {
+        let .Some(c) = d.calls.get_view(key) else { continue }
+        drop_call(mut d, key, .Request { method: c.req.method, url: c.req.url.clone(), kind: .Dns { host: h.name.clone(), detail: why.clone() } }, 0)
+    }
+}
+
+/// Fails requests whose host is looked up for too long. Answers when the next one is due. Blood's client sees to the limits
+/// of all others.
+priv fn expire(mut d: Desk, now: u64) -> Option<u64> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let next: Option<u64> = .None
+    let late: Vec<(std.SlotMap.Key<Call>, http.TimeoutPhase)> = []
+    for h in d.hosts {
+        if h.addrs.is_some() { continue }
+        for key in h.who {
+            let .Some(c) = d.calls.get_view(key) else { continue }
+            for (ms, phase) in [(c.req.timeout.connect_ms, http.TimeoutPhase.Connect), (c.req.timeout.total_ms, http.TimeoutPhase.Total)] {
+                if ms == 0 { continue }
+                let at = std.u64.saturating_add(c.since, std.u64.saturating_mul(ms, 1_000_000))
+                if at <= now { late.push((key, phase)) } else { next = .Some(std.num.min(at, next ?? at)) }
+            }
+        }
+    }
+    for (key, phase) in late {
+        let .Some(c) = d.calls.get_view(key) else { continue }
+        drop_call(mut d, key, .Request { method: c.req.method, url: c.req.url.clone(), kind: .Timeout { phase } }, now)
+    }
+    next
+}
+
+/// Ends all that is left.
+priv fn leave(move d: Desk, why: str) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let Desk { core, trust, calls, lookups, .. } = move d
+    for c in move calls.into_values() {
+        let Call { req, back, body, .. } = move c
+        match move body { .Some(b) => { let _ = try core.submit_close(move b, .Abort, 0) }, .None => () }
+        answer(move back, .Err(closed(req.method, req.url, why)))
+    }
+    core.shutdown()
+    drop_trust(move trust)
+    for t in move lookups { std.sys.Thread.join(move t) }
+}
+
+/// Refuses all requests from now on.
+priv fn refuse_all(door: Door, why: str) {
+    let asks: Vec<Ask> = Vec.new_linear<Ask>()
+    Shared.with_mutex(door.post) { mut p => p.over = true; p.why = why.clone(); std.mem.swap(mut p.asks, mut asks) }
+    for a in move asks { refuse(move a, why) }
+}

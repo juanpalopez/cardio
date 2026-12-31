@@ -1,0 +1,354 @@
+/// Requests to servers that run on the same loop, on real sockets of this machine.
+namespace cardio.https
+
+/// A certificate authority of its own, valid until 2126.
+const CA: str = "-----BEGIN CERTIFICATE-----\nMIIBmTCCAT+gAwIBAgIUQ1x92OzwImA23Yrncv0MGqt6UVwwCgYIKoZIzj0EAwIw\nGTEXMBUGA1UEAwwOQ2FyZGlvIHRlc3QgQ0EwIBcNMjYxMjMxMTgwNjQwWhgPMjEy\nNjEyMDcxODA2NDBaMBkxFzAVBgNVBAMMDkNhcmRpbyB0ZXN0IENBMFkwEwYHKoZI\nzj0CAQYIKoZIzj0DAQcDQgAE/oaoyFqkdicoh8C5T+XdVddbe4Zd98E+hb+RnL/B\nsYUjMIPtMyo4ItSRKBDgQ9CeqtoMdo+U3BGH9A5tjR0KxqNjMGEwHQYDVR0OBBYE\nFKbJT/ZwI/mvNx8PowmkSPsE/bYdMB8GA1UdIwQYMBaAFKbJT/ZwI/mvNx8Powmk\nSPsE/bYdMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMAoGCCqGSM49\nBAMCA0gAMEUCIQDBPllSnZMTjCwfWKEjuir9ZpXMLLEXpwEPGmNlp0QOzgIgbMEm\nw50+xHVvtqH3m9IPCys6usYPgz4yMVZouARi4qs=\n-----END CERTIFICATE-----\n"
+
+/// Its certificate for `localhost`.
+const CERT: str = "-----BEGIN CERTIFICATE-----\nMIIBvjCCAWSgAwIBAgIUPEI0tnF0+2heX9MrvLrFWZXNQ5owCgYIKoZIzj0EAwIw\nGTEXMBUGA1UEAwwOQ2FyZGlvIHRlc3QgQ0EwIBcNMjYxMjMxMTgwNjQwWhgPMjEy\nNjEyMDcxODA2NDBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEG\nCCqGSM49AwEHA0IABGvdLUE++4EV4L1it4XsXZc1xU/65w5ZlvdYtK2I+qYSLGTS\nOmxasq8s5nO75DOMZ8dUJiRnoGEqk8y9991XkqijgYwwgYkwFAYDVR0RBA0wC4IJ\nbG9jYWxob3N0MAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQM\nMAoGCCsGAQUFBwMBMB0GA1UdDgQWBBQuRX0zVfV/6TwUeZUye8kVZRZ6uzAfBgNV\nHSMEGDAWgBSmyU/2cCP5rzcfD6MJpEj7BP22HTAKBggqhkjOPQQDAgNIADBFAiBJ\nIf4+GFTsNwdD73YCyXsZYn/otwGEqqWbBgY//3g/JAIhAMok/GqpqGZshsf0BADN\nu0j+yoIxdM+T4VuLr/fY19Bp\n-----END CERTIFICATE-----\n"
+
+/// The key to that. Nobody but these tests uses it.
+const KEY: str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBNeQ/SlOslc10BHV\nh2cEGtvE5NLl3Yq8ORTXWh9sQmmhRANCAARr3S1BPvuBFeC9YreF7F2XNcVP+ucO\nWZb3WLStiPqmEixk0jpsWrKvLOZzu+QzjGfHVCYkZ6BhKpPMvffdV5Ko\n-----END PRIVATE KEY-----\n"
+
+/// What the server saw: connections, those still open, and requests.
+@derive(Copy)
+struct Seen { made: u64, open: u64, asked: u64 }
+
+fn nobody() -> Shared<Mutex<Seen>> { Shared.new_mutex(Seen { made: 0, open: 0, asked: 0 }) }
+
+fn look(s: Shared<Mutex<Seen>>) -> (u64, u64, u64) { Shared.with_mutex(s) { mut s => (s.made, s.open, s.asked) } }
+
+/// Takes connections until it is cancelled.
+async fn site(l: cardio.Listener, seen: Shared<Mutex<Seen>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    defer Shared.release_mutex(move seen)
+    defer l.close(mut cx)
+    loop {
+        match await cardio.accept(l) { .Ok(c) => cx.spawn(talk(move c, seen.share())), .Err(_) => return }
+    }
+}
+
+/// Answers requests on one connection. What it does is in the path.
+async fn talk(c: cardio.Conn, seen: Shared<Mutex<Seen>>) needs { std.sys.Net, std.sys.Clock } {
+    defer Shared.release_mutex(move seen)
+    defer c.close(mut cx)
+    Shared.with_mutex(seen) { mut s => s.made += 1; s.open += 1 }
+    defer Shared.with_mutex(seen) { mut s => s.open -= 1 }
+    let buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    let turn: u64 = 0
+    loop {
+        let all: Option<(str, str)> = .None
+        while all.is_none() {
+            let got = await cardio.read(c, move buf, 65536) ?? return
+            if got.n == 0 { return }
+            buf = move got.buf
+            all = request_in(buf)
+        }
+        let (path, body) = all ?? return
+        buf.clear()
+        turn += 1
+        Shared.with_mutex(seen) { mut s => s.asked += 1 }
+        if path == "/cut" || (path == "/one-each" && turn > 1) { return }
+        // Silent until the client hangs up.
+        if path == "/late" { continue }
+        if path.starts_with("/nap") { await cardio.sleep(std.time.millis(300)) }
+        let text = answer_to(path, body)
+        buf.push_str(text)
+        buf = await cardio.write(c, move buf) ?? return
+        buf.clear()
+    }
+}
+
+/// The path and the body, once all of the request is there.
+fn request_in(b: std.bytes.Bytes) -> Option<(str, str)> {
+    let text = std.text.from_utf8_lossy(b.view_of())
+    let head = text.find("\r\n\r\n") ?? return .None
+    let body = text[head + 4..text.len()].clone()
+    let size: u64 = 0
+    let lines = text.split("\r\n")
+    for l in lines { if std.text.ascii_lower_str(l).starts_with("content-length:") { size = std.num.parse_u64(l[15..l.len()].trim()) ?? 0 } }
+    if body.len() < size { return .None }
+    let words = text.split(" ")
+    .Some((words[1].clone(), body))
+}
+
+const BIG: u64 = 300_000
+
+fn answer_to(path: str, body: str) -> str {
+    match path {
+        "/echo" => reply("200 OK", "x-kind: echo\r\n", body)
+        "/missing" => reply("404 Not Found", "", "nothing here")
+        "/moved" => reply("302 Found", "location: /echo\r\n", "")
+        "/big" => reply("200 OK", "", "ab".repeat(BIG / 2))
+        "/stall" => "HTTP/1.1 200 OK\r\ncontent-length: 10\r\n\r\nhalf"
+        _ => reply("200 OK", "", "you asked for $path")
+    }
+}
+
+fn reply(status: str, more: str, body: str) -> str { "HTTP/1.1 $status\r\n${more}content-length: ${body.len()}\r\n\r\n$body" }
+
+/// Lets requests go to this machine without TLS.
+fn local() -> http.ClientReactorConfig { http.ClientReactorConfig { allow_http: true, allow_private_ips: true } }
+
+fn why(r: Result<http.ClientResponse, http.ClientError>) -> str {
+    match r { .Ok(a) => "${a.status} ${std.text.from_utf8_lossy(a.body)}", .Err(.Request { kind, .. }) => "$kind", .Err(.Response { kind, .. }) => "$kind" }
+}
+
+/// Starts the server, and tells the story with this number to it.
+async fn tell(story: u64) -> Vec<str> needs { Web, std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError, cardio.Cancelled } {
+    let l: cardio.Listener = cardio.listen(std.sys.SocketAddr.localhost(0), mut cx)?
+    let base: str = "http://127.0.0.1:${l.port(cx) ?? 0}"
+    let seen: Shared<Mutex<Seen>> = nobody()
+    defer Shared.release_mutex(move seen)
+    cx.spawn(site(move l, seen.share()))
+    match story {
+        0 => await answers(base)
+        1 => await limits(base, seen.share())
+        2 => await connections(base, seen.share())
+        3 => await broken(base)
+        4 => await names(base)
+        5 => await crowd(base)?
+        _ => await slow_names(base)
+    }
+}
+
+async fn fetch(req: http.ClientRequest) -> str needs { Web } {
+    match await send(move req) { .Ok(a) => why(.Ok(a)), .Err(e) => why(.Err(e)) }
+}
+
+async fn answers(base: str) -> Vec<str> needs { Web } {
+    let log: Vec<str> = []
+    match await send(http.ClientRequest.post("$base/echo").with_text_body("a word")) {
+        .Ok(a) => log.push("${a.status} ${a.header("x-kind") ?? "?"} ${a.text() ?? "?"}")
+        .Err(e) => log.push(why(.Err(e)))
+    }
+    log.push(await fetch(http.ClientRequest.get("$base/missing")))
+    log.push(await fetch(http.ClientRequest.get("$base/moved")))
+    match await send(http.ClientRequest.get("$base/big")) { .Ok(a) => log.push("${a.body.len()}"), .Err(e) => log.push(why(.Err(e))) }
+    let big: str = await fetch(http.ClientRequest.get("$base/big").with_max_response_bytes(1000))
+    log.push(if big.starts_with("ResponseError.BodyTooLarge") { "too large" } else { big })
+    move log
+}
+
+async fn limits(base: str, seen: Shared<Mutex<Seen>>) -> Vec<str> needs { Web, std.sys.Clock } {
+    defer Shared.release_mutex(move seen)
+    let log: Vec<str> = []
+    log.push(await fetch(http.ClientRequest.get("$base/late").with_timeout(http.ClientTimeout { headers_ms: 50 })))
+    log.push(await fetch(http.ClientRequest.get("$base/stall").with_timeout(http.ClientTimeout { total_ms: 80 })))
+    log.push(await fetch(http.ClientRequest.get("$base/stall").with_timeout(http.ClientTimeout { idle_ms: 50 })))
+    // The client lets go of a request when its wait is cancelled, before the answer and in the middle of it.
+    for path in ["/late", "/stall"] {
+        log.push(await cardio.timeout(std.time.millis(80), fetch(http.ClientRequest.get("$base$path"))) ?? "given up")
+    }
+    log.push(await fetch(http.ClientRequest.get("$base/after")))
+    await cardio.sleep(std.time.millis(50))
+    let (made, open, asked) = look(seen)
+    log.push("$made connections for $asked requests, $open still open")
+    move log
+}
+
+async fn connections(base: str, seen: Shared<Mutex<Seen>>) -> Vec<str> needs { Web, std.sys.Clock } {
+    defer Shared.release_mutex(move seen)
+    let log: Vec<str> = []
+    for i in 0..5 { log.push(await fetch(http.ClientRequest.get("$base/$i"))) }
+    log.push("${look(seen).0} connection")
+    // The server closes a connection at its second request. A GET is sent again on a new one, a POST isn't.
+    log.push(await fetch(http.ClientRequest.get("$base/one-each")))
+    log.push("${look(seen).0} connections")
+    log.push(await fetch(http.ClientRequest.get("$base/one-each")))
+    let post: str = await fetch(http.ClientRequest.post("$base/one-each"))
+    log.push(if post.starts_with("200") { "sent again" } else { "failed" })
+    move log
+}
+
+async fn broken(base: str) -> Vec<str> needs { Web } {
+    let log: Vec<str> = []
+    log.push(await fetch(http.ClientRequest.get("$base/cut")))
+    log.push(await fetch(http.ClientRequest.get("http://127.0.0.1:1/")))
+    log.push(await fetch(http.ClientRequest.get("no url")))
+    move log
+}
+
+async fn names(base: str) -> Vec<str> needs { Web } {
+    let log: Vec<str> = []
+    let near: str = base.replace("127.0.0.1", "localhost")
+    log.push(await fetch(http.ClientRequest.get("$near/a")))
+    log.push(await fetch(http.ClientRequest.get("$near/b")))
+    log.push(await fetch(http.ClientRequest.get("http://nowhere.invalid/")))
+    move log
+}
+
+/// 200 requests at once, spread over all workers.
+async fn crowd(base: str) -> Vec<str> needs { Web, std.sys.Clock } fails { cardio.Cancelled } {
+    let all: Vec<cardio.Task<Fetch>> = []
+    let begin: u64 = std.sys.Clock.now()
+    for i in 0..200 { all.push(cx.spawn_on(cx.next_worker(), fetch(http.ClientRequest.get("$base/nap$i")))) }
+    let right: u64 = 0
+    let i: u64 = 0
+    for t in all { if await t? == "200 you asked for /nap$i" { right += 1 }; i += 1 }
+    let log: Vec<str> = ["$right right"]
+    log.push(if std.sys.Clock.now() - begin < 5_000_000_000 { "at once" } else { "one by one" })
+    move log
+}
+
+async fn slow_names(base: str) -> Vec<str> needs { Web, std.sys.Clock } {
+    let log: Vec<str> = []
+    let begin: u64 = std.sys.Clock.now()
+    let near: str = base.replace("127.0.0.1", "slow.test")
+    log.push(await fetch(http.ClientRequest.get("$near/a").with_timeout(http.ClientTimeout { connect_ms: 60 })))
+    log.push(await fetch(http.ClientRequest.get("$near/b").with_timeout(http.ClientTimeout { total_ms: 60 })))
+    log.push(await cardio.timeout(std.time.millis(20), fetch(http.ClientRequest.get("$near/c"))) ?? "given up")
+    // Both wait for the lookup that the first one began.
+    let (d, e) = await cardio.all(fetch(http.ClientRequest.get("$near/d")), fetch(http.ClientRequest.get("$near/e")))
+    log.push("$d, $e")
+    // This one needs no lookup.
+    log.push(await fetch(http.ClientRequest.get("$near/f").with_timeout(http.ClientTimeout { connect_ms: 60 })))
+    log.push(if std.sys.Clock.now() - begin < 700_000_000 { "one lookup" } else { "more lookups" })
+    move log
+}
+
+/// Names that end in `.test` are this machine, but it takes 400 ms to find that out.
+priv layer SlowDns: std.sys.Dns needs { std.sys.Clock } {
+    fn resolve(host: str) -> Vec<str> fails { std.sys.DnsError } {
+        std.sys.Clock.sleep(std.time.millis(400))
+        if host.ends_with(".test") { ["127.0.0.1"] } else { fail std.sys.DnsError.NotFound { host: host.clone() } }
+    }
+}
+
+/// What the client needs of this machine.
+priv layer Machine = { std.sys.Threads.Live, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live }
+
+test "answers come whole, whatever their status" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        assert cardio.run(tell(0))? == ["200 echo a word", "404 nothing here", "302 ", "300000", "too large"]
+    }
+}
+
+test "a request ends at its time limits, and when its wait is cancelled" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = cardio.run(tell(1))?
+        for (i, phase) in [(0u64, "Header"), (1, "Total"), (2, "Idle")] { assert log[i] == "RequestError.Timeout { phase: TimeoutPhase.$phase }" }
+        assert log[3..5] == ["given up", "given up"]
+        assert log[5..7] == ["200 you asked for /after", "6 connections for 6 requests, 1 still open"]
+    }
+}
+
+test "connections are kept for the next request" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = cardio.run(tell(2))?
+        for i in 0..5 { assert log[i] == "200 you asked for /$i" }
+        assert log[5..10] == ["1 connection", "200 you asked for /one-each", "2 connections", "200 you asked for /one-each", "failed"]
+    }
+}
+
+test "servers that hang up or aren't there are failures" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = cardio.run(tell(3))?
+        for (i, kind) in [(0u64, "BodyRead"), (1, "Connect"), (2, "InvalidUrl")] { assert log[i].starts_with("RequestError.$kind {") }
+    }
+}
+
+test "host names are looked up" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = cardio.run(tell(4))?
+        assert log[0] == "200 you asked for /a" && log[1] == "200 you asked for /b"
+        assert log[2].starts_with("RequestError.Dns { host: nowhere.invalid,")
+    }
+}
+
+test "a lookup counts for the time limits, and serves all who wait for it" {
+    provide { std.sys.Threads.Live, SlowDns, std.sys.TlsRoots.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = cardio.run(tell(6))?
+        assert log[0] == "RequestError.Timeout { phase: TimeoutPhase.Connect }"
+        assert log[1] == "RequestError.Timeout { phase: TimeoutPhase.Total }"
+        assert log[2..6] == ["given up", "200 you asked for /d, 200 you asked for /e", "200 you asked for /f", "one lookup"]
+    }
+}
+
+test "tasks of all workers can send" {
+    provide { Machine, std.tasks.PoolTasks, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        for n in [1u64, 4] { assert cardio.run_on(n, tell(5))? == ["200 right", "at once"] }
+    }
+}
+
+test "without a thread for the client, requests fail" {
+    provide { std.sys.Threads.Denied, std.sys.Dns.Live, std.sys.TlsRoots.Live, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Live, std.sys.Random.Live, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        assert cardio.run(fetch(http.ClientRequest.get("http://127.0.0.1:1/")))?.contains("no thread left")
+    }
+}
+
+// ---- TLS ----
+
+/// A server with [[CERT]] that takes one connection and answers one request.
+async fn secure_site(l: cardio.Listener) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
+    defer l.close(mut cx)
+    let c: cardio.Conn = await cardio.accept(l) ?? return
+    defer c.close(mut cx)
+    let t: tls.Conn = begin_tls() ?? return
+    defer tls.Tls.close(move t)
+    let rx: std.bytes.Bytes = std.bytes.Bytes.new()
+    let plain: std.bytes.Bytes = std.bytes.Bytes.new()
+    let ready: bool = false
+    while request_in(plain).is_none() {
+        let got = await cardio.read(c, move rx, 65536) ?? return
+        if got.n == 0 { return }
+        rx = move got.buf
+        let out: std.bytes.Bytes = std.bytes.Bytes.new()
+        if !ready { ready = shake(t, mut rx, mut out) ?? return }
+        while ready && (unseal(t, mut rx, mut plain, mut out) ?? false) { }
+        let _sent = await cardio.write(c, move out) ?? return
+    }
+    let tx: std.bytes.Bytes = std.bytes.Bytes.new()
+    assert (try seal(t, reply("200 OK", "", "a secret"), mut tx)) is .Ok(_)
+    let _sent = await cardio.write(c, move tx) ?? return
+    // Until the client hangs up.
+    while (await cardio.read(c, std.bytes.Bytes.new(), 100) ?? return).n > 0 { }
+}
+
+/// Its side of a new connection. A fixed seed is fine here: AWS-LC has its own.
+fn begin_tls() -> tls.Conn needs { tls.Tls } fails { tls.Error, tls.ServerConfigError } {
+    let s = tls.Tls.open_server(tls.ServerConfig { identities: [tls.ServerIdentity.from_pem(CERT, KEY, ["localhost"])?] })?
+    defer tls.Tls.close_server(move s)
+    tls.Tls.accept(s, [7; 32])?
+}
+
+/// Whether the handshake is done.
+fn shake(t: tls.Conn, mut rx: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> bool needs { tls.Tls } fails { tls.Error } {
+    rx.with_vec { mut r => tx.with_vec { mut w => tls.Tls.step(t, mut r, mut w)? is .ServerEstablished { .. } } }
+}
+
+/// Whether there may be more.
+fn unseal(t: tls.Conn, mut rx: std.bytes.Bytes, mut plain: std.bytes.Bytes, mut tx: std.bytes.Bytes) -> bool needs { tls.Tls } fails { tls.Error } {
+    let o = rx.with_vec { mut r => plain.with_vec { mut p => tx.with_vec { mut w => tls.Tls.open_record(t, mut r, mut p, mut w)? } } }
+    !(o is .NeedMore || o is .PeerClosed)
+}
+
+fn seal(t: tls.Conn, text: str, mut tx: std.bytes.Bytes) needs { tls.Tls } fails { tls.Error } {
+    tx.with_vec { mut w => tls.Tls.seal(t, std.bytes.of_str(text), mut w)? }
+}
+
+/// Asks a server of its own over HTTPS, by this name.
+async fn secret(host: str) -> str needs { Web, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } fails { std.sys.IoError } {
+    let l: cardio.Listener = cardio.listen(std.sys.SocketAddr.localhost(0), mut cx)?
+    let port: u16 = l.port(cx) ?? 0
+    cx.spawn(secure_site(move l))
+    await fetch(http.ClientRequest.get("https://$host:$port/"))
+}
+
+test "a server's certificate must be trusted and name it" {
+    let near = http.ClientReactorConfig { allow_private_ips: true }
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(near, .Some(tls.TrustStore.from_pem(CA)?)) } {
+        assert cardio.run(secret("localhost"))? == "200 a secret"
+        assert cardio.run(secret("127.0.0.1"))?.starts_with("RequestError.Tls { kind: TlsErrorKind.HostnameMismatch")
+    }
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(near, .None) } {
+        assert cardio.run(secret("localhost"))?.starts_with("RequestError.Tls { kind: TlsErrorKind.UnknownCa")
+    }
+}
+
+test "without other settings, requests go to public addresses over TLS only" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Live } {
+        assert cardio.run(fetch(http.ClientRequest.get("http://127.0.0.1:1/")))? == "RequestError.Insecure"
+        assert cardio.run(fetch(http.ClientRequest.get("https://127.0.0.1:1/")))?.starts_with("RequestError.PrivateAddress")
+        assert cardio.run(fetch(http.ClientRequest.get("https://localhost:1/")))?.starts_with("RequestError.PrivateAddress")
+    }
+}

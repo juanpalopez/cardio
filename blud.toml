@@ -7,7 +7,7 @@ logo = { light = "assets/mark-on-light.svg", dark = "assets/mark-on-dark.svg", t
 icon = "assets/icon.svg"
 image = "assets/social.png"
 css = "assets/style.css"
-exclude = ["await", "await.blood", "async.blood"] # the translator and the script that runs it: programs, of which blud would show all private functions. docs/await.md explains them
+exclude = ["await", "await.blood", "async.blood", "https"] # `https` has no page yet. The others are the translator and the script that runs it, programs: blud would show all their private functions. docs/await.md explains them
 links = [
   { text = "Get started", href = "docs/start.md" },
   { text = "Reference", href = "cardio" },

@@ -22,9 +22,10 @@ test "every piece of Blood code in the pages is in a program here" {
     }
 }
 
-test "the pages install the version in package.blood" {
+test "the pages and cardio.https use the version in package.blood" {
     provide { std.sys.SystemFs } {
         let version = std.sys.Fs.read_text("package.blood")?.split("version: \"")[1].split("\"")[0]
+        if !std.sys.Fs.read_text("https/package.blood")?.contains("tag: \"v$version\"") { std.test.fail_msg("https/package.blood doesn't use Cardio v$version") }
         let found: u64 = 0
         for page in PAGES {
             let parts = std.sys.Fs.read_text(page)?.split("blood pkg add ")

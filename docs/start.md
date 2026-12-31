@@ -8,10 +8,10 @@ order: 10
 
 ## Add Cardio
 
-In a Blood package (`blood new app` makes one), with Blood 0.0.25 to 0.0.28:
+In a Blood package (`blood new app` makes one), with Blood 0.0.25 to 0.0.29:
 
 ```sh
-blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net,Scheduler
+blood pkg add github:juanpalopez/cardio@v0.2.0 --caps Clock,Net,Scheduler
 ```
 
 This writes the version to `package.blood` and its exact commit to `package.lock`. To move to a newer version, run the command again with its tag; `blood pkg update` stays on the tag you chose. Until 1.0, a new middle number (0.1 to 0.2) can change the API.

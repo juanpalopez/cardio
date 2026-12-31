@@ -96,7 +96,7 @@ async fn ask(port: u16, message: str) -> str needs { std.sys.Net, std.sys.Poll, 
 
 ## Not there yet
 
-Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS.
+Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS. For HTTPS requests to other servers there is a separate package, [`cardio.https`](https://github.com/juanpalopez/cardio/tree/main/https), for Blood 0.0.28 or newer. It has no page here yet.
 
 ## With step functions
 
@@ -161,6 +161,6 @@ And `cancel` gives back the wait, then the connection:
 
 The example uses all CPUs: `Accept` gives each new connection to the next worker, as [Several CPUs](workers.md#connections) shows.
 
-Don't put a plain value beside a read or write in a task state. With `Write { c: cardio.Conn, w: cardio.Write, done: bool }`, Blood 0.0.26 copies the whole buffer whenever the state is taken apart. Nothing breaks, but it is slower. Put everything in one struct, as `Server` above, and give the state only that: `Write { s: Sending }`, with `linear struct Sending { c: cardio.Conn, w: cardio.Write, done: bool }`.
+Don't put a plain value beside a read or write in a task state. With `Write { c: cardio.Conn, w: cardio.Write, done: bool }`, Blood copies the whole buffer: three times for each message in an echo server, and still once since Blood 0.0.29. Nothing breaks, but it is slower. Put everything in one struct, as `Server` above, and give the state only that: `Write { s: Sending }`, with `linear struct Sending { c: cardio.Conn, w: cardio.Write, done: bool }`.
 
 Next: [Channels](channels.md)

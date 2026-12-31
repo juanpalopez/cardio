@@ -82,12 +82,17 @@ const CARDIO: [str; 72] = [
     "pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd",
 ]
 
-/// Cardio's functions.
+/// The functions of the package `cardio.https`, compared with `https/https.blood`.
+const HTTPS: [str; 3] = [
+    "pub fn send(move req: http.ClientRequest) -> Send",
+    "pub fn send_step<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>) -> cardio.Step<Send, http.ClientResponse> needs { Web } fails { http.ClientError }",
+    "pub fn send_cancel<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>)",
+]
+
+/// Cardio's functions, also those of its other packages.
 pub fn cardio_sigs() -> Vec<Sig> {
     let out: Vec<Sig> = []
-    let lines: Vec<str> = []
-    for l in CARDIO { lines.push(l.clone()) }
-    signatures(lines, "cardio.", mut out)
+    for (space, headers) in [("cardio.", std.slice.to_vec(CARDIO)), ("cardio.https.", std.slice.to_vec(HTTPS))] { signatures(headers, space, mut out) }
     out
 }
 
