@@ -23,7 +23,7 @@ Cardio needs `Clock` for timers, `Net` for sockets and the kernel's poller, and 
 Blood itself has no `async` and `await`. Cardio comes with a translator that turns them into plain Blood. Run this in your package, once, and commit the file that it adds:
 
 ```sh
-cat "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/async.blood" > async.blood
+install -m 644 "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/async.blood" .
 ```
 
 `async.blood` is a short script that runs the translator of the Cardio version in `package.lock`, so it stays right when you update Cardio. Other computers and CI need only Blood: the first run fetches Cardio if needed and builds the translator, which takes a few seconds, and later runs start at once.

@@ -17,7 +17,7 @@ blood pkg add github:juanpalopez/cardio@v0.1.0 --caps Clock,Net,Scheduler
 It comes with a translator that gives Blood `async` and `await`. Nothing has to be installed for it: copy one small file, `async.blood`, into your package and commit it:
 
 ```sh
-cat "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/async.blood" > async.blood
+install -m 644 "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/async.blood" .
 ```
 
 ## Write tasks with `await`

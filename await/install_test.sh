@@ -25,7 +25,7 @@ blood pkg add "file://$here" --rev "$commit" --name cardio --caps Clock,Net,Sche
 rm main.blood
 cp "$here/examples/greet/main.ablood" .
 # The command from README.md.
-eval "$(grep '/async.blood" > async.blood$' "$here/README.md")"
+eval "$(grep '/async.blood" .$' "$here/README.md")"
 greets() {
     out=$("$@" 2> "$tmp/errors") || { cat "$tmp/errors"; echo "failed: $*"; exit 1; }
     [ "$out" = "hello, blood, hello, cardio" ] || { echo "wrong output: $out"; exit 1; }

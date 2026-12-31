@@ -3,7 +3,7 @@ title = "Cardio"
 description = "An async runtime for Blood: tasks, timers, TCP, channels and blocking work, with thousands of waiting tasks per thread, on one CPU or all."
 url = "https://cardio.bloodpkgs.org"
 branch = "main"
-exclude = ["await"] # the translator, a program: blud would show all its private functions. docs/await.md explains it
+exclude = ["await", "await.blood", "async.blood"] # the translator and the script that runs it: programs, of which blud would show all private functions. docs/await.md explains them
 links = [
   { text = "Get started", href = "docs/start.md" },
   { text = "Reference", href = "cardio" },
