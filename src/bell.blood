@@ -18,7 +18,7 @@ priv struct Letters {
 }
 
 /// A loop as others see it. `run` is the number that its tasks' IDs carry. Neither this nor [[Team]] says
-/// `linear`, though their parts are: Blood 0.0.26 doesn't let threads share a struct that says so.
+/// `linear`, though their parts are: Blood doesn't let threads share a struct that says so.
 priv struct Peer { run: u32, letters: Shared<Mutex<Letters>>, waker: std.sys.Waker }
 
 /// The loops of one [[run]] or [[run_on]]. `quiet` counts those that are. When all are, no letter is on

@@ -131,7 +131,7 @@ fn cancel(move job: Job, mut cx: cardio.Cx<Job, str>) {
 `either_step` and `either_cancel` give the inner `any` the usual shape, so that `timeout_step` can take them by name.
 
 - **Generic functions need their types** when passed by name: write `cardio.join_step<Job, str>`, or a closure.
-- **A step function can't hand itself on** to one of these: Blood 0.0.26 doesn't link it.
+- **A step function can hand itself on** to one of these only from Blood 0.0.27 on. Older versions don't link it.
 - A task can hold several waits at once.
 
 Next: [Network](network.md)

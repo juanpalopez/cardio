@@ -1,10 +1,12 @@
 # cardio
 
+![Cardio: an async runtime for Blood. 100,000 tasks on one thread.](assets/banner.png)
+
 [![BloodPulse: juanpalopez/cardio](https://bloodpulse.dev/api/badge/juanpalopez/cardio.svg)](https://bloodpulse.dev/p/juanpalopez/cardio)
 
 An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks, and a program can use all CPUs. In `examples/timers`, 100,000 tasks sleep at once on one thread with 22 MB.
 
-Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Works with Blood 0.0.25 to 0.0.28.
+Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Works with Blood 0.0.25 to 0.0.29.
 
 ## Install
 

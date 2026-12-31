@@ -178,7 +178,7 @@ The main task steps the joins one after another. It doesn't matter which worker 
 - **Before a step answers `.Wait`, something must be able to bring its task back.** Cardio's own waits take care of that. For anything else, see [Wake](tasks.md#wake).
 - **To let others run in the middle of long work**, call `cx.wake(cx.me())` and answer `.Wait`.
 - **Cancelling a task calls your `cancel` function** with its state, instead of its next step. Don't start tasks there: they are cancelled in turn, so one that always starts another never lets `run` return.
-- **Keep a task's state in one struct**, as `Collected` above. When an enum case holds a list or buffer beside a wait, Blood 0.0.26 copies the list at every step.
+- **Keep a task's state in one struct**, as `Collected` above. When an enum case holds a list or buffer beside a wait, Blood can copy the list at every step.
 - **The step and cancel closures given to `run` can't both change the same local.** Share it in a `Shared` mutex if they must.
 
 ## The other pages with step functions

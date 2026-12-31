@@ -3,6 +3,10 @@ title = "Cardio"
 description = "An async runtime for Blood: tasks, timers, TCP, channels and blocking work, with thousands of waiting tasks per thread, on one CPU or all."
 url = "https://cardio.bloodpkgs.org"
 branch = "main"
+logo = { light = "assets/mark-on-light.svg", dark = "assets/mark-on-dark.svg", text = "Cardio" }
+icon = "assets/icon.svg"
+image = "assets/social.png"
+css = "assets/style.css"
 exclude = ["await", "https"] # `https` has no page yet. `await` is the translator, a program: blud would show all its private functions. docs/await.md explains it
 links = [
   { text = "Get started", href = "docs/start.md" },
@@ -14,3 +18,14 @@ notes = """
 Use Cardio when a Blood program must wait for many things at once, such as timers, TCP connections, channels and work on other threads. `cardio.run` uses one CPU, `cardio.run_on` several.
 Blood has no async/await, so tasks are step functions. A translator, cardio-await, writes them, their enum and `main` from `async fn`, `cx.spawn` and `await`: see "Writing tasks with await". Read "Getting started" first: it has the install command and a whole program. "Coming from Tokio" maps Tokio's calls to Cardio's.
 """
+
+[theme]
+accent = { light = "#B8152D", dark = "#FF4F63" }
+radius = "none"
+
+[footer]
+text = "MIT licensed. Not part of the Blood project."
+links = [
+  { text = "Source", href = "https://github.com/juanpalopez/cardio" },
+  { text = "Report a problem", href = "https://github.com/juanpalopez/cardio/issues" },
+]
