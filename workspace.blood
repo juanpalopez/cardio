@@ -1,4 +1,4 @@
 Workspace {
     members: [".", "await", "await/tests/*", "examples/*", "tests/*"]
-    toolchain: "0.0.26" // move it when Cardio follows a new Blood release; test.yml lists the older ones that work too
+    toolchain: "0.0.28" // move it when Cardio follows a new Blood release; test.yml lists the older ones that work too
 }

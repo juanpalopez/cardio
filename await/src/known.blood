@@ -123,7 +123,8 @@ pub fn signatures(lines: Vec<str>, space: str, mut out: Vec<Sig>) {
         // A header may span lines.
         while depth_change(l[0..find_top(l, "{", 0) ?? l.len()].clone(), true) > 0 && i < lines.len() { l = "$l ${lines[i].trim()}"; i += 1 }
         if signature(l, waits, space) is .Some(s) {
-            for old in [s.name.clone(), "${s.name}_step", "${s.name}_cancel"] { if waits || old == s.name { out = out.filter({ o => o.name != old }) } }
+            // `filter` copies the whole list, so only when there is something to drop.
+            for old in [s.name.clone(), "${s.name}_step", "${s.name}_cancel"] { if (waits || old == s.name) && out.any({ o => o.name == old }) { out = out.filter({ o => o.name != old }) } }
             if waits {
                 // What the translator will write for it.
                 let state = type_name(s.name)
