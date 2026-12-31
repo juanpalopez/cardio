@@ -88,6 +88,8 @@ The site is made from this README, `docs/` and the `///` comments by [blud](http
 
 The `await` translator is in `await/`. After a change to the translator or to an `.ablood` file, run `await/update.sh`. `cardio-await` in the top folder is the command that users install; `await/install_test.sh` tries it in a new package. When Cardio gets a new function or wait, add its header to `await/src/known.blood`. A test fails when either is forgotten.
 
-`blood test` runs all tests. The programs in the docs live in `examples/`: those with step functions in `steps`, those with `await` in the other folders; change a page and its program together, or a test fails.
+`https/` is a package of its own, `cardio.https`, so that Cardio itself depends on nothing. It isn't in the workspace, because it needs more rights than Cardio has. `sh https/test.sh` checks, tests and lints it with the Cardio beside it, on the Blood that `workspace.blood` names; it doesn't work on the oldest one.
 
-To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` lines (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.
+`blood test` runs all other tests. The programs in the docs live in `examples/`: those with step functions in `steps`, those with `await` in the other folders; change a page and its program together, or a test fails.
+
+To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` lines, and the `tag` in `https/package.blood` (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.

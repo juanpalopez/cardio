@@ -1,0 +1,199 @@
+/// HTTPS requests that tasks can wait for.
+///
+/// [[Live]] runs Blood's own HTTP client on one more thread. Tasks hand it requests with [[send]], and all
+/// others go on while one waits for its answer.
+namespace cardio.https
+
+/// The client that [[send]] uses.
+pub shareable service Web {
+    /// The way to it, for [[send_step]].
+    fn door() -> Door;
+}
+
+/// Sends for as long as it is provided, outside `cardio.run`. The client works on one thread, whatever the
+/// number of requests, keeps connections for the next request to the same server, and trusts the certificates
+/// that the system trusts.
+///
+/// At the end it closes its connections, and waits for lookups of host names that still go on.
+pub layer Live: Web needs { tls.awslc.Sys, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let c: Client = start_usual()
+    defer stop(move c)
+    fn door() -> Door { c.door.share() }
+}
+
+/// [[Live]] with other settings. With `roots`, it trusts only certificates that come from those.
+pub layer Custom(config: http.ClientReactorConfig, move roots: Option<tls.TrustStore>): Web needs { tls.awslc.Sys, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let c: Client = start(config, move roots)
+    defer stop(move c)
+    fn door() -> Door { c.door.share() }
+}
+
+/// A client's thread, and the way to it.
+priv struct Client { door: Door, thread: Mutex<Option<std.sys.Thread<()>>> }
+
+/// What the thread gets.
+priv struct Start { door: Door, config: http.ClientReactorConfig, roots: Option<Shared<tls.TrustStore>> }
+
+priv fn start_usual() -> Client needs { tls.awslc.Sys, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } { start(http.ClientReactorConfig {}, .None) }
+
+priv fn start(config: http.ClientReactorConfig, move roots: Option<tls.TrustStore>) -> Client
+    needs { tls.awslc.Sys, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let door = Door { post: Shared.new_mutex<Post>(Post { asks: Vec.new_linear<Ask>(), gone: [], found: [], next: 0, bell: .None, rung: false, over: false, why: "" }) }
+    let trust: Option<Shared<tls.TrustStore>> = match move roots { .Some(r) => .Some(Shared.new(move r)), .None => .None }
+    let s = Start { door: door.share(), config, roots: move trust }
+    let thread: Option<std.sys.Thread<()>> = match move std.sys.Thread.spawn(move s, std.sys.Thread.Options { name: .Some("cardio-https") }, { move s => begin(move s) }) {
+        .Ok(t) => .Some(move t)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Start { door: its, roots, .. } = move arg
+            its.release()
+            drop_trust(move roots)
+            refuse_all(door, "the system has no thread left")
+            .None
+        }
+    }
+    Client { door: move door, thread: Mutex.new(move thread) }
+}
+
+priv fn begin(move s: Start) needs { tls.awslc.Sys, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    let Start { door, config, roots } = move s
+    provide { tls.awslc.Live } { serve(door, config, move roots) }
+    door.release()
+}
+
+priv fn stop(move c: Client) {
+    let Client { door, thread } = move c
+    Shared.with_mutex(door.post) { mut p => p.over = true; ring(mut p) }
+    match move Mutex.into_inner(move thread) { .Some(t) => std.sys.Thread.join(move t), .None => () }
+    door.release()
+}
+
+priv fn drop_trust(move t: Option<Shared<tls.TrustStore>>) { match move t { .Some(t) => Shared.release(move t), .None => () } }
+
+/// The way to a client.
+pub struct Door { priv post: Shared<Mutex<Post>> }
+
+/// What tasks and lookups leave for the client's thread. `bell` is there while that thread listens.
+priv linear struct Post { asks: Vec<Ask>, gone: Vec<u64>, found: Vec<Found>, next: u64, bell: Option<std.sys.Waker>, rung: bool, over: bool, why: str }
+
+/// A request on its way to the client's thread.
+priv linear struct Ask { id: u64, req: http.ClientRequest, back: cardio.ThreadSender<Reply> }
+
+/// What a request came to.
+priv struct Reply { it: Result<http.ClientResponse, http.ClientError> }
+
+/// What a lookup of a host name found.
+priv struct Found { host: str, addrs: Result<Vec<str>, str> }
+
+fn Door.share(d: Door) -> Door { Door { post: d.post.share() } }
+
+fn Door.release(move d: Door) {
+    let Door { post } = move d
+    Shared.release_mutex_with(move post) { move p =>
+        let Post { asks, bell, .. } = move p
+        for a in move asks { let Ask { back, .. } = move a; back.close() }
+        match move bell { .Some(w) => w.release(), .None => () }
+    }
+}
+
+/// Tells the client's thread to look, once until it has. Under the lock.
+priv fn ring(mut p: Post) {
+    if p.rung { return }
+    if p.bell is .Some(w) { w.wake(); p.rung = true }
+}
+
+// ---- for tasks ----
+
+/// A wait for the answer to a request.
+pub linear struct Send { priv at: Stage }
+priv enum Stage {
+    New(http.ClientRequest)
+    Sent { door: Door, id: u64, rx: cardio.Receiver<Reply>, wait: cardio.Recv<Reply> }
+}
+
+/// Sends a request, and waits for the whole answer. A status such as 404 is an answer, not a failure, and a
+/// redirect isn't followed. The time limits and the size limit are those of the request.
+///
+/// When the wait is cancelled, the request is given up and its connection closed. The server may have
+/// seen it by then.
+pub fn send(move req: http.ClientRequest) -> Send { Send { at: .New(move req) } }
+
+pub fn send_step<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>) -> cardio.Step<Send, http.ClientResponse> needs { Web } fails { http.ClientError } {
+    let Send { at } = move s
+    match move at {
+        .New(req) => {
+            let (method, url) = (req.method, req.url.clone())
+            let (tx, rx) = cardio.channel<Reply>(1)
+            let back = try tx.to_thread(mut cx)
+            tx.close(mut cx)
+            match move back {
+                .Ok(back) => {
+                    let door = Web.door()
+                    let id = post(door, move req, move back)
+                    let wait = cardio.recv(rx)
+                    go_on(move door, id, move rx, move wait, mut cx)?
+                }
+                .Err(e) => {
+                    rx.close(mut cx)
+                    fail .Request { method, url, kind: .Transport { detail: "no way back from the client's thread: $e" } }
+                }
+            }
+        }
+        .Sent { door, id, rx, wait } => go_on(move door, id, move rx, move wait, mut cx)?
+    }
+}
+
+priv fn go_on<S: ?Discard, R>(move door: Door, id: u64, move rx: cardio.Receiver<Reply>, move wait: cardio.Recv<Reply>, mut cx: cardio.Cx<S, R>) -> cardio.Step<Send, http.ClientResponse> fails { http.ClientError } {
+    match cardio.recv_step(move wait, mut cx) {
+        .Wait(wait) => .Wait(Send { at: .Sent { door: move door, id, rx: move rx, wait: move wait } })
+        .Done(got) => {
+            rx.close(mut cx)
+            door.release()
+            // The client's thread answers every request before it lets go of it.
+            match got { .Some(r) => .Done(r.it?), .None => fail closed(.Get, "", "") }
+        }
+    }
+}
+
+pub fn send_cancel<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>) {
+    let Send { at } = move s
+    match move at {
+        .New(_) => ()
+        .Sent { door, id, rx, wait } => {
+            cardio.recv_cancel(move wait, mut cx)
+            rx.close(mut cx)
+            Shared.with_mutex(door.post) { mut p => if id != 0 && !p.over { p.gone.push(id); ring(mut p) } }
+            door.release()
+        }
+    }
+}
+
+/// Leaves a request for the client's thread, or answers it when that is over.
+priv fn post(door: Door, move req: http.ClientRequest, move back: cardio.ThreadSender<Reply>) -> u64 {
+    let hold: Option<Ask> = .Some(Ask { id: 0, req: move req, back: move back })
+    let (id, why) = Shared.with_mutex(door.post) { mut p =>
+        if p.over { return (0u64, p.why.clone()) }
+        p.next += 1
+        match move std.mem.replace(mut hold, Option.None) {
+            .Some(a) => { let Ask { req, back, .. } = move a; p.asks.push_linear(Ask { id: p.next, req: move req, back: move back }) }
+            .None => ()
+        }
+        ring(mut p)
+        (p.next, "")
+    }
+    match move hold { .Some(a) => refuse(move a, why), .None => () }
+    id
+}
+
+priv fn refuse(move a: Ask, why: str) {
+    let Ask { req, back, .. } = move a
+    answer(move back, .Err(closed(req.method, req.url, why)))
+}
+
+priv fn answer(move back: cardio.ThreadSender<Reply>, move it: Result<http.ClientResponse, http.ClientError>) { let _ = back.send(Reply { it: move it }); back.close() }
+
+/// What a request gets once the client is over, or that it broke because of `why`.
+priv fn closed(method: http.Method, url: str, why: str) -> http.ClientError {
+    .Request { method, url: url.clone(), kind: if why.is_empty() { .Cancelled } else { .Transport { detail: "the client stopped: $why" } } }
+}
+
