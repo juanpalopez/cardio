@@ -133,18 +133,20 @@ test "the translator knows every function of Cardio" {
     provide { std.sys.SystemFs } {
         let known = cardio_sigs()
         let found: u64 = 0
-        for f in std.sys.Fs.list("src")? {
+        let files: Vec<(str, str)> = [("https/https.blood", "cardio.https.")]
+        for f in std.sys.Fs.list("src")? { files.push(("src/${f.name}", "cardio.")) }
+        for (file, space) in files {
             // `run` starts a loop, and `step` holds what translated code calls.
-            if f.name.ends_with("_tests.blood") || f.name == "run.blood" || f.name == "step.blood" { continue }
+            if file.ends_with("_tests.blood") || file == "src/run.blood" || file == "src/step.blood" { continue }
             let real: Vec<Sig> = []
-            signatures(std.sys.Fs.read_text("src/${f.name}")?.split("\n").filter({ l => !l.starts_with("fn ") && !l.starts_with("priv ") }), "cardio.", mut real)
+            signatures(std.sys.Fs.read_text(file)?.split("\n").filter({ l => !l.starts_with("fn ") && !l.starts_with("priv ") }), space, mut real)
             for r in real {
                 // They take functions, or their steps do, which `await` has no way to write.
                 if r.name.starts_with("cardio.blocking") || r.name.starts_with("cardio.Job.") || r.name.starts_with("cardio.Workers.") || r.name == "cardio.run_on" || r.name == "cardio.team" { continue }
                 if ["timeout", "any", "all", "any_of", "all_of"].any({ w => r.name == "cardio.$w" || r.name == "cardio.${w}_step" || r.name == "cardio.${w}_cancel" }) { continue }
                 let same = false
                 for k in known { if show(k) == show(r) { same = true } }
-                if !same { std.test.fail_msg("add the header of `${r.name}` in src/${f.name} to CARDIO in await/src/known.blood") }
+                if !same { std.test.fail_msg("add the header of `${r.name}` in $file to await/src/known.blood") }
                 found += 1
             }
         }

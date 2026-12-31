@@ -46,6 +46,10 @@ jobs:
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
         run: blood lint
 
+      - name: Test cardio.https
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: sh https/test.sh
+
       - name: Install cardio-await as a user does
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
         run: sh await/install_test.sh
@@ -96,6 +100,10 @@ jobs:
 
       - name: Test
         run: blood test --timeout 20
+
+      - name: Test cardio.https
+        if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
+        run: sh https/test.sh
 
       - name: Install cardio-await as a user does
         if: ${{ !cancelled() && steps.blood.outcome == 'success' }}
