@@ -30,7 +30,7 @@ cat "$(blood pkg info cardio | sed -n 's/^ *cached: //p')/async.blood" > async.b
 
 `blood` also reads `async.blood` as a part of your package. That is a problem in two cases: when your `package.blood` lists `caps`, and when other packages depend on yours. Then add this line to `package.blood`, which keeps it out:
 
-```blood
+```text
     unloaded: ["async.blood"]
 ```
 
