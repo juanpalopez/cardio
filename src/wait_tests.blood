@@ -102,7 +102,7 @@ fn mix_cancel<W: std.Storable + ?Discard>(move m: Mix<W>, mut cx: cardio.Cx<Job,
     }
 }
 
-// Blood 0.0.26 can't link a function that hands itself on as a callback, so each level has its own.
+// Before 0.0.27, Blood can't link a function that hands itself on as a callback, so each level has its own.
 fn one_step(move m: Mix<Probe>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Mix<Probe>, u64> needs { std.sys.Clock } fails { Broke, cardio.TimedOut } { mix_step(move m, mut cx, probe_step<Job, str>, probe_cancel<Job, str>, probe_step<Job, str>, probe_cancel<Job, str>)? }
 fn one_cancel(move m: Mix<Probe>, mut cx: cardio.Cx<Job, str>) needs { std.sys.Clock } { mix_cancel(move m, mut cx, probe_cancel<Job, str>, probe_cancel<Job, str>) }
 fn two_step(move m: Mix<Mix<Probe>>, mut cx: cardio.Cx<Job, str>) -> cardio.Step<Mix<Mix<Probe>>, u64> needs { std.sys.Clock } fails { Broke, cardio.TimedOut } { mix_step(move m, mut cx, one_step, one_cancel, one_step, one_cancel)? }
