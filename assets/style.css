@@ -1,0 +1,23 @@
+/* The look of the documentation site, on top of blud's own: black, red and rough edges, as on blood-lang.org.
+   docs/build.sh puts the fonts beside it. */
+@font-face{font-family:Anton;src:url(../fonts/anton.woff2) format("woff2");font-display:swap}
+@font-face{font-family:OpenMono;src:url(../fonts/openmono-400.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:OpenMono;src:url(../fonts/openmono-700.woff2) format("woff2");font-weight:700;font-display:swap}
+
+:root{--font-mono:OpenMono,ui-monospace,Menlo,monospace;--red:#DC1F3A;--ring:#DC1F3A}
+:root[data-theme="dark"]{--background:#0A0A0A;--foreground:#FFF3EC;--border:#2B2826;--card:#131211;--card-foreground:#FFF3EC;--muted:#131211;--muted-foreground:#A29A96;--accent:#1E1B1A;--accent-foreground:#FFF3EC;--popover:#131211;--popover-foreground:#FFF3EC}
+
+.top .brand{font:400 1.5rem/1 Anton,Impact,"Arial Narrow",sans-serif;letter-spacing:.01em;text-transform:uppercase;color:var(--red)}
+.top .brand .version{font-family:var(--font-mono);text-transform:none;letter-spacing:0}
+main h1,main h2{font-family:Anton,Impact,"Arial Narrow",sans-serif;font-weight:400;letter-spacing:.005em}
+main h1{font-size:clamp(2.5rem,5vw,3.75rem);line-height:1.1}
+main h2{font-size:1.75rem;line-height:1.2}
+main :is(h1,h2) code{font:inherit;padding:0;background:none;border:0}
+
+/* The page you are on has the rough red line that marks a tab on blood-lang.org. */
+.side a[aria-current="page"]{position:relative;background:none;color:var(--foreground);font-weight:600}
+.side a[aria-current="page"]::after{content:"";position:absolute;left:.5rem;width:2.5rem;bottom:0;height:4px;background:var(--red);clip-path:polygon(0 25%,12% 0,31% 22%,47% 5%,68% 28%,86% 8%,100% 30%,99% 82%,81% 100%,60% 78%,42% 96%,22% 75%,6% 100%)}
+
+/* The start page opens with the banner, which already has the name. */
+main h1:has(+ p > img[src$="assets/banner.png"]){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+@media (max-width:30rem){.top .brand .version{display:none}}
