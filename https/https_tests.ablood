@@ -10,11 +10,11 @@ const CERT: str = "-----BEGIN CERTIFICATE-----\nMIIBvjCCAWSgAwIBAgIUPEI0tnF0+2he
 /// The key to that. Nobody but these tests uses it.
 const KEY: str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBNeQ/SlOslc10BHV\nh2cEGtvE5NLl3Yq8ORTXWh9sQmmhRANCAARr3S1BPvuBFeC9YreF7F2XNcVP+ucO\nWZb3WLStiPqmEixk0jpsWrKvLOZzu+QzjGfHVCYkZ6BhKpPMvffdV5Ko\n-----END PRIVATE KEY-----\n"
 
-/// What the server saw: connections, those still open, and requests.
+/// What the server saw: connections, those still open, requests, and how much of `/flood` it got rid of.
 @derive(Copy)
-struct Seen { made: u64, open: u64, asked: u64 }
+struct Seen { made: u64, open: u64, asked: u64, sent: u64 }
 
-fn nobody() -> Shared<Mutex<Seen>> { Shared.new_mutex(Seen { made: 0, open: 0, asked: 0 }) }
+fn nobody() -> Shared<Mutex<Seen>> { Shared.new_mutex(Seen { made: 0, open: 0, asked: 0, sent: 0 }) }
 
 fn look(s: Shared<Mutex<Seen>>) -> (u64, u64, u64) { Shared.with_mutex(s) { mut s => (s.made, s.open, s.asked) } }
 
@@ -51,12 +51,38 @@ async fn talk(c: cardio.Conn, seen: Shared<Mutex<Seen>>) needs { std.sys.Net, st
         // Silent until the client hangs up.
         if path == "/late" { continue }
         if path.starts_with("/nap") { await cardio.sleep(std.time.millis(300)) }
+        if path == "/drip" || path == "/flood" {
+            let drip: bool = path == "/drip"
+            let times: u64 = if drip { 5 } else { BLOCKS }
+            buf.push_str(if drip { "HTTP/1.1 200 OK\r\nx-kind: drip\r\ntransfer-encoding: chunked\r\n\r\n" } else { "HTTP/1.1 200 OK\r\ncontent-length: ${BLOCK * BLOCKS}\r\n\r\n" })
+            for i in 0..times {
+                buf.push_str(if drip { "5\r\nword$i\r\n" } else { "x".repeat(BLOCK) })
+                buf = await cardio.write(c, move buf) ?? return
+                buf.clear()
+                Shared.with_mutex(seen) { mut s => s.sent += BLOCK }
+                if drip { await cardio.sleep(std.time.millis(30)) }
+            }
+            if drip { buf.push_str("0\r\n\r\n") }
+            buf = await cardio.write(c, move buf) ?? return
+            buf.clear()
+            continue
+        }
+        if path == "/torn" {
+            buf.push_str(answer_to("/stall", ""))
+            let _sent = await cardio.write(c, move buf) ?? return
+            return
+        }
         let text = answer_to(path, body)
         buf.push_str(text)
         buf = await cardio.write(c, move buf) ?? return
         buf.clear()
     }
 }
+
+/// `/flood` is 40 MB, in this many blocks. `/drip` is five words, one each 30 ms.
+const BLOCK: u64 = 65536
+
+const BLOCKS: u64 = 640
 
 /// The path and the body, once all of the request is there.
 fn request_in(b: std.bytes.Bytes) -> Option<(str, str)> {
@@ -107,6 +133,9 @@ async fn tell(story: u64) -> Vec<str> needs { Web, std.sys.Net, std.sys.Poll, st
         3 => await broken(base)
         4 => await names(base)
         5 => await crowd(base)?
+        7 => await pieces(base, seen.share())
+        8 => await slow_reader(base, seen.share())
+        9 => await broken_off(base, seen.share())
         _ => await slow_names(base)
     }
 }
@@ -177,6 +206,96 @@ async fn names(base: str) -> Vec<str> needs { Web } {
     move log
 }
 
+fn text_of(r: Result<Option<Vec<u8>>, http.ClientError>) -> str {
+    match r { .Ok(.Some(b)) => std.text.from_utf8_lossy(b), .Ok(.None) => "end", .Err(e) => why(.Err(e.clone())) }
+}
+
+/// Every piece of an answer until its end or a failure, and what comes after that.
+async fn read_all(req: http.ClientRequest) -> Vec<str> needs { Web } {
+    let log: Vec<str> = []
+    let a: Answer = match await open(move req) { .Ok(a) => move a, .Err(e) => { log.push(why(.Err(e))); return move log } }
+    defer a.close(mut cx)
+    log.push("${a.status} ${a.headers.get("x-kind") ?? "?"}")
+    loop {
+        match await next(a) {
+            .Ok(.Some(b)) => log.push(std.text.from_utf8_lossy(b))
+            .Ok(.None) => { log.push("end"); break }
+            .Err(e) => { log.push(why(.Err(e))); break }
+        }
+    }
+    match await next(a) { .Ok(p) => log.push(text_of(.Ok(p))), .Err(e) => log.push(why(.Err(e))) }
+    move log
+}
+
+async fn pieces(base: str, seen: Shared<Mutex<Seen>>) -> Vec<str> needs { Web, std.sys.Clock } {
+    defer Shared.release_mutex(move seen)
+    let log: Vec<str> = await read_all(http.ClientRequest.get("$base/drip"))
+    let empty: Vec<str> = await read_all(http.ClientRequest.get("$base/moved"))
+    for x in empty { log.push(x.clone()) }
+    // The wait for a piece may be given up, and nothing is lost.
+    let a: Answer = match await open(http.ClientRequest.get("$base/drip")) { .Ok(a) => move a, .Err(e) => { log.push(why(.Err(e))); return move log } }
+    defer a.close(mut cx)
+    let all: str = ""
+    let missed: u64 = 0
+    loop {
+        // A piece is never empty.
+        match await cardio.timeout(std.time.millis(10), next(a)) ?? .Some([]) {
+            .Some(b) => { if b.is_empty() { missed += 1 } else { all.push(std.text.from_utf8_lossy(b)) } }
+            .None => break
+        }
+    }
+    log.push(all)
+    log.push(if missed > 4 { "missed some" } else { "missed $missed" })
+    log.push("${look(seen).0} connection")
+    move log
+}
+
+/// The server has to wait while nobody takes the pieces.
+async fn slow_reader(base: str, seen: Shared<Mutex<Seen>>) -> Vec<str> needs { Web, std.sys.Clock } {
+    defer Shared.release_mutex(move seen)
+    let log: Vec<str> = []
+    let a: Answer = match await open(http.ClientRequest.get("$base/flood")) { .Ok(a) => move a, .Err(e) => { log.push(why(.Err(e))); return move log } }
+    defer a.close(mut cx)
+    await cardio.sleep(std.time.millis(300))
+    let sent: u64 = Shared.with_mutex(seen) { s => s.sent }
+    log.push(if sent < BLOCK * BLOCKS / 2 { "held" } else { "sent $sent" })
+    // Others don't wait for this one.
+    log.push(await fetch(http.ClientRequest.get("$base/other")))
+    let size: u64 = 0
+    loop {
+        match await next(a) {
+            .Ok(.Some(b)) => size += b.len()
+            .Ok(.None) => break
+            .Err(e) => { log.push(why(.Err(e))); break }
+        }
+    }
+    log.push("$size")
+    move log
+}
+
+/// Takes one piece and closes the answer.
+async fn first_of(url: str) -> str needs { Web } {
+    let a: Answer = await open(http.ClientRequest.get(url)) ?? return "no answer"
+    defer a.close(mut cx)
+    match await next(a) { .Ok(p) => text_of(.Ok(p)), .Err(e) => why(.Err(e)) }
+}
+
+async fn broken_off(base: str, seen: Shared<Mutex<Seen>>) -> Vec<str> needs { Web, std.sys.Clock } {
+    defer Shared.release_mutex(move seen)
+    let log: Vec<str> = []
+    for path in ["/torn", "/stall", "/cut"] {
+        let all: Vec<str> = await read_all(http.ClientRequest.get("$base$path").with_timeout(http.ClientTimeout { idle_ms: 50 }))
+        for x in all { log.push(x.clone()) }
+    }
+    // One that is closed too early, and one whose head doesn't come.
+    log.push(await first_of("$base/stall"))
+    let late: Vec<str> = await cardio.timeout(std.time.millis(50), read_all(http.ClientRequest.get("$base/late"))) ?? ["given up"]
+    log.push(late[0].clone())
+    await cardio.sleep(std.time.millis(50))
+    log.push("${look(seen).1} open")
+    move log
+}
+
 /// 200 requests at once, spread over all workers.
 async fn crowd(base: str) -> Vec<str> needs { Web, std.sys.Clock } fails { cardio.Cancelled } {
     let all: Vec<cardio.Task<Fetch>> = []
@@ -220,6 +339,31 @@ priv layer Machine = { std.sys.Threads.Live, std.sys.Dns.Live, std.sys.TlsRoots.
 test "answers come whole, whatever their status" {
     provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
         assert cardio.run(tell(0))? == ["200 echo a word", "404 nothing here", "302 ", "300000", "too large"]
+    }
+}
+
+test "an answer comes in pieces" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = cardio.run(tell(7))?
+        assert log[0..8] == ["200 drip", "word0", "word1", "word2", "word3", "word4", "end", "end"]
+        assert log[8..11] == ["302 ?", "end", "end"]
+        assert log[11..14] == ["word0word1word2word3word4", "missed some", "1 connection"]
+    }
+}
+
+test "a server waits for a task that is slow to take the pieces" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        assert cardio.run(tell(8))? == ["held", "200 you asked for /other", "${BLOCK * BLOCKS}"]
+    }
+}
+
+test "an answer that breaks off is a failure, and closing one closes its connection" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = cardio.run(tell(9))?
+        assert log[0..2] == ["200 ?", "half"] && log[2].starts_with("ResponseError.Malformed") && log[3] == "end"
+        assert log[4..8] == ["200 ?", "half", "RequestError.Timeout { phase: TimeoutPhase.Idle }", "end"]
+        assert log[8].starts_with("RequestError.")
+        assert log[9..12] == ["half", "given up", "0 open"]
     }
 }
 
