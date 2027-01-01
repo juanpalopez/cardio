@@ -14,8 +14,8 @@ Put this into your `package.blood`, and run `blood pkg lock`. Both lines with `c
 
 ```text
     deps: [
-        Dep { name: "cardio", source: .Git { url: "https://github.com/juanpalopez/cardio.git", tag: "v0.1.0" }, caps: [.Clock, .Net, .Scheduler] }
-        Dep { name: "cardio.https", source: .Git { url: "https://github.com/juanpalopez/cardio.git", tag: "v0.1.0", path: "https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "cardio", source: .Git { url: "https://github.com/juanpalopez/cardio.git", tag: "v0.2.0" }, caps: [.Clock, .Net, .Scheduler] }
+        Dep { name: "cardio.https", source: .Git { url: "https://github.com/juanpalopez/cardio.git", tag: "v0.2.0", path: "https" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "tls", source: .Blood, caps: [.Fs] }
         Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }

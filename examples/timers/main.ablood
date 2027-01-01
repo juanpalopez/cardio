@@ -1,5 +1,5 @@
 /// Starts N tasks that each sleep twice, all on one thread, and waits for every result:
-/// `cardio-await run --release timers.main -- 100000`.
+/// `blood run --release timers.main -- 100000`.
 namespace timers
 
 async fn sleeper(i: u64) -> u64 needs { std.sys.Clock } {

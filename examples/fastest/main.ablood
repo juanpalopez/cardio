@@ -1,5 +1,5 @@
 /// Starts N handlers at once, each of which asks two servers, takes the first answer and gives up after 300 ms:
-/// `cardio-await run --release fastest.main -- 100000`. Sleeps stand in for the servers.
+/// `blood run --release fastest.main -- 100000`. Sleeps stand in for the servers.
 namespace fastest
 
 @derive(Copy)

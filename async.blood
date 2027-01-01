@@ -1,0 +1,52 @@
+// Turns the `async fn`s of this project into plain Blood, then calls `blood`. Nothing to install:
+//
+//     blood run async.blood -- run app.main
+//
+// The same goes for build, test, check and lint. `--check` fails when a translation is old, and
+// `--help` shows the rest. This file comes with Cardio, https://github.com/juanpalopez/cardio, and
+// uses the translator of the Cardio version in package.lock, so it needs no updates of its own.
+namespace async_script
+
+/// `blood` with these arguments, sharing the terminal, except for its output if `quiet`.
+fn start(args: Vec<str>, quiet: bool) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("env")
+    // `blood run` sets this for scripts. With it, `blood` would ignore the version that the project pins.
+    for a in ["-u", "BLOOD_TOOLCHAIN_ACTIVE", "blood"] { std.sys.arg(mut command, a) }
+    for a in args { std.sys.arg(mut command, a) }
+    std.sys.spawn_io(command, std.sys.SpawnOptions {
+        stdin: if quiet { .Null } else { .Inherit }, stdout: if quiet { .Capture } else { .Inherit }, stderr: .Inherit, own_group: false, reset_sigpipe: false
+    })?
+}
+
+/// The folder in which `blood` keeps this project's Cardio, or nothing before it is fetched.
+fn cardio_folder() -> Option<str> needs { std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let info = start(["pkg", "info", "cardio"], true)?.close()?
+    if !(info.status is .Code { code: 0 }) { stop("run this in a package that uses cardio") }
+    for line in info.stdout.split("\n") {
+        if line.trim().starts_with("cached: ") { return .Some(line.trim().replace("cached: ", "")) }
+    }
+    .None
+}
+
+fn stop(why: str) needs { std.sys.Stdio, std.sys.Process } {
+    std.sys.Stdio.eprintln("async.blood: $why")
+    std.sys.Process.exit(1)
+}
+
+pub fn main() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } fails { std.sys.IoError } {
+    let found = cardio_folder()?
+    if found is .None {
+        // A new clone, or CI.
+        let _ = start(["pkg", "fetch"], true)?.close()?
+        found = cardio_folder()?
+    }
+    let translator = "${found ?? ""}/await.blood"
+    if found is .None { stop("cardio isn't a Git dependency here, so its translator can't be found") }
+    if !std.sys.Fs.exists(translator)? { stop("this version of cardio has no await.blood: use a newer one") }
+    let args: Vec<str> = ["run", translator, "--"]
+    for a in std.os.args() { args.push(a.clone()) }
+    match start(args, false)?.close_exit()? {
+        .Code { code } => std.sys.Process.exit(code)
+        _ => std.sys.Process.exit(1)
+    }
+}

@@ -1,4 +1,4 @@
-/// A program that gives its `async fn`s to the library in `batch.blood`: `cardio-await run prices.main`.
+/// A program that gives its `async fn`s to the library in `batch.blood`: `blood run prices.main`.
 namespace prices
 
 /// What the tasks share. `db.share()` makes one more handle.
