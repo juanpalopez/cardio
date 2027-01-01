@@ -8,6 +8,8 @@ order: 45
 
 `cardio.https` lets a task wait for the answer to an HTTPS request while all other tasks go on. It is a package of its own in Cardio's repository, so a program that doesn't need it gets nothing more to trust. It needs Blood 0.0.28 or newer: an older one refuses the lines below, because its `Grant` has no field `source`.
 
+**Not for production yet.** [Blood's release notes](https://github.com/anomalyco/blood/releases/tag/v0.0.29) call its TLS and crypto packages and their bindings unaudited, and advise against using them in production. `cardio.https` is built on them.
+
 ## Add it
 
 Put this into your `package.blood`, and run `blood pkg lock`. Both lines with `cardio` must name the same version:
