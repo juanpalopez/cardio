@@ -1,12 +1,12 @@
 /// HTTPS requests that tasks can wait for.
 ///
-/// [[Live]] runs Blood's own HTTP client on one more thread. Tasks hand it requests with [[send]], and all
-/// others go on while one waits for its answer.
+/// [[Live]] runs Blood's own HTTP client on one more thread. Tasks hand it requests with [[send]], or with [[open]]
+/// for an answer that comes in pieces, and all others go on while one waits.
 namespace cardio.https
 
-/// The client that [[send]] uses.
+/// The client that [[send]] and [[open]] use.
 pub shareable service Web {
-    /// The way to it, for [[send_step]].
+    /// The way to it, for this package's steps.
     fn door() -> Door;
 }
 
@@ -38,7 +38,7 @@ priv fn start_usual() -> Client needs { tls.awslc.Sys, std.sys.Threads, std.sys.
 
 priv fn start(config: http.ClientReactorConfig, move roots: Option<tls.TrustStore>) -> Client
     needs { tls.awslc.Sys, std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
-    let door = Door { post: Shared.new_mutex<Post>(Post { asks: Vec.new_linear<Ask>(), gone: [], found: [], next: 0, bell: .None, rung: false, over: false, why: "" }) }
+    let door = Door { post: Shared.new_mutex<Post>(Post { asks: Vec.new_linear<Ask>(), gone: [], more: [], found: [], next: 0, bell: .None, rung: false, over: false, why: "" }) }
     let trust: Option<Shared<tls.TrustStore>> = match move roots { .Some(r) => .Some(Shared.new(move r)), .None => .None }
     let s = Start { door: door.share(), config, roots: move trust }
     let thread: Option<std.sys.Thread<()>> = match move std.sys.Thread.spawn(move s, std.sys.Thread.Options { name: .Some("cardio-https") }, { move s => begin(move s) }) {
@@ -73,14 +73,16 @@ priv fn drop_trust(move t: Option<Shared<tls.TrustStore>>) { match move t { .Som
 /// The way to a client.
 pub struct Door { priv post: Shared<Mutex<Post>> }
 
-/// What tasks and lookups leave for the client's thread. `bell` is there while that thread listens.
-priv linear struct Post { asks: Vec<Ask>, gone: Vec<u64>, found: Vec<Found>, next: u64, bell: Option<std.sys.Waker>, rung: bool, over: bool, why: str }
+/// What tasks and lookups leave for the client's thread: `gone` are requests that nobody wants any more, and
+/// `more` those whose task took a piece. `bell` is there while that thread listens.
+priv linear struct Post { asks: Vec<Ask>, gone: Vec<u64>, more: Vec<u64>, found: Vec<Found>, next: u64, bell: Option<std.sys.Waker>, rung: bool, over: bool, why: str }
 
-/// A request on its way to the client's thread.
-priv linear struct Ask { id: u64, req: http.ClientRequest, back: cardio.ThreadSender<Reply> }
+/// A request on its way to the client's thread. `whole` when that is to collect the answer.
+priv linear struct Ask { id: u64, whole: bool, req: http.ClientRequest, back: cardio.ThreadSender<Reply> }
 
-/// What a request came to.
-priv struct Reply { it: Result<http.ClientResponse, http.ClientError> }
+/// What comes back for a request: `Whole`, or `Begin`, pieces and `End`. After a failure nothing comes.
+priv struct Reply { it: Result<Part, http.ClientError> }
+priv enum Part { Whole(http.ClientResponse), Begin { status: u16, headers: http.ClientHeaders }, Piece(Vec<u8>), End }
 
 /// What a lookup of a host name found.
 priv struct Found { host: str, addrs: Result<Vec<str>, str> }
@@ -104,12 +106,89 @@ priv fn ring(mut p: Post) {
 
 // ---- for tasks ----
 
+/// How many pieces of an answer the client reads ahead of a task that takes them with [[next]].
+priv const AHEAD: u64 = 4
+
+/// What a task has of its request: the way to give it up, and the lane that the answer comes in on.
+priv linear struct Line { door: Door, id: u64, rx: cardio.Receiver<Reply> }
+
+/// Hands a request to the client's thread. `whole` when it is to collect the answer.
+priv fn dial<S: ?Discard, R>(move req: http.ClientRequest, whole: bool, mut cx: cardio.Cx<S, R>) -> Line needs { Web } fails { http.ClientError } {
+    let (method, url) = (req.method, req.url.clone())
+    // Room for all that can be on its way, since the client's thread must not wait for a task: the head of the
+    // answer, the pieces, and the end.
+    let (tx, rx) = cardio.channel<Reply>(AHEAD + 2)
+    let back = try tx.to_thread(mut cx)
+    tx.close(mut cx)
+    match move back {
+        .Ok(back) => {
+            let door = Web.door()
+            let id = post(door, move req, whole, move back)
+            Line { door: move door, id, rx: move rx }
+        }
+        .Err(e) => {
+            rx.close(mut cx)
+            fail .Request { method, url, kind: .Transport { detail: "no way back from the client's thread: $e" } }
+        }
+    }
+}
+
+/// Lets go of a request that is over.
+priv fn Line.end<S: ?Discard, R>(move l: Line, mut cx: cardio.Cx<S, R>) {
+    let Line { door, rx, .. } = move l
+    rx.close(mut cx)
+    door.release()
+}
+
+/// Lets go of a request, and tells the client's thread that nobody wants its answer. It may be over.
+priv fn Line.give_up<S: ?Discard, R>(move l: Line, mut cx: cardio.Cx<S, R>) {
+    let id = l.id
+    Shared.with_mutex(l.door.post) { mut p => if id != 0 && !p.over { p.gone.push(id); ring(mut p) } }
+    l.end(mut cx)
+}
+
+/// A request that waits: for the whole answer, or for the head of it.
+priv linear struct Waiting { line: Line, wait: cardio.Recv<Reply> }
+
+priv enum Stage { New(http.ClientRequest), Sent(Waiting) }
+
+/// The way to the answer, and the first that came of it.
+priv fn stage_step<S: ?Discard, R>(move at: Stage, whole: bool, mut cx: cardio.Cx<S, R>) -> cardio.Step<Stage, (Line, Part)> needs { Web } fails { http.ClientError } {
+    let w: Waiting = match move at {
+        .New(req) => {
+            let line = dial(move req, whole, mut cx)?
+            let wait = cardio.recv(line.rx)
+            Waiting { line: move line, wait: move wait }
+        }
+        .Sent(w) => move w
+    }
+    let Waiting { line, wait } = move w
+    match cardio.recv_step(move wait, mut cx) {
+        .Wait(wait) => .Wait(.Sent(Waiting { line: move line, wait: move wait }))
+        .Done(got) => {
+            // The client's thread answers every request before it lets go of it.
+            let first: Result<Part, http.ClientError> = match got { .Some(r) => r.it, .None => .Err(closed(.Get, "", "")) }
+            match first {
+                .Ok(part) => .Done((move line, part))
+                .Err(e) => { line.end(mut cx); fail e }
+            }
+        }
+    }
+}
+
+priv fn stage_cancel<S: ?Discard, R>(move at: Stage, mut cx: cardio.Cx<S, R>) {
+    match move at {
+        .New(_) => ()
+        .Sent(w) => {
+            let Waiting { line, wait } = move w
+            cardio.recv_cancel(move wait, mut cx)
+            line.give_up(mut cx)
+        }
+    }
+}
+
 /// A wait for the answer to a request.
 pub linear struct Send { priv at: Stage }
-priv enum Stage {
-    New(http.ClientRequest)
-    Sent { door: Door, id: u64, rx: cardio.Receiver<Reply>, wait: cardio.Recv<Reply> }
-}
 
 /// Sends a request, and waits for the whole answer. A status such as 404 is an answer, not a failure, and a
 /// redirect isn't followed. The time limits and the size limit are those of the request.
@@ -120,62 +199,97 @@ pub fn send(move req: http.ClientRequest) -> Send { Send { at: .New(move req) } 
 
 pub fn send_step<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>) -> cardio.Step<Send, http.ClientResponse> needs { Web } fails { http.ClientError } {
     let Send { at } = move s
-    match move at {
-        .New(req) => {
-            let (method, url) = (req.method, req.url.clone())
-            let (tx, rx) = cardio.channel<Reply>(1)
-            let back = try tx.to_thread(mut cx)
-            tx.close(mut cx)
-            match move back {
-                .Ok(back) => {
-                    let door = Web.door()
-                    let id = post(door, move req, move back)
-                    let wait = cardio.recv(rx)
-                    go_on(move door, id, move rx, move wait, mut cx)?
-                }
-                .Err(e) => {
-                    rx.close(mut cx)
-                    fail .Request { method, url, kind: .Transport { detail: "no way back from the client's thread: $e" } }
-                }
-            }
-        }
-        .Sent { door, id, rx, wait } => go_on(move door, id, move rx, move wait, mut cx)?
-    }
-}
-
-priv fn go_on<S: ?Discard, R>(move door: Door, id: u64, move rx: cardio.Receiver<Reply>, move wait: cardio.Recv<Reply>, mut cx: cardio.Cx<S, R>) -> cardio.Step<Send, http.ClientResponse> fails { http.ClientError } {
-    match cardio.recv_step(move wait, mut cx) {
-        .Wait(wait) => .Wait(Send { at: .Sent { door: move door, id, rx: move rx, wait: move wait } })
+    match stage_step(move at, true, mut cx)? {
+        .Wait(at) => .Wait(Send { at: move at })
         .Done(got) => {
-            rx.close(mut cx)
-            door.release()
-            // The client's thread answers every request before it lets go of it.
-            match got { .Some(r) => .Done(r.it?), .None => fail closed(.Get, "", "") }
+            let (line, first) = move got
+            line.end(mut cx)
+            match first { .Whole(r) => .Done(r), _ => fail closed(.Get, "", "") }
         }
     }
 }
 
 pub fn send_cancel<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>) {
     let Send { at } = move s
-    match move at {
-        .New(_) => ()
-        .Sent { door, id, rx, wait } => {
-            cardio.recv_cancel(move wait, mut cx)
-            rx.close(mut cx)
-            Shared.with_mutex(door.post) { mut p => if id != 0 && !p.over { p.gone.push(id); ring(mut p) } }
-            door.release()
+    stage_cancel(move at, mut cx)
+}
+
+/// An answer that comes in pieces. End it with [[Answer.close]].
+pub linear struct Answer { pub status: u16, pub headers: http.ClientHeaders, priv line: Line }
+
+/// A wait for an answer to begin.
+pub linear struct Open { priv at: Stage }
+
+/// Sends a request, and waits until its answer begins. Take the rest with [[next]]. It is as [[send]]
+/// otherwise, but the request's size limit doesn't count, because nobody collects the answer.
+///
+/// Its `total_ms` goes on until the last piece, and is a minute unless you change it. For answers that go on for
+/// longer, `with_timeout(http.ClientTimeout.streaming())` limits only the silence between two pieces.
+pub fn open(move req: http.ClientRequest) -> Open { Open { at: .New(move req) } }
+
+pub fn open_step<S: ?Discard, R>(move o: Open, mut cx: cardio.Cx<S, R>) -> cardio.Step<Open, Answer> needs { Web } fails { http.ClientError } {
+    let Open { at } = move o
+    match stage_step(move at, false, mut cx)? {
+        .Wait(at) => .Wait(Open { at: move at })
+        .Done(got) => {
+            let (line, first) = move got
+            match first {
+                .Begin { status, headers } => .Done(Answer { status, headers, line: move line })
+                _ => { line.end(mut cx); fail closed(.Get, "", "") }
+            }
         }
     }
 }
 
+pub fn open_cancel<S: ?Discard, R>(move o: Open, mut cx: cardio.Cx<S, R>) {
+    let Open { at } = move o
+    stage_cancel(move at, mut cx)
+}
+
+/// Lets go of an answer. Its connection is closed, unless all of the answer came.
+pub fn Answer.close<S: ?Discard, R>(move a: Answer, mut cx: cardio.Cx<S, R>) {
+    let Answer { line, .. } = move a
+    line.give_up(mut cx)
+}
+
+/// A wait for the next piece of an answer.
+pub linear struct Next { priv door: Door, priv id: u64, priv wait: cardio.Recv<Reply> }
+
+/// Waits for the next piece of an answer, as many bytes as came at once and never none, or `.None` at the end. A
+/// piece may stop in the middle of a character or a line.
+///
+/// The client reads a few pieces ahead. While nobody takes them, the server has to wait. Cancelling the
+/// wait loses nothing: the piece is there for the next one. After a failure there is only `.None`.
+pub fn next(a: Answer) -> Next { Next { door: a.line.door.share(), id: a.line.id, wait: cardio.recv(a.line.rx) } }
+
+pub fn next_step<S: ?Discard, R>(move n: Next, mut cx: cardio.Cx<S, R>) -> cardio.Step<Next, Option<Vec<u8>>> fails { http.ClientError } {
+    let Next { door, id, wait } = move n
+    match cardio.recv_step(move wait, mut cx) {
+        .Wait(wait) => .Wait(Next { door: move door, id, wait: move wait })
+        .Done(got) => {
+            let it: Result<Part, http.ClientError> = match got { .Some(r) => r.it, .None => .Ok(.End) }
+            // There is room for one more.
+            if it is .Ok(.Piece(_)) { Shared.with_mutex(door.post) { mut p => if !p.over { p.more.push(id); ring(mut p) } } }
+            door.release()
+            match it? { .Piece(data) => .Done(.Some(data)), _ => .Done(.None) }
+        }
+    }
+}
+
+pub fn next_cancel<S: ?Discard, R>(move n: Next, mut cx: cardio.Cx<S, R>) {
+    let Next { door, wait, .. } = move n
+    cardio.recv_cancel(move wait, mut cx)
+    door.release()
+}
+
 /// Leaves a request for the client's thread, or answers it when that is over.
-priv fn post(door: Door, move req: http.ClientRequest, move back: cardio.ThreadSender<Reply>) -> u64 {
-    let hold: Option<Ask> = .Some(Ask { id: 0, req: move req, back: move back })
+priv fn post(door: Door, move req: http.ClientRequest, whole: bool, move back: cardio.ThreadSender<Reply>) -> u64 {
+    let hold: Option<Ask> = .Some(Ask { id: 0, whole, req: move req, back: move back })
     let (id, why) = Shared.with_mutex(door.post) { mut p =>
         if p.over { return (0u64, p.why.clone()) }
         p.next += 1
         match move std.mem.replace(mut hold, Option.None) {
-            .Some(a) => { let Ask { req, back, .. } = move a; p.asks.push_linear(Ask { id: p.next, req: move req, back: move back }) }
+            .Some(a) => { let Ask { req, back, .. } = move a; p.asks.push_linear(Ask { id: p.next, whole, req: move req, back: move back }) }
             .None => ()
         }
         ring(mut p)
@@ -190,7 +304,8 @@ priv fn refuse(move a: Ask, why: str) {
     answer(move back, .Err(closed(req.method, req.url, why)))
 }
 
-priv fn answer(move back: cardio.ThreadSender<Reply>, move it: Result<http.ClientResponse, http.ClientError>) { let _ = back.send(Reply { it: move it }); back.close() }
+/// The last that a request gets.
+priv fn answer(move back: cardio.ThreadSender<Reply>, move it: Result<Part, http.ClientError>) { let _ = back.send(Reply { it: move it }); back.close() }
 
 /// What a request gets once the client is over, or that it broke because of `why`.
 priv fn closed(method: http.Method, url: str, why: str) -> http.ClientError {

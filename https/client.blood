@@ -12,11 +12,12 @@ priv const LOOKUPS: u64 = 16
 priv const KEEP: u64 = 10_000_000_000
 
 /// A request that hasn't been answered. `body` is there while its answer comes in, and `addrs` once the host was
-/// looked up.
+/// looked up. `got` collects a `whole` answer. Of another, the task gets the pieces, and there is room for `room`
+/// more. `reading` while Blood's client was asked for a piece.
 priv linear struct Call {
-    id: u64, req: http.ClientRequest, back: cardio.ThreadSender<Reply>, since: u64,
+    id: u64, whole: bool, req: http.ClientRequest, back: cardio.ThreadSender<Reply>, since: u64,
     addrs: Vec<str>, sent: bool, again: bool,
-    ticket: u64, body: Option<http.BodyHandle>, status: u16, headers: http.ClientHeaders, got: Vec<u8>,
+    ticket: u64, body: Option<http.BodyHandle>, status: u16, headers: http.ClientHeaders, got: Vec<u8>, room: u64, reading: bool,
 }
 
 /// A host name. Without `addrs` it is still being looked up, for the requests in `who`.
@@ -61,7 +62,7 @@ priv fn hang(door: Door, move bell: Option<std.sys.Waker>) {
     match move hold { .Some(w) => w.release(), .None => () }
 }
 
-priv struct Mail { found: Vec<Found>, gone: Vec<u64>, over: bool }
+priv struct Mail { found: Vec<Found>, gone: Vec<u64>, more: Vec<u64>, over: bool }
 
 /// Until it is over, or why it can't go on.
 priv fn work(door: Door, mut d: Desk) -> Option<str>
@@ -71,13 +72,14 @@ priv fn work(door: Door, mut d: Desk) -> Option<str>
         let m = Shared.with_mutex(door.post) { mut p =>
             p.rung = false
             std.mem.swap(mut p.asks, mut asks)
-            Mail { found: std.mem.replace(mut p.found, []), gone: std.mem.replace(mut p.gone, []), over: p.over }
+            Mail { found: std.mem.replace(mut p.found, []), gone: std.mem.replace(mut p.gone, []), more: std.mem.replace(mut p.more, []), over: p.over }
         }
         let now = std.sys.Clock.now()
         for a in move asks { if m.over { refuse(move a, "") } else { take(mut d, move a, now) } }
         if m.over { return .None }
         for f in m.found { learn(mut d, f, now) }
         for id in m.gone { give_up(mut d, id, now) }
+        for id in m.more { go_on(mut d, id, now) }
         look_up(door, mut d)
         let late = expire(mut d, now)
         // What the client has to say may lead to more of it.
@@ -92,9 +94,9 @@ priv fn work(door: Door, mut d: Desk) -> Option<str>
 // ---- one request ----
 
 priv fn take(mut d: Desk, move a: Ask, now: u64) needs { std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
-    let Ask { id, req, back } = move a
+    let Ask { id, whole, req, back } = move a
     let (name, addrs) = where_to(req.url, d.core.config())
-    let key = d.calls.insert(Call { id, req: move req, back: move back, since: now, addrs, sent: false, again: false, ticket: 0, body: .None, status: 0, headers: http.ClientHeaders.new(), got: [] })
+    let key = d.calls.insert(Call { id, whole, req: move req, back: move back, since: now, addrs, sent: false, again: false, ticket: 0, body: .None, status: 0, headers: http.ClientHeaders.new(), got: [], room: AHEAD, reading: false })
     d.by_id.insert(id, key)
     let .Some(name) = name else { submit(mut d, key, now); return }
     // Addresses that are too old are looked up anew.
@@ -160,23 +162,27 @@ priv fn hear(mut d: Desk, move e: http.ReactorEvent, now: u64) needs { std.sys.T
         .Opened { slot, gen, response } => {
             let (status, headers, body) = response.into_parts()
             let key = whose(d, slot, gen)
-            let asked = try d.core.submit_read(body, PIECE, now)
             let hold: Option<http.BodyHandle> = .Some(move body)
             if key is .Some(key) {
                 d.calls.update(key, { mut c => std.mem.swap(mut c.body, mut hold); c.status = status; c.headers = headers.clone() }) ?? ()
-                if asked is .Err(why) { drop_call(mut d, key, why, now) }
+                if d.calls.get_view(key) is .Some(c) { if !c.whole { let _ = c.back.send(Reply { it: .Ok(.Begin { status, headers }) }) } }
+                read_on(mut d, key, now)
             }
             hang_up(mut d, move hold, .Abort, now)
         }
         .ReadDone { slot, gen, chunk } => {
             let .Some(key) = whose(d, slot, gen) else { return }
-            d.calls.update(key, { mut c => c.got.append_copy(chunk.data) }) ?? ()
             let .Some(c) = d.calls.get_view(key) else { return }
-            let (seen, max) = (c.got.len(), c.req.max_response_bytes)
-            if seen > max { drop_call(mut d, key, too_large(c, seen, max), now); return }
-            if chunk.done { finish(mut d, key, now); return }
-            let asked: Result<(), http.ClientError> = if c.body is .Some(b) { try d.core.submit_read(b, PIECE, now) } else { .Ok(()) }
-            if asked is .Err(why) { drop_call(mut d, key, why, now) }
+            if c.whole {
+                let (seen, max) = (c.got.len() + chunk.data.len(), c.req.max_response_bytes)
+                if seen > max { drop_call(mut d, key, too_large(c, seen, max), now); return }
+                d.calls.update(key, { mut c => c.got.append_copy(chunk.data); c.reading = false }) ?? ()
+            } else {
+                let some = !chunk.data.is_empty()
+                if some { let _ = c.back.send(Reply { it: .Ok(.Piece(chunk.data)) }) }
+                d.calls.update(key, { mut c => c.reading = false; if some { c.room -= 1 } }) ?? ()
+            }
+            if chunk.done { finish(mut d, key, now) } else { read_on(mut d, key, now) }
         }
         .OpenFailed { slot, gen, err, retryable_stale } => {
             let .Some(key) = whose(d, slot, gen) else { return }
@@ -191,6 +197,21 @@ priv fn hear(mut d: Desk, move e: http.ReactorEvent, now: u64) needs { std.sys.T
         .ReadFailed { slot, gen, err } => { if whose(d, slot, gen) is .Some(key) { drop_call(mut d, key, err, now) } }
         .Closed { .. } => ()
     }
+}
+
+/// Asks for the next piece of an answer, if there is room for it.
+priv fn read_on(mut d: Desk, key: std.SlotMap.Key<Call>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let .Some(c) = d.calls.get_view(key) else { return }
+    if c.reading || c.room == 0 { return }
+    let asked: Result<(), http.ClientError> = if c.body is .Some(b) { try d.core.submit_read(b, PIECE, now) } else { return }
+    match asked { .Ok(_) => d.calls.update(key, { mut c => c.reading = true }) ?? (), .Err(why) => drop_call(mut d, key, why, now) }
+}
+
+/// Its task took a piece.
+priv fn go_on(mut d: Desk, id: u64, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
+    let .Some(key) = d.by_id.get_cloned(id) else { return }
+    d.calls.update(key, { mut c => c.room += 1 }) ?? ()
+    read_on(mut d, key, now)
 }
 
 priv fn too_large(c: Call, seen: u64, max: u64) -> http.ClientError {
@@ -208,9 +229,9 @@ priv fn forget(mut d: Desk, key: std.SlotMap.Key<Call>) -> Option<Call> {
 priv fn finish(mut d: Desk, key: std.SlotMap.Key<Call>, now: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, tls.Tls } {
     match move forget(mut d, key) {
         .Some(c) => {
-            let Call { req, back, body, status, headers, got, .. } = move c
+            let Call { whole, req, back, body, status, headers, got, .. } = move c
             hang_up(mut d, move body, .Graceful, now)
-            answer(move back, .Ok(http.ClientResponse { status, headers, body: got, method: req.method, url: req.url }))
+            answer(move back, .Ok(if whole { .Whole(http.ClientResponse { status, headers, body: got, method: req.method, url: req.url }) } else { .End }))
         }
         .None => ()
     }

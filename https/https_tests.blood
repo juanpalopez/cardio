@@ -7,10 +7,10 @@ const CA: str = "-----BEGIN CERTIFICATE-----\nMIIBmTCCAT+gAwIBAgIUQ1x92OzwImA23Y
 const CERT: str = "-----BEGIN CERTIFICATE-----\nMIIBvjCCAWSgAwIBAgIUPEI0tnF0+2heX9MrvLrFWZXNQ5owCgYIKoZIzj0EAwIw\nGTEXMBUGA1UEAwwOQ2FyZGlvIHRlc3QgQ0EwIBcNMjYxMjMxMTgwNjQwWhgPMjEy\nNjEyMDcxODA2NDBaMBQxEjAQBgNVBAMMCWxvY2FsaG9zdDBZMBMGByqGSM49AgEG\nCCqGSM49AwEHA0IABGvdLUE++4EV4L1it4XsXZc1xU/65w5ZlvdYtK2I+qYSLGTS\nOmxasq8s5nO75DOMZ8dUJiRnoGEqk8y9991XkqijgYwwgYkwFAYDVR0RBA0wC4IJ\nbG9jYWxob3N0MAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQM\nMAoGCCsGAQUFBwMBMB0GA1UdDgQWBBQuRX0zVfV/6TwUeZUye8kVZRZ6uzAfBgNV\nHSMEGDAWgBSmyU/2cCP5rzcfD6MJpEj7BP22HTAKBggqhkjOPQQDAgNIADBFAiBJ\nIf4+GFTsNwdD73YCyXsZYn/otwGEqqWbBgY//3g/JAIhAMok/GqpqGZshsf0BADN\nu0j+yoIxdM+T4VuLr/fY19Bp\n-----END CERTIFICATE-----\n"
 /// The key to that. Nobody but these tests uses it.
 const KEY: str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgBNeQ/SlOslc10BHV\nh2cEGtvE5NLl3Yq8ORTXWh9sQmmhRANCAARr3S1BPvuBFeC9YreF7F2XNcVP+ucO\nWZb3WLStiPqmEixk0jpsWrKvLOZzu+QzjGfHVCYkZ6BhKpPMvffdV5Ko\n-----END PRIVATE KEY-----\n"
-/// What the server saw: connections, those still open, and requests.
+/// What the server saw: connections, those still open, requests, and how much of `/flood` it got rid of.
 @derive(Copy)
-struct Seen { made: u64, open: u64, asked: u64 }
-fn nobody() -> Shared<Mutex<Seen>> { Shared.new_mutex(Seen { made: 0, open: 0, asked: 0 }) }
+struct Seen { made: u64, open: u64, asked: u64, sent: u64 }
+fn nobody() -> Shared<Mutex<Seen>> { Shared.new_mutex(Seen { made: 0, open: 0, asked: 0, sent: 0 }) }
 fn look(s: Shared<Mutex<Seen>>) -> (u64, u64, u64) { Shared.with_mutex(s) { mut s => (s.made, s.open, s.asked) } }
 // From line 22.
 pub linear enum Site {
@@ -77,7 +77,13 @@ pub linear enum Talk {
     W5 { kept_: TalkW5 }
     W26 { kept_: TalkW26 }
     B28 { kept_: TalkB28 }
-    W28 { kept_: TalkW28 }
+    B33 { kept_: TalkB33 }
+    W34 { kept_: TalkW34 }
+    W35 { kept_: TalkW35 }
+    W40 { kept_: TalkW40 }
+    B42 { kept_: TalkB42 }
+    W49 { kept_: TalkW49 }
+    W51 { kept_: TalkW51 }
 }
 pub linear struct TalkB0 { c: cardio.Conn, seen: Shared<Mutex<Seen>> }
 pub linear struct TalkB1 { buf: std.bytes.Bytes, c: cardio.Conn, seen: Shared<Mutex<Seen>>, turn: u64 }
@@ -85,7 +91,13 @@ pub linear struct TalkB4 { all: Option<(str, str)>, buf: std.bytes.Bytes, c: car
 pub linear struct TalkW5 { c: cardio.Conn, seen: Shared<Mutex<Seen>>, turn: u64, call_: cardio.Read }
 pub linear struct TalkW26 { body: str, buf: std.bytes.Bytes, c: cardio.Conn, path: str, seen: Shared<Mutex<Seen>>, turn: u64, call_: cardio.Sleep }
 pub linear struct TalkB28 { body: str, buf: std.bytes.Bytes, c: cardio.Conn, path: str, seen: Shared<Mutex<Seen>>, turn: u64 }
-pub linear struct TalkW28 { c: cardio.Conn, seen: Shared<Mutex<Seen>>, turn: u64, call_: cardio.Write }
+pub linear struct TalkB33 { at_4: u64, buf: std.bytes.Bytes, c: cardio.Conn, drip: bool, end_5: u64, seen: Shared<Mutex<Seen>>, turn: u64 }
+pub linear struct TalkW34 { at_4: u64, c: cardio.Conn, drip: bool, end_5: u64, seen: Shared<Mutex<Seen>>, turn: u64, call_: cardio.Write }
+pub linear struct TalkW35 { c: cardio.Conn, seen: Shared<Mutex<Seen>>, turn: u64, call_: cardio.Write }
+pub linear struct TalkW40 { at_4: u64, buf: std.bytes.Bytes, c: cardio.Conn, drip: bool, end_5: u64, seen: Shared<Mutex<Seen>>, turn: u64, call_: cardio.Sleep }
+pub linear struct TalkB42 { at_4: u64, buf: std.bytes.Bytes, c: cardio.Conn, drip: bool, end_5: u64, seen: Shared<Mutex<Seen>>, turn: u64 }
+pub linear struct TalkW49 { c: cardio.Conn, seen: Shared<Mutex<Seen>>, call_: cardio.Write }
+pub linear struct TalkW51 { c: cardio.Conn, seen: Shared<Mutex<Seen>>, turn: u64, call_: cardio.Write }
 /// Answers requests on one connection. What it does is in the path.
 fn talk(move c: cardio.Conn, move seen: Shared<Mutex<Seen>>) -> Talk { .B0 { kept_: TalkB0 { c: move c, seen: move seen } } }
 
@@ -180,24 +192,129 @@ fn talk_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Talk, m
             }
             .B28 { kept_ } => {
                 let TalkB28 { body, buf, c, path, seen, turn } = move kept_
-                let text = answer_to(path, body)
-                buf.push_str(text)
-                let call_ = cardio.write(c, move buf)
-                st_ = .W28 { kept_: TalkW28 { c: move c, seen: move seen, turn, call_: move call_ } }
+                if path == "/drip" || path == "/flood" {
+                    let drip: bool = path == "/drip"
+                    let times: u64 = if drip { 5 } else { BLOCKS }
+                    buf.push_str(if drip { "HTTP/1.1 200 OK\r\nx-kind: drip\r\ntransfer-encoding: chunked\r\n\r\n" } else { "HTTP/1.1 200 OK\r\ncontent-length: ${BLOCK * BLOCKS}\r\n\r\n" })
+                    let at_4: u64 = 0
+                    let end_5: u64 = times
+                    st_ = .B33 { kept_: TalkB33 { at_4, buf: move buf, c: move c, drip, end_5, seen: move seen, turn } }
+                } else {
+                    if path == "/torn" {
+                        buf.push_str(answer_to("/stall", ""))
+                        let call_ = cardio.write(c, move buf)
+                        st_ = .W49 { kept_: TalkW49 { c: move c, seen: move seen, call_: move call_ } }
+                    } else {
+                        let text = answer_to(path, body)
+                        buf.push_str(text)
+                        let call_ = cardio.write(c, move buf)
+                        st_ = .W51 { kept_: TalkW51 { c: move c, seen: move seen, turn, call_: move call_ } }
+                    }
+                }
             }
-            .W28 { kept_ } => {
-                let TalkW28 { c, seen, turn, call_ } = move kept_
+            .B33 { kept_ } => {
+                let TalkB33 { at_4, buf, c, drip, end_5, seen, turn } = move kept_
+                if at_4 < end_5 {
+                    let i: u64 = at_4
+                    at_4 += 1
+                    buf.push_str(if drip { "5\r\nword$i\r\n" } else { "x".repeat(BLOCK) })
+                    let call_ = cardio.write(c, move buf)
+                    st_ = .W34 { kept_: TalkW34 { at_4, c: move c, drip, end_5, seen: move seen, turn, call_: move call_ } }
+                } else {
+                    if drip { buf.push_str("0\r\n\r\n") }
+                    let call_ = cardio.write(c, move buf)
+                    st_ = .W35 { kept_: TalkW35 { c: move c, seen: move seen, turn, call_: move call_ } }
+                }
+            }
+            .W34 { kept_ } => {
+                let TalkW34 { at_4, c, drip, end_5, seen, turn, call_ } = move kept_
                 match cardio.settle(try cardio.write_step(move call_, mut cx)) {
-                    .Wait(call_) => { return .Wait(.W28 { kept_: TalkW28 { c: move c, seen: move seen, turn, call_: move call_ } }) }
-                    .Done(got_4) => {
-                        let got_5: std.bytes.Bytes = cardio.ok(move got_4) ?? {
+                    .Wait(call_) => { return .Wait(.W34 { kept_: TalkW34 { at_4, c: move c, drip, end_5, seen: move seen, turn, call_: move call_ } }) }
+                    .Done(got_6) => {
+                        let got_7: std.bytes.Bytes = cardio.ok(move got_6) ?? {
                             let out_: () = ()
                             Shared.with_mutex(seen) { mut s => s.open -= 1 }
                             c.close(mut cx)
                             Shared.release_mutex(move seen)
                             return .Done(move out_)
                         }
-                        let buf: std.bytes.Bytes = move got_5
+                        let buf: std.bytes.Bytes = move got_7
+                        buf.clear()
+                        Shared.with_mutex(seen) { mut s => s.sent += BLOCK }
+                        if drip {
+                            let call_ = cardio.sleep(std.time.millis(30))
+                            st_ = .W40 { kept_: TalkW40 { at_4, buf: move buf, c: move c, drip, end_5, seen: move seen, turn, call_: move call_ } }
+                        } else {
+                            st_ = .B42 { kept_: TalkB42 { at_4, buf: move buf, c: move c, drip, end_5, seen: move seen, turn } }
+                        }
+                    }
+                }
+            }
+            .W35 { kept_ } => {
+                let TalkW35 { c, seen, turn, call_ } = move kept_
+                match cardio.settle(try cardio.write_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W35 { kept_: TalkW35 { c: move c, seen: move seen, turn, call_: move call_ } }) }
+                    .Done(got_8) => {
+                        let got_9: std.bytes.Bytes = cardio.ok(move got_8) ?? {
+                            let out_: () = ()
+                            Shared.with_mutex(seen) { mut s => s.open -= 1 }
+                            c.close(mut cx)
+                            Shared.release_mutex(move seen)
+                            return .Done(move out_)
+                        }
+                        let buf: std.bytes.Bytes = move got_9
+                        buf.clear()
+                        st_ = .B1 { kept_: TalkB1 { buf: move buf, c: move c, seen: move seen, turn } }
+                    }
+                }
+            }
+            .W40 { kept_ } => {
+                let TalkW40 { at_4, buf, c, drip, end_5, seen, turn, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W40 { kept_: TalkW40 { at_4, buf: move buf, c: move c, drip, end_5, seen: move seen, turn, call_: move call_ } }) }
+                    .Done(_) => {
+                        st_ = .B42 { kept_: TalkB42 { at_4, buf: move buf, c: move c, drip, end_5, seen: move seen, turn } }
+                    }
+                }
+            }
+            .B42 { kept_ } => {
+                let TalkB42 { at_4, buf, c, drip, end_5, seen, turn } = move kept_
+                st_ = .B33 { kept_: TalkB33 { at_4, buf: move buf, c: move c, drip, end_5, seen: move seen, turn } }
+            }
+            .W49 { kept_ } => {
+                let TalkW49 { c, seen, call_ } = move kept_
+                match cardio.settle(try cardio.write_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W49 { kept_: TalkW49 { c: move c, seen: move seen, call_: move call_ } }) }
+                    .Done(got_10) => {
+                        let got_11: std.bytes.Bytes = cardio.ok(move got_10) ?? {
+                            let out_: () = ()
+                            Shared.with_mutex(seen) { mut s => s.open -= 1 }
+                            c.close(mut cx)
+                            Shared.release_mutex(move seen)
+                            return .Done(move out_)
+                        }
+                        let _sent = move got_11
+                        let out_: () = ()
+                        Shared.with_mutex(seen) { mut s => s.open -= 1 }
+                        c.close(mut cx)
+                        Shared.release_mutex(move seen)
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W51 { kept_ } => {
+                let TalkW51 { c, seen, turn, call_ } = move kept_
+                match cardio.settle(try cardio.write_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W51 { kept_: TalkW51 { c: move c, seen: move seen, turn, call_: move call_ } }) }
+                    .Done(got_12) => {
+                        let got_13: std.bytes.Bytes = cardio.ok(move got_12) ?? {
+                            let out_: () = ()
+                            Shared.with_mutex(seen) { mut s => s.open -= 1 }
+                            c.close(mut cx)
+                            Shared.release_mutex(move seen)
+                            return .Done(move out_)
+                        }
+                        let buf: std.bytes.Bytes = move got_13
                         buf.clear()
                         st_ = .B1 { kept_: TalkB1 { buf: move buf, c: move c, seen: move seen, turn } }
                     }
@@ -215,10 +332,19 @@ fn talk_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Talk,
         .W5 { kept_ } => { let TalkW5 { c, seen, call_, .. } = move kept_; cardio.read_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
         .W26 { kept_ } => { let TalkW26 { c, seen, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
         .B28 { kept_ } => { let TalkB28 { c, seen, .. } = move kept_; Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
-        .W28 { kept_ } => { let TalkW28 { c, seen, call_, .. } = move kept_; cardio.write_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
+        .B33 { kept_ } => { let TalkB33 { c, seen, .. } = move kept_; Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
+        .W34 { kept_ } => { let TalkW34 { c, seen, call_, .. } = move kept_; cardio.write_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
+        .W35 { kept_ } => { let TalkW35 { c, seen, call_, .. } = move kept_; cardio.write_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
+        .W40 { kept_ } => { let TalkW40 { c, seen, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
+        .B42 { kept_ } => { let TalkB42 { c, seen, .. } = move kept_; Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
+        .W49 { kept_ } => { let TalkW49 { c, seen, call_ } = move kept_; cardio.write_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
+        .W51 { kept_ } => { let TalkW51 { c, seen, call_, .. } = move kept_; cardio.write_cancel(move call_, mut cx); Shared.with_mutex(seen) { mut s => s.open -= 1 }; c.close(mut cx); Shared.release_mutex(move seen) }
     }
 }
 
+/// `/flood` is 40 MB, in this many blocks. `/drip` is five words, one each 30 ms.
+const BLOCK: u64 = 65536
+const BLOCKS: u64 = 640
 /// The path and the body, once all of the request is there.
 fn request_in(b: std.bytes.Bytes) -> Option<(str, str)> {
     let text = std.text.from_utf8_lossy(b.view_of())
@@ -248,7 +374,7 @@ fn local() -> http.ClientReactorConfig { http.ClientReactorConfig { allow_http: 
 fn why(r: Result<http.ClientResponse, http.ClientError>) -> str {
     match r { .Ok(a) => "${a.status} ${std.text.from_utf8_lossy(a.body)}", .Err(.Request { kind, .. }) => "$kind", .Err(.Response { kind, .. }) => "$kind" }
 }
-// From line 97.
+// From line 123.
 pub linear enum Tell {
     B0 { story: u64 }
     W2 { kept_: TellW2 }
@@ -258,6 +384,9 @@ pub linear enum Tell {
     W10 { kept_: TellW10 }
     W12 { kept_: TellW12 }
     W14 { kept_: TellW14 }
+    W16 { kept_: TellW16 }
+    W18 { kept_: TellW18 }
+    W20 { kept_: TellW20 }
 }
 pub linear struct TellW2 { seen: Shared<Mutex<Seen>>, call_: Answers }
 pub linear struct TellW4 { seen: Shared<Mutex<Seen>>, call_: Limits }
@@ -265,7 +394,10 @@ pub linear struct TellW6 { seen: Shared<Mutex<Seen>>, call_: Connections }
 pub linear struct TellW8 { seen: Shared<Mutex<Seen>>, call_: Broken }
 pub linear struct TellW10 { seen: Shared<Mutex<Seen>>, call_: Names }
 pub linear struct TellW12 { seen: Shared<Mutex<Seen>>, call_: Crowd }
-pub linear struct TellW14 { seen: Shared<Mutex<Seen>>, call_: SlowNames }
+pub linear struct TellW14 { seen: Shared<Mutex<Seen>>, call_: Pieces }
+pub linear struct TellW16 { seen: Shared<Mutex<Seen>>, call_: SlowReader }
+pub linear struct TellW18 { seen: Shared<Mutex<Seen>>, call_: BrokenOff }
+pub linear struct TellW20 { seen: Shared<Mutex<Seen>>, call_: SlowNames }
 /// Starts the server, and tells the story with this number to it.
 fn tell(story: u64) -> Tell { .B0 { story } }
 
@@ -304,9 +436,21 @@ fn tell_step(move state_: Tell, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> ca
                         let call_ = crowd(base)
                         st_ = .W12 { kept_: TellW12 { seen: move seen, call_: move call_ } }
                     }
+                    7 => {
+                        let call_ = pieces(base, seen.share())
+                        st_ = .W14 { kept_: TellW14 { seen: move seen, call_: move call_ } }
+                    }
+                    8 => {
+                        let call_ = slow_reader(base, seen.share())
+                        st_ = .W16 { kept_: TellW16 { seen: move seen, call_: move call_ } }
+                    }
+                    9 => {
+                        let call_ = broken_off(base, seen.share())
+                        st_ = .W18 { kept_: TellW18 { seen: move seen, call_: move call_ } }
+                    }
                     _ => {
                         let call_ = slow_names(base)
-                        st_ = .W14 { kept_: TellW14 { seen: move seen, call_: move call_ } }
+                        st_ = .W20 { kept_: TellW20 { seen: move seen, call_: move call_ } }
                     }
                 }
             }
@@ -385,10 +529,46 @@ fn tell_step(move state_: Tell, mut cx: cardio.Cx<AsyncTask, AsyncResult>) -> ca
             .W14 { kept_ } => {
                 let TellW14 { seen, call_ } = move kept_
                 errdefer Shared.release_mutex(move seen)
-                match slow_names_step(move call_, mut cx) {
+                match pieces_step(move call_, mut cx) {
                     .Wait(call_) => { return .Wait(.W14 { kept_: TellW14 { seen: move seen, call_: move call_ } }) }
                     .Done(got_7) => {
                         let out_: Vec<str> = move got_7
+                        Shared.release_mutex(move seen)
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W16 { kept_ } => {
+                let TellW16 { seen, call_ } = move kept_
+                errdefer Shared.release_mutex(move seen)
+                match slow_reader_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W16 { kept_: TellW16 { seen: move seen, call_: move call_ } }) }
+                    .Done(got_8) => {
+                        let out_: Vec<str> = move got_8
+                        Shared.release_mutex(move seen)
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W18 { kept_ } => {
+                let TellW18 { seen, call_ } = move kept_
+                errdefer Shared.release_mutex(move seen)
+                match broken_off_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W18 { kept_: TellW18 { seen: move seen, call_: move call_ } }) }
+                    .Done(got_9) => {
+                        let out_: Vec<str> = move got_9
+                        Shared.release_mutex(move seen)
+                        return .Done(move out_)
+                    }
+                }
+            }
+            .W20 { kept_ } => {
+                let TellW20 { seen, call_ } = move kept_
+                errdefer Shared.release_mutex(move seen)
+                match slow_names_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W20 { kept_: TellW20 { seen: move seen, call_: move call_ } }) }
+                    .Done(got_10) => {
+                        let out_: Vec<str> = move got_10
                         Shared.release_mutex(move seen)
                         return .Done(move out_)
                     }
@@ -407,11 +587,14 @@ fn tell_cancel(move state_: Tell, mut cx: cardio.Cx<AsyncTask, AsyncResult>) nee
         .W8 { kept_ } => { let TellW8 { seen, call_ } = move kept_; broken_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
         .W10 { kept_ } => { let TellW10 { seen, call_ } = move kept_; names_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
         .W12 { kept_ } => { let TellW12 { seen, call_ } = move kept_; crowd_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
-        .W14 { kept_ } => { let TellW14 { seen, call_ } = move kept_; slow_names_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W14 { kept_ } => { let TellW14 { seen, call_ } = move kept_; pieces_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W16 { kept_ } => { let TellW16 { seen, call_ } = move kept_; slow_reader_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W18 { kept_ } => { let TellW18 { seen, call_ } = move kept_; broken_off_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W20 { kept_ } => { let TellW20 { seen, call_ } = move kept_; slow_names_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
     }
 }
 
-// From line 114.
+// From line 143.
 pub linear enum Fetch {
     B0 { req: http.ClientRequest }
     W0 { call_: Send }
@@ -454,7 +637,7 @@ fn fetch_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Fetc
     }
 }
 
-// From line 118.
+// From line 147.
 pub linear enum Answers {
     B0 { base: str }
     W0 { kept_: AnswersW0 }
@@ -579,7 +762,7 @@ fn answers_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: An
     }
 }
 
-// From line 132.
+// From line 161.
 pub linear enum Limits {
     B0 { kept_: LimitsB0 }
     W0 { kept_: LimitsW0 }
@@ -706,7 +889,7 @@ fn limits_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Lim
     }
 }
 
-// From line 149.
+// From line 178.
 pub linear enum Connections {
     B0 { kept_: ConnectionsB0 }
     B1 { kept_: ConnectionsB1 }
@@ -807,7 +990,7 @@ fn connections_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_
     }
 }
 
-// From line 163.
+// From line 192.
 pub linear enum Broken {
     B0 { base: str }
     W0 { kept_: BrokenW0 }
@@ -874,7 +1057,7 @@ fn broken_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Bro
     }
 }
 
-// From line 171.
+// From line 200.
 pub linear enum Names {
     B0 { base: str }
     W0 { kept_: NamesW0 }
@@ -942,7 +1125,530 @@ fn names_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Name
     }
 }
 
-// From line 181.
+fn text_of(r: Result<Option<Vec<u8>>, http.ClientError>) -> str {
+    match r { .Ok(.Some(b)) => std.text.from_utf8_lossy(b), .Ok(.None) => "end", .Err(e) => why(.Err(e.clone())) }
+}
+// From line 214.
+pub linear enum ReadAll {
+    B0 { req: http.ClientRequest }
+    W0 { kept_: ReadAllW0 }
+    B6 { kept_: ReadAllB6 }
+    W7 { kept_: ReadAllW7 }
+    B8 { kept_: ReadAllB8 }
+    W8 { kept_: ReadAllW8 }
+    B17 { kept_: ReadAllB17 }
+}
+pub linear struct ReadAllW0 { log: Vec<str>, call_: Open }
+pub linear struct ReadAllB6 { a: Answer, log: Vec<str> }
+pub linear struct ReadAllW7 { a: Answer, log: Vec<str>, call_: Next }
+pub linear struct ReadAllB8 { a: Answer, log: Vec<str> }
+pub linear struct ReadAllW8 { a: Answer, log: Vec<str>, call_: Next }
+pub linear struct ReadAllB17 { a: Answer, log: Vec<str> }
+/// Every piece of an answer until its end or a failure, and what comes after that.
+fn read_all(move req: http.ClientRequest) -> ReadAll { .B0 { req: move req } }
+
+fn read_all_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: ReadAll, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<ReadAll, Vec<str>> needs { Web } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { req } => {
+                let log: Vec<str> = []
+                let call_ = open(move req)
+                st_ = .W0 { kept_: ReadAllW0 { log: move log, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let ReadAllW0 { log, call_ } = move kept_
+                match cardio.settle(try open_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: ReadAllW0 { log: move log, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(a) => {
+                                let a: Answer = move a
+                                log.push("${a.status} ${a.headers.get("x-kind") ?? "?"}")
+                                st_ = .B6 { kept_: ReadAllB6 { a: move a, log: move log } }
+                            }
+                            .Err(e) => {
+                                log.push(why(.Err(e)))
+                                let out_: Vec<str> = move log
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+            .B6 { kept_ } => {
+                let ReadAllB6 { a, log } = move kept_
+                let call_ = next(a)
+                st_ = .W7 { kept_: ReadAllW7 { a: move a, log: move log, call_: move call_ } }
+            }
+            .W7 { kept_ } => {
+                let ReadAllW7 { a, log, call_ } = move kept_
+                match cardio.settle(try next_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W7 { kept_: ReadAllW7 { a: move a, log: move log, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        match move got_2 {
+                            .Ok(.Some(b)) => {
+                                log.push(std.text.from_utf8_lossy(b))
+                                st_ = .B6 { kept_: ReadAllB6 { a: move a, log: move log } }
+                            }
+                            .Ok(.None) => {
+                                log.push("end")
+                                st_ = .B8 { kept_: ReadAllB8 { a: move a, log: move log } }
+                            }
+                            .Err(e) => {
+                                log.push(why(.Err(e)))
+                                st_ = .B8 { kept_: ReadAllB8 { a: move a, log: move log } }
+                            }
+                        }
+                    }
+                }
+            }
+            .B8 { kept_ } => {
+                let ReadAllB8 { a, log } = move kept_
+                let call_ = next(a)
+                st_ = .W8 { kept_: ReadAllW8 { a: move a, log: move log, call_: move call_ } }
+            }
+            .W8 { kept_ } => {
+                let ReadAllW8 { a, log, call_ } = move kept_
+                match cardio.settle(try next_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W8 { kept_: ReadAllW8 { a: move a, log: move log, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        match move got_3 {
+                            .Ok(p) => {
+                                log.push(text_of(.Ok(p)))
+                                st_ = .B17 { kept_: ReadAllB17 { a: move a, log: move log } }
+                            }
+                            .Err(e) => {
+                                log.push(why(.Err(e)))
+                                st_ = .B17 { kept_: ReadAllB17 { a: move a, log: move log } }
+                            }
+                        }
+                    }
+                }
+            }
+            .B17 { kept_ } => {
+                let ReadAllB17 { a, log } = move kept_
+                let out_: Vec<str> = move log
+                a.close(mut cx)
+                return .Done(move out_)
+            }
+        }
+    }
+}
+
+fn read_all_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: ReadAll, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { kept_ } => { let ReadAllW0 { call_, .. } = move kept_; open_cancel(move call_, mut cx) }
+        .B6 { kept_ } => { let ReadAllB6 { a, .. } = move kept_; a.close(mut cx) }
+        .W7 { kept_ } => { let ReadAllW7 { a, call_, .. } = move kept_; next_cancel(move call_, mut cx); a.close(mut cx) }
+        .B8 { kept_ } => { let ReadAllB8 { a, .. } = move kept_; a.close(mut cx) }
+        .W8 { kept_ } => { let ReadAllW8 { a, call_, .. } = move kept_; next_cancel(move call_, mut cx); a.close(mut cx) }
+        .B17 { kept_ } => { let ReadAllB17 { a, .. } = move kept_; a.close(mut cx) }
+    }
+}
+
+// From line 230.
+pub linear enum Pieces {
+    B0 { kept_: PiecesB0 }
+    W0 { kept_: PiecesW0 }
+    W1 { kept_: PiecesW1 }
+    W2 { kept_: PiecesW2 }
+    B8 { kept_: PiecesB8 }
+    W9 { kept_: PiecesW9 }
+}
+pub linear struct PiecesB0 { base: str, seen: Shared<Mutex<Seen>> }
+pub linear struct PiecesW0 { base: str, seen: Shared<Mutex<Seen>>, call_: ReadAll }
+pub linear struct PiecesW1 { base: str, log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: ReadAll }
+pub linear struct PiecesW2 { log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: Open }
+pub linear struct PiecesB8 { a: Answer, all: str, log: Vec<str>, missed: u64, seen: Shared<Mutex<Seen>> }
+pub linear struct PiecesW9 { a: Answer, all: str, log: Vec<str>, missed: u64, seen: Shared<Mutex<Seen>>, call_: cardio.Timeout<Next> }
+fn pieces(move base: str, move seen: Shared<Mutex<Seen>>) -> Pieces { .B0 { kept_: PiecesB0 { base: move base, seen: move seen } } }
+
+fn pieces_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Pieces, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<Pieces, Vec<str>> needs { Web, std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let PiecesB0 { base, seen } = move kept_
+                let call_ = read_all(http.ClientRequest.get("$base/drip"))
+                st_ = .W0 { kept_: PiecesW0 { base: move base, seen: move seen, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let PiecesW0 { base, seen, call_ } = move kept_
+                match read_all_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: PiecesW0 { base: move base, seen: move seen, call_: move call_ } }) }
+                    .Done(log) => {
+                        let call_ = read_all(http.ClientRequest.get("$base/moved"))
+                        st_ = .W1 { kept_: PiecesW1 { base: move base, log: move log, seen: move seen, call_: move call_ } }
+                    }
+                }
+            }
+            .W1 { kept_ } => {
+                let PiecesW1 { base, log, seen, call_ } = move kept_
+                match read_all_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W1 { kept_: PiecesW1 { base: move base, log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(empty) => {
+                        for x in empty { log.push(x.clone()) }
+                        let call_ = open(http.ClientRequest.get("$base/drip"))
+                        st_ = .W2 { kept_: PiecesW2 { log: move log, seen: move seen, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let PiecesW2 { log, seen, call_ } = move kept_
+                match cardio.settle(try open_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: PiecesW2 { log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(a) => {
+                                let a: Answer = move a
+                                let all: str = ""
+                                let missed: u64 = 0
+                                st_ = .B8 { kept_: PiecesB8 { a: move a, all: move all, log: move log, missed, seen: move seen } }
+                            }
+                            .Err(e) => {
+                                log.push(why(.Err(e)))
+                                let out_: Vec<str> = move log
+                                Shared.release_mutex(move seen)
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+            .B8 { kept_ } => {
+                let PiecesB8 { a, all, log, missed, seen } = move kept_
+                let call_ = cardio.timeout(std.time.millis(10), next(a))
+                st_ = .W9 { kept_: PiecesW9 { a: move a, all: move all, log: move log, missed, seen: move seen, call_: move call_ } }
+            }
+            .W9 { kept_ } => {
+                let PiecesW9 { a, all, log, missed, seen, call_ } = move kept_
+                let tried_: Option<cardio.Step<cardio.Timeout<Next>, Option<Vec<u8>>>> = try cardio.timeout_step(move call_, mut cx, next_step<S_, R_>, next_cancel<S_, R_>)
+                match move cardio.maybe(move tried_) {
+                    .Wait(call_) => { return .Wait(.W9 { kept_: PiecesW9 { a: move a, all: move all, log: move log, missed, seen: move seen, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        match move got_2 ?? .Some([]) {
+                            .Some(b) => {
+                                { if b.is_empty() { missed += 1 } else { all.push(std.text.from_utf8_lossy(b)) } }
+                                st_ = .B8 { kept_: PiecesB8 { a: move a, all: move all, log: move log, missed, seen: move seen } }
+                            }
+                            .None => {
+                                log.push(all)
+                                log.push(if missed > 4 { "missed some" } else { "missed $missed" })
+                                log.push("${look(seen).0} connection")
+                                let out_: Vec<str> = move log
+                                a.close(mut cx)
+                                Shared.release_mutex(move seen)
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn pieces_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: Pieces, mut cx: cardio.Cx<S_, R_>) needs { Web, std.sys.Clock } {
+    match move state_ {
+        .B0 { kept_ } => { let PiecesB0 { seen, .. } = move kept_; Shared.release_mutex(move seen) }
+        .W0 { kept_ } => { let PiecesW0 { seen, call_, .. } = move kept_; read_all_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W1 { kept_ } => { let PiecesW1 { seen, call_, .. } = move kept_; read_all_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W2 { kept_ } => { let PiecesW2 { seen, call_, .. } = move kept_; open_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .B8 { kept_ } => { let PiecesB8 { a, seen, .. } = move kept_; a.close(mut cx); Shared.release_mutex(move seen) }
+        .W9 { kept_ } => { let PiecesW9 { a, seen, call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, next_cancel<S_, R_>); a.close(mut cx); Shared.release_mutex(move seen) }
+    }
+}
+
+// From line 254.
+pub linear enum SlowReader {
+    B0 { kept_: SlowReaderB0 }
+    W0 { kept_: SlowReaderW0 }
+    W2 { kept_: SlowReaderW2 }
+    W6 { kept_: SlowReaderW6 }
+    B8 { kept_: SlowReaderB8 }
+    W9 { kept_: SlowReaderW9 }
+    B10 { kept_: SlowReaderB10 }
+}
+pub linear struct SlowReaderB0 { base: str, seen: Shared<Mutex<Seen>> }
+pub linear struct SlowReaderW0 { base: str, log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: Open }
+pub linear struct SlowReaderW2 { a: Answer, base: str, log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: cardio.Sleep }
+pub linear struct SlowReaderW6 { a: Answer, log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: Fetch }
+pub linear struct SlowReaderB8 { a: Answer, log: Vec<str>, seen: Shared<Mutex<Seen>>, size: u64 }
+pub linear struct SlowReaderW9 { a: Answer, log: Vec<str>, seen: Shared<Mutex<Seen>>, size: u64, call_: Next }
+pub linear struct SlowReaderB10 { a: Answer, log: Vec<str>, seen: Shared<Mutex<Seen>>, size: u64 }
+/// The server has to wait while nobody takes the pieces.
+fn slow_reader(move base: str, move seen: Shared<Mutex<Seen>>) -> SlowReader { .B0 { kept_: SlowReaderB0 { base: move base, seen: move seen } } }
+
+fn slow_reader_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: SlowReader, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<SlowReader, Vec<str>> needs { Web, std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let SlowReaderB0 { base, seen } = move kept_
+                let log: Vec<str> = []
+                let call_ = open(http.ClientRequest.get("$base/flood"))
+                st_ = .W0 { kept_: SlowReaderW0 { base: move base, log: move log, seen: move seen, call_: move call_ } }
+            }
+            .W0 { kept_ } => {
+                let SlowReaderW0 { base, log, seen, call_ } = move kept_
+                match cardio.settle(try open_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W0 { kept_: SlowReaderW0 { base: move base, log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(got_1) => {
+                        match move got_1 {
+                            .Ok(a) => {
+                                let a: Answer = move a
+                                let call_ = cardio.sleep(std.time.millis(300))
+                                st_ = .W2 { kept_: SlowReaderW2 { a: move a, base: move base, log: move log, seen: move seen, call_: move call_ } }
+                            }
+                            .Err(e) => {
+                                log.push(why(.Err(e)))
+                                let out_: Vec<str> = move log
+                                Shared.release_mutex(move seen)
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let SlowReaderW2 { a, base, log, seen, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: SlowReaderW2 { a: move a, base: move base, log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(_) => {
+                        let sent: u64 = Shared.with_mutex(seen) { s => s.sent }
+                        log.push(if sent < BLOCK * BLOCKS / 2 { "held" } else { "sent $sent" })
+                        let call_ = fetch(http.ClientRequest.get("$base/other"))
+                        st_ = .W6 { kept_: SlowReaderW6 { a: move a, log: move log, seen: move seen, call_: move call_ } }
+                    }
+                }
+            }
+            .W6 { kept_ } => {
+                let SlowReaderW6 { a, log, seen, call_ } = move kept_
+                match fetch_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { kept_: SlowReaderW6 { a: move a, log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        log.push(cardio.own(move got_2))
+                        let size: u64 = 0
+                        st_ = .B8 { kept_: SlowReaderB8 { a: move a, log: move log, seen: move seen, size } }
+                    }
+                }
+            }
+            .B8 { kept_ } => {
+                let SlowReaderB8 { a, log, seen, size } = move kept_
+                let call_ = next(a)
+                st_ = .W9 { kept_: SlowReaderW9 { a: move a, log: move log, seen: move seen, size, call_: move call_ } }
+            }
+            .W9 { kept_ } => {
+                let SlowReaderW9 { a, log, seen, size, call_ } = move kept_
+                match cardio.settle(try next_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W9 { kept_: SlowReaderW9 { a: move a, log: move log, seen: move seen, size, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        match move got_3 {
+                            .Ok(.Some(b)) => {
+                                size += b.len()
+                                st_ = .B8 { kept_: SlowReaderB8 { a: move a, log: move log, seen: move seen, size } }
+                            }
+                            .Ok(.None) => {
+                                st_ = .B10 { kept_: SlowReaderB10 { a: move a, log: move log, seen: move seen, size } }
+                            }
+                            .Err(e) => {
+                                log.push(why(.Err(e)))
+                                st_ = .B10 { kept_: SlowReaderB10 { a: move a, log: move log, seen: move seen, size } }
+                            }
+                        }
+                    }
+                }
+            }
+            .B10 { kept_ } => {
+                let SlowReaderB10 { a, log, seen, size } = move kept_
+                log.push("$size")
+                let out_: Vec<str> = move log
+                a.close(mut cx)
+                Shared.release_mutex(move seen)
+                return .Done(move out_)
+            }
+        }
+    }
+}
+
+fn slow_reader_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: SlowReader, mut cx: cardio.Cx<S_, R_>) needs { Web, std.sys.Clock } {
+    match move state_ {
+        .B0 { kept_ } => { let SlowReaderB0 { seen, .. } = move kept_; Shared.release_mutex(move seen) }
+        .W0 { kept_ } => { let SlowReaderW0 { seen, call_, .. } = move kept_; open_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W2 { kept_ } => { let SlowReaderW2 { a, seen, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); a.close(mut cx); Shared.release_mutex(move seen) }
+        .W6 { kept_ } => { let SlowReaderW6 { a, seen, call_, .. } = move kept_; fetch_cancel(move call_, mut cx); a.close(mut cx); Shared.release_mutex(move seen) }
+        .B8 { kept_ } => { let SlowReaderB8 { a, seen, .. } = move kept_; a.close(mut cx); Shared.release_mutex(move seen) }
+        .W9 { kept_ } => { let SlowReaderW9 { a, seen, call_, .. } = move kept_; next_cancel(move call_, mut cx); a.close(mut cx); Shared.release_mutex(move seen) }
+        .B10 { kept_ } => { let SlowReaderB10 { a, seen, .. } = move kept_; a.close(mut cx); Shared.release_mutex(move seen) }
+    }
+}
+
+// From line 277.
+pub linear enum FirstOf {
+    B0 { url: str }
+    W0 { call_: Open }
+    W2 { kept_: FirstOfW2 }
+}
+pub linear struct FirstOfW2 { a: Answer, call_: Next }
+/// Takes one piece and closes the answer.
+fn first_of(move url: str) -> FirstOf { .B0 { url: move url } }
+
+fn first_of_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: FirstOf, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<FirstOf, str> needs { Web } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { url } => {
+                let call_ = open(http.ClientRequest.get(url))
+                st_ = .W0 { call_: move call_ }
+            }
+            .W0 { call_ } => {
+                match cardio.settle(try open_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W0 { call_: move call_ }) }
+                    .Done(got_1) => {
+                        let got_2: Answer = cardio.ok(move got_1) ?? {
+                            let out_: str = "no answer"
+                            return .Done(move out_)
+                        }
+                        let a: Answer = move got_2
+                        let call_ = next(a)
+                        st_ = .W2 { kept_: FirstOfW2 { a: move a, call_: move call_ } }
+                    }
+                }
+            }
+            .W2 { kept_ } => {
+                let FirstOfW2 { a, call_ } = move kept_
+                match cardio.settle(try next_step(move call_, mut cx)) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: FirstOfW2 { a: move a, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        match move got_3 {
+                            .Ok(p) => {
+                                let out_: str = text_of(.Ok(p))
+                                a.close(mut cx)
+                                return .Done(move out_)
+                            }
+                            .Err(e) => {
+                                let out_: str = why(.Err(e))
+                                a.close(mut cx)
+                                return .Done(move out_)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn first_of_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: FirstOf, mut cx: cardio.Cx<S_, R_>) {
+    match move state_ {
+        .B0 { .. } => {}
+        .W0 { call_ } => { open_cancel(move call_, mut cx) }
+        .W2 { kept_ } => { let FirstOfW2 { a, call_ } = move kept_; next_cancel(move call_, mut cx); a.close(mut cx) }
+    }
+}
+
+// From line 283.
+pub linear enum BrokenOff {
+    B0 { kept_: BrokenOffB0 }
+    B1 { kept_: BrokenOffB1 }
+    W2 { kept_: BrokenOffW2 }
+    W3 { kept_: BrokenOffW3 }
+    W5 { kept_: BrokenOffW5 }
+    W6 { kept_: BrokenOffW6 }
+}
+pub linear struct BrokenOffB0 { base: str, seen: Shared<Mutex<Seen>> }
+pub linear struct BrokenOffB1 { at_1: u64, base: str, log: Vec<str>, seen: Shared<Mutex<Seen>> }
+pub linear struct BrokenOffW2 { at_1: u64, base: str, log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: ReadAll }
+pub linear struct BrokenOffW3 { base: str, log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: FirstOf }
+pub linear struct BrokenOffW5 { log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: cardio.Timeout<ReadAll> }
+pub linear struct BrokenOffW6 { log: Vec<str>, seen: Shared<Mutex<Seen>>, call_: cardio.Sleep }
+fn broken_off(move base: str, move seen: Shared<Mutex<Seen>>) -> BrokenOff { .B0 { kept_: BrokenOffB0 { base: move base, seen: move seen } } }
+
+fn broken_off_step<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: BrokenOff, mut cx: cardio.Cx<S_, R_>) -> cardio.Step<BrokenOff, Vec<str>> needs { Web, std.sys.Clock } {
+    let st_ = move state_
+    loop {
+        match move st_ {
+            .B0 { kept_ } => {
+                let BrokenOffB0 { base, seen } = move kept_
+                let log: Vec<str> = []
+                let at_1: u64 = 0
+                st_ = .B1 { kept_: BrokenOffB1 { at_1, base: move base, log: move log, seen: move seen } }
+            }
+            .B1 { kept_ } => {
+                let BrokenOffB1 { at_1, base, log, seen } = move kept_
+                if at_1 < ["/torn", "/stall", "/cut"].len() {
+                    let path = ["/torn", "/stall", "/cut"][at_1].clone()
+                    at_1 += 1
+                    let call_ = read_all(http.ClientRequest.get("$base$path").with_timeout(http.ClientTimeout { idle_ms: 50 }))
+                    st_ = .W2 { kept_: BrokenOffW2 { at_1, base: move base, log: move log, seen: move seen, call_: move call_ } }
+                } else {
+                    let call_ = first_of("$base/stall")
+                    st_ = .W3 { kept_: BrokenOffW3 { base: move base, log: move log, seen: move seen, call_: move call_ } }
+                }
+            }
+            .W2 { kept_ } => {
+                let BrokenOffW2 { at_1, base, log, seen, call_ } = move kept_
+                match read_all_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W2 { kept_: BrokenOffW2 { at_1, base: move base, log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(all) => {
+                        for x in all { log.push(x.clone()) }
+                        st_ = .B1 { kept_: BrokenOffB1 { at_1, base: move base, log: move log, seen: move seen } }
+                    }
+                }
+            }
+            .W3 { kept_ } => {
+                let BrokenOffW3 { base, log, seen, call_ } = move kept_
+                match first_of_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W3 { kept_: BrokenOffW3 { base: move base, log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(got_2) => {
+                        log.push(cardio.own(move got_2))
+                        let call_ = cardio.timeout(std.time.millis(50), read_all(http.ClientRequest.get("$base/late")))
+                        st_ = .W5 { kept_: BrokenOffW5 { log: move log, seen: move seen, call_: move call_ } }
+                    }
+                }
+            }
+            .W5 { kept_ } => {
+                let BrokenOffW5 { log, seen, call_ } = move kept_
+                match cardio.settle(try cardio.timeout_step(move call_, mut cx, read_all_step<S_, R_>, read_all_cancel<S_, R_>)) {
+                    .Wait(call_) => { return .Wait(.W5 { kept_: BrokenOffW5 { log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(got_3) => {
+                        let late: Vec<str> = cardio.ok(move got_3) ?? ["given up"]
+                        log.push(late[0].clone())
+                        let call_ = cardio.sleep(std.time.millis(50))
+                        st_ = .W6 { kept_: BrokenOffW6 { log: move log, seen: move seen, call_: move call_ } }
+                    }
+                }
+            }
+            .W6 { kept_ } => {
+                let BrokenOffW6 { log, seen, call_ } = move kept_
+                match cardio.sleep_step(move call_, mut cx) {
+                    .Wait(call_) => { return .Wait(.W6 { kept_: BrokenOffW6 { log: move log, seen: move seen, call_: move call_ } }) }
+                    .Done(_) => {
+                        log.push("${look(seen).1} open")
+                        let out_: Vec<str> = move log
+                        Shared.release_mutex(move seen)
+                        return .Done(move out_)
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn broken_off_cancel<S_: std.Storable + ?Discard, R_: std.Storable>(move state_: BrokenOff, mut cx: cardio.Cx<S_, R_>) needs { Web, std.sys.Clock } {
+    match move state_ {
+        .B0 { kept_ } => { let BrokenOffB0 { seen, .. } = move kept_; Shared.release_mutex(move seen) }
+        .B1 { kept_ } => { let BrokenOffB1 { seen, .. } = move kept_; Shared.release_mutex(move seen) }
+        .W2 { kept_ } => { let BrokenOffW2 { seen, call_, .. } = move kept_; read_all_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W3 { kept_ } => { let BrokenOffW3 { seen, call_, .. } = move kept_; first_of_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+        .W5 { kept_ } => { let BrokenOffW5 { seen, call_, .. } = move kept_; cardio.timeout_cancel(move call_, mut cx, read_all_cancel<S_, R_>); Shared.release_mutex(move seen) }
+        .W6 { kept_ } => { let BrokenOffW6 { seen, call_, .. } = move kept_; cardio.sleep_cancel(move call_, mut cx); Shared.release_mutex(move seen) }
+    }
+}
+
+// From line 300.
 pub linear enum Crowd {
     B0 { base: str }
     B1 { kept_: CrowdB1 }
@@ -1014,7 +1720,7 @@ fn crowd_cancel(move state_: Crowd, mut cx: cardio.Cx<AsyncTask, AsyncResult>) {
     }
 }
 
-// From line 193.
+// From line 312.
 pub linear enum SlowNames {
     B0 { base: str }
     W0 { kept_: SlowNamesW0 }
@@ -1127,6 +1833,28 @@ test "answers come whole, whatever their status" {
         assert run_tell(tell(0))? == ["200 echo a word", "404 nothing here", "302 ", "300000", "too large"]
     }
 }
+test "an answer comes in pieces" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = run_tell(tell(7))?
+        assert log[0..8] == ["200 drip", "word0", "word1", "word2", "word3", "word4", "end", "end"]
+        assert log[8..11] == ["302 ?", "end", "end"]
+        assert log[11..14] == ["word0word1word2word3word4", "missed some", "1 connection"]
+    }
+}
+test "a server waits for a task that is slow to take the pieces" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        assert run_tell(tell(8))? == ["held", "200 you asked for /other", "${BLOCK * BLOCKS}"]
+    }
+}
+test "an answer that breaks off is a failure, and closing one closes its connection" {
+    provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
+        let log = run_tell(tell(9))?
+        assert log[0..2] == ["200 ?", "half"] && log[2].starts_with("ResponseError.Malformed") && log[3] == "end"
+        assert log[4..8] == ["200 ?", "half", "RequestError.Timeout { phase: TimeoutPhase.Idle }", "end"]
+        assert log[8].starts_with("RequestError.")
+        assert log[9..12] == ["half", "given up", "0 open"]
+    }
+}
 test "a request ends at its time limits, and when its wait is cancelled" {
     provide { Machine, tls.awslc.Sys, tls.awslc.Live, Custom(local(), .None) } {
         let log = run_tell(tell(1))?
@@ -1173,7 +1901,7 @@ test "without a thread for the client, requests fail" {
         assert run_fetch(fetch(http.ClientRequest.get("http://127.0.0.1:1/")))?.contains("no thread left")
     }
 }
-// From line 282.
+// From line 426.
 pub linear enum SecureSite {
     B0 { l: cardio.Listener }
     W0 { kept_: SecureSiteW0 }
@@ -1385,7 +2113,7 @@ fn unseal(t: tls.Conn, mut rx: std.bytes.Bytes, mut plain: std.bytes.Bytes, mut 
 fn seal(t: tls.Conn, text: str, mut tx: std.bytes.Bytes) needs { tls.Tls } fails { tls.Error } {
     tx.with_vec { mut w => tls.Tls.seal(t, std.bytes.of_str(text), mut w)? }
 }
-// From line 330.
+// From line 474.
 pub linear enum Secret {
     B0 { host: str }
     W0 { call_: Fetch }
