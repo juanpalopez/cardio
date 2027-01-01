@@ -6,7 +6,7 @@ order: 66
 
 # Step functions
 
-This is what everything in Cardio comes down to, and what [the translator](await.md) writes for you. Write it yourself if you don't want a translator in your project, or for a [wait of your own](waiting.md#an-operation-of-your-own). It is more code, but plain Blood, and it runs the same way.
+This is what everything in Cardio comes down to, and what [the translator](translation.md) writes for you. Write it yourself if you don't want a translator in your project, or for a [wait of your own](waiting.md#an-operation-of-your-own). It is more code, but plain Blood, and it runs the same way.
 
 A step runs until it must wait, then returns `.Wait` with what it needs to go on. All tasks of a program are variants of one enum. This program (`examples/steps/hello.blood`) starts a task that sleeps for 50 ms, and waits for its result:
 

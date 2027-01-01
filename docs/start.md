@@ -14,7 +14,7 @@ In a Blood package (`blood new app` makes one), with Blood 0.0.25 to 0.0.29:
 blood pkg add github:juanpalopez/cardio@v0.2.0 --caps Clock,Net,Scheduler
 ```
 
-This writes the version to `package.blood` and its exact commit to `package.lock`. To move to a newer version, run the command again with its tag; `blood pkg update` stays on the tag you chose. Until 1.0, a new middle number (0.1 to 0.2) can change the API.
+This writes the version to `package.blood` and its exact commit to `package.lock`. To move to a newer version, run the command again with its tag; `blood pkg update` stays on the tag you chose. Until 1.0, a new middle number (0.1 to 0.2) can change the API: [What's new](changes.md) says what to do.
 
 Cardio needs `Clock` for timers, `Net` for sockets and the kernel's poller, and `Scheduler` for the threads of [blocking work](blocking.md). `blood check` asks for all three, even if your program uses no sockets or threads. If your own `package.blood` lists `caps`, it must include them too.
 
@@ -73,7 +73,7 @@ It prints `hello, blood, hello, cardio` after 50 ms, not 100, because both tasks
 
 **`await a?` gives a task's result**, or fails with `cardio.Cancelled` when the task was cancelled. `main` says so after `fails`, as every function in Blood does. After `needs` stands which services it uses itself.
 
-**The command writes `main.blood` beside `main.ablood`** and calls `blood run`. You can read that file, but change only the first one. In a package with another name, use that name in `entry`, `namespace` and the command.
+**The command writes `main.blood` beside `main.ablood`** and calls `blood run`. You can read that file, but change only the first one. [How the translator works](translation.md) explains what is in it. In a package with another name, use that name in `entry`, `namespace` and the command.
 
 When `async fn main` ends, the tasks that are left are cancelled and the program ends.
 

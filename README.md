@@ -6,7 +6,7 @@
 
 An async runtime for [Blood](https://github.com/anomalyco/blood): what Tokio does for Rust, written in plain Blood. One thread runs many thousands of waiting tasks, and a program can use all CPUs. In `examples/timers`, 100,000 tasks sleep at once on one thread with 22 MB.
 
-Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work. Works with Blood 0.0.25 to 0.0.29.
+Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on other threads, several CPUs and waiting for several things at once work, and so do HTTPS requests with the separate package [`cardio.https`](https://github.com/juanpalopez/cardio/tree/main/https). Works with Blood 0.0.25 to 0.0.29.
 
 ## Install
 
@@ -45,7 +45,7 @@ async fn main() needs { std.sys.Stdio } fails { cardio.Cancelled, std.sys.IoErro
 blood run async.blood -- run greet.main
 ```
 
-It prints `hello, blood, hello, cardio`. [The translator](docs/await.md) turns the file into plain Blood, `main.blood`, and then calls `blood run`.
+It prints `hello, blood, hello, cardio`. [The translator](docs/await.md) turns the file into plain Blood, `main.blood`, and then calls `blood run`. See [how it works](docs/translation.md).
 
 Both tasks sleep at the same time, on one thread. The same style gives you [TCP servers and clients](docs/network.md), [channels](docs/channels.md), [time limits and choices](docs/waiting.md), [work on other threads](docs/blocking.md) and [all CPUs](docs/workers.md).
 
@@ -59,6 +59,7 @@ Read it at [cardio.bloodpkgs.org](https://cardio.bloodpkgs.org/), with a page fo
 |---|---|
 | [Getting started](docs/start.md) | Adding Cardio, and the program above piece by piece |
 | [`await`](docs/await.md) | Writing tasks as `async fn`s: starting, awaiting and running them |
+| [How the translator works](docs/translation.md) | What becomes of an `async fn`, and what `async.blood` does |
 | [Tasks](docs/tasks.md) | Starting, awaiting, cancelling and waking tasks |
 | [Waiting](docs/waiting.md) | Timers, `timeout`, `any`, `all`, and operations of your own |
 | [Network](docs/network.md) | TCP servers and clients |
@@ -69,6 +70,7 @@ Read it at [cardio.bloodpkgs.org](https://cardio.bloodpkgs.org/), with a page fo
 | [Step functions](docs/steps.md) | Writing tasks without the translator |
 | [Testing](docs/testing.md) | Tests in which sleeping takes no time |
 | [Coming from Tokio](docs/tokio.md) | What each Tokio call becomes, and what behaves differently |
+| [What's new](docs/changes.md) | What each version added, and how to update |
 
 In a project that uses Cardio, `blood map 'cardio.*' --docs` lists every function and type, and `blood show --sig --docs cardio.run` explains one. The pages above come with the package too, so both match the version you use.
 
