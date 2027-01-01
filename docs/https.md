@@ -6,7 +6,7 @@ order: 45
 
 # HTTPS
 
-`cardio.https` lets a task wait for the answer to an HTTPS request while all other tasks go on. It is a package of its own in Cardio's repository, so a program that doesn't need it gets nothing more to trust. It needs Blood 0.0.28 or newer.
+`cardio.https` lets a task wait for the answer to an HTTPS request while all other tasks go on. It is a package of its own in Cardio's repository, so a program that doesn't need it gets nothing more to trust. It needs Blood 0.0.28 or newer: an older one refuses the lines below, because its `Grant` has no field `source`.
 
 ## Add it
 
@@ -105,4 +105,4 @@ async fn show(url: str) needs { cardio.https.Web, std.sys.Stdio } fails { http.C
 - **Giving up a `send` or an `open` gives up the request.** The server may have seen it.
 - **Only HTTPS to public addresses works with `Live`.** To reach a server on your own machine without encryption, for a test, use `Custom` with `allow_http` and `allow_private_ips`.
 - **Redirects are not followed**, proxies are not supported, and servers must know TLS 1.3.
-- **Blood calls its TLS unaudited**, so think twice before you trust it with secrets that matter.
+- **AWS-LC is C code that Blood trusts.** Blood can't check or confine it, as it does with Blood code.
