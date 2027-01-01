@@ -126,8 +126,6 @@ fn serve() -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails {
 - **The thread can begin before `run` does.** What it sends waits in the channel, and when that is full, the thread waits.
 - **`defer thread.join_ok()`** makes `serve` wait for the thread also when `run` fails. From then on `tx.send` gives `.Err`, so the thread can stop.
 
-`channel_from_thread` comes with the version after 0.2.0.
-
 ## Other threads
 
 Inside a task, `tx.to_thread(mut cx)?` and `rx.to_thread(mut cx)?` make a handle for a thread that runs no tasks. The original stays yours, so close it if you don't need it. On the other thread:

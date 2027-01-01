@@ -168,6 +168,63 @@ test "what one end writes the other reads, up to the most it asks for" {
     }
 }
 
+/// Receives by a call of its own, and waits with `can_read`.
+fn look_myself(end: Option<cardio.Conn>, mut cx: cardio.Cx<Job, str>) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(c) = end else { return "gone" }
+    while c.can_read(mut cx)? {
+        let buf = std.bytes.Bytes.new()
+        match c.with_fd(cx, { fd => try std.sys.Net.recv_upto(fd, mut buf, 9) })? {
+            .Ok(n) => { return if n == 0 { "ended" } else { buf.to_str_range(0, n) ?? "?" } }
+            .Err(e) if e.kind is .WouldBlock => c.read_blocked(mut cx)?
+            .Err(e) => fail e
+        }
+    }
+    "nothing"
+}
+
+test "code that receives by itself is woken when something comes and when the peer ends" {
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
+        assert play({ turn, mut ends, mut log, mut cx =>
+            log.push(look_myself(ends.server, mut cx) ?? "failed")
+            if turn == 0 { log.push(say(ends.client, "hello", mut cx)); return Next.Forget }
+            if turn == 1 {
+                log.push(look_myself(ends.server, mut cx) ?? "failed")
+                if ends.client is .Some(c) { c.shutdown_write(cx) ?? () }
+                return Next.Forget
+            }
+            Next.End
+        })? == ["nothing", "sent", "hello", "nothing", "ended", "ended"]
+    }
+}
+
+/// Sends by a call of its own until there is no room. False when there was none to begin with.
+fn fill_myself(end: Option<cardio.Conn>, mut cx: cardio.Cx<Job, str>) -> bool needs { std.sys.Net } fails { std.sys.IoError } {
+    let .Some(c) = end else { return false }
+    let part = std.bytes.Bytes.new()
+    for _ in 0..4096 { part.push_str("0123456789abcdef") }
+    let sent = false
+    while c.can_write(mut cx)? {
+        match c.with_fd(cx, { fd => try std.sys.Net.send_from(fd, part, 0) })? {
+            .Ok(_) => { sent = true }
+            .Err(e) if e.kind is .WouldBlock => c.write_blocked(mut cx)?
+            .Err(e) => fail e
+        }
+    }
+    sent
+}
+
+test "code that sends by itself stops when there is no room, and goes on once there is" {
+    // A real network, because the simulated one always has room.
+    provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sys.Poll.Live, std.sys.Net.Live, std.sys.Clock.Live } {
+        assert play({ _turn, mut ends, mut log, mut cx =>
+            if fill_myself(ends.client, mut cx) ?? false { log.push("sent") }
+            if log.len() == 2 { return Next.End }
+            while look(ends.server, 65536, mut cx) != "nothing" {}
+            Next.After(1)
+        })? == ["sent", "sent", "ended"]
+    }
+}
+
 test "a wait that was given up leaves the connection as it was" {
     provide { std.sim.SimTapeStore, std.sim.SimClockStore, std.sim.SimNetStore, std.sim.NetEnv } {
         // Nothing wakes the script after its wait was cancelled, so the program is stuck.
