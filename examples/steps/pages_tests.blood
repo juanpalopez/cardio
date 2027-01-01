@@ -1,8 +1,8 @@
 /// Keeps the pages and these programs the same.
 namespace steps.tests
 
-const PAGES: [str; 13] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/network.md", "docs/channels.md", "docs/blocking.md", "docs/workers.md", "docs/libraries.md", "docs/steps.md", "docs/await.md", "docs/testing.md", "docs/tokio.md"]
-const PROGRAMS: [str; 22] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood", "crawl.blood", "lines.blood", "primes.blood", "batch.blood", "echo.blood", "../echo/main.ablood", "../await/main.ablood", "../greet/main.ablood", "../greet/main_tests.ablood", "../../await/tests/program/main.ablood", "../../await/tests/program/lib/lib.ablood", "prices.ablood", "../cpus/main.ablood", "../guide/tasks.ablood", "../guide/waiting.ablood", "../guide/network.ablood", "../guide/channels.ablood", "../guide/blocking.ablood"]
+const PAGES: [str; 14] = ["README.md", "docs/start.md", "docs/tasks.md", "docs/waiting.md", "docs/network.md", "docs/https.md", "docs/channels.md", "docs/blocking.md", "docs/workers.md", "docs/libraries.md", "docs/steps.md", "docs/await.md", "docs/testing.md", "docs/tokio.md"]
+const PROGRAMS: [str; 23] = ["hello.blood", "hello_tests.blood", "crew.blood", "ask.blood", "crawl.blood", "lines.blood", "primes.blood", "batch.blood", "echo.blood", "../echo/main.ablood", "../await/main.ablood", "../greet/main.ablood", "../greet/main_tests.ablood", "../../await/tests/program/main.ablood", "../../await/tests/program/lib/lib.ablood", "prices.ablood", "../cpus/main.ablood", "../guide/tasks.ablood", "../guide/waiting.ablood", "../guide/network.ablood", "../guide/channels.ablood", "../guide/blocking.ablood", "../../https/example/main.ablood"]
 
 test "every piece of Blood code in the pages is in a program here" {
     provide { std.sys.SystemFs } {
@@ -25,7 +25,11 @@ test "every piece of Blood code in the pages is in a program here" {
 test "the pages and cardio.https use the version in package.blood" {
     provide { std.sys.SystemFs } {
         let version = std.sys.Fs.read_text("package.blood")?.split("version: \"")[1].split("\"")[0]
-        if !std.sys.Fs.read_text("https/package.blood")?.contains("tag: \"v$version\"") { std.test.fail_msg("https/package.blood doesn't use Cardio v$version") }
+        for file in ["https/package.blood", "https/example/package.blood", "docs/https.md"] {
+            let tags = std.sys.Fs.read_text(file)?.split(" tag: \"")
+            assert tags.len() > 1
+            for i in 1..tags.len() { if !tags[i].starts_with("v$version\"") { std.test.fail_msg("$file doesn't use Cardio v$version") } }
+        }
         let found: u64 = 0
         for page in PAGES {
             let parts = std.sys.Fs.read_text(page)?.split("blood pkg add ")

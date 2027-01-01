@@ -47,7 +47,7 @@ cardio-await run greet.main
 
 It prints `hello, blood, hello, cardio`. [`cardio-await`](docs/await.md) turns the file into plain Blood, `main.blood`, and then calls `blood`.
 
-Both tasks sleep at the same time, on one thread. The same style gives you [TCP servers and clients](docs/network.md), [channels](docs/channels.md), [time limits and choices](docs/waiting.md), [work on other threads](docs/blocking.md) and [all CPUs](docs/workers.md).
+Both tasks sleep at the same time, on one thread. The same style gives you [TCP servers and clients](docs/network.md), [HTTPS requests](docs/https.md), [channels](docs/channels.md), [time limits and choices](docs/waiting.md), [work on other threads](docs/blocking.md) and [all CPUs](docs/workers.md).
 
 **Prefer no translator?** Then write what it would: a `step` function that moves each task from one wait to the next. That is plain Blood, needs nothing but the library, and works with everything here. See [Step functions](docs/steps.md).
 
@@ -62,6 +62,7 @@ Read it at [cardio.bloodpkgs.org](https://cardio.bloodpkgs.org/), with a page fo
 | [Tasks](docs/tasks.md) | Starting, awaiting, cancelling and waking tasks |
 | [Waiting](docs/waiting.md) | Timers, `timeout`, `any`, `all`, and operations of your own |
 | [Network](docs/network.md) | TCP servers and clients |
+| [HTTPS](docs/https.md) | HTTPS requests that tasks wait for |
 | [Channels](docs/channels.md) | Passing values between tasks, and to and from other threads |
 | [Blocking work](docs/blocking.md) | Reading files and other work that would hold up all tasks |
 | [Several CPUs](docs/workers.md) | Workers, spreading tasks and connections over them |
@@ -94,4 +95,4 @@ The `await` translator is in `await/`. After a change to the translator or to an
 
 `blood test` runs all other tests. The programs in the docs live in `examples/`: those with step functions in `steps`, those with `await` in the other folders; change a page and its program together, or a test fails.
 
-To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` lines, and the `tag` in `https/package.blood` (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.
+To release a version, change `version` in `package.blood` and in the docs' `blood pkg add` lines, and each `tag` in `https/package.blood`, `https/example/package.blood` and `docs/https.md` (a test compares them), merge, and tag that commit on `main`: `git tag v0.1.0 && git push origin v0.1.0`. Never move a tag that is out: `package.lock` files point at its commit.

@@ -1,0 +1,43 @@
+/// Asks several addresses at once, and then prints the first answer while it comes in:
+/// `fetch.main https://pypi.org https://registry.npmjs.org`
+namespace fetch
+
+/// Takes an answer as a whole.
+async fn ask(url: str) -> str needs { cardio.https.Web } {
+    match await cardio.https.send(http.ClientRequest.get(url)) {
+        .Ok(r) => "$url: status ${r.status}, ${r.body.len()} bytes"
+        .Err(e) => "$url: $e"
+    }
+}
+
+/// Asks all of them at the same time.
+async fn ask_all(urls: Vec<str>) needs { cardio.https.Web, std.sys.Stdio } fails { cardio.Cancelled, std.sys.IoError } {
+    let all: Vec<cardio.Task<Ask>> = []
+    for url in urls { all.push(cx.spawn(ask(url.clone()))) }
+    for t in all {
+        let line = await t?
+        std.sys.Stdio.write_out("$line\n")?
+    }
+}
+
+/// Prints an answer while it comes in.
+async fn show(url: str) needs { cardio.https.Web, std.sys.Stdio } fails { http.ClientError, std.sys.IoError } {
+    let req: http.ClientRequest = http.ClientRequest.get(url).with_timeout(http.ClientTimeout.streaming())
+    let a: cardio.https.Answer = await cardio.https.open(move req)?
+    defer a.close(mut cx)
+    loop {
+        let piece: Option<Vec<u8>> = await cardio.https.next(a)?
+        let data: Vec<u8> = piece ?? break
+        std.sys.Stdio.write_out(data)?
+    }
+}
+
+async fn both(urls: Vec<str>) needs { cardio.https.Web, std.sys.Stdio } fails { http.ClientError, cardio.Cancelled, std.sys.IoError } {
+    await ask_all(urls.clone())?
+    if !urls.is_empty() { await show(urls[0].clone())? }
+}
+
+pub fn main() needs { std.sys.Threads, std.sys.Dns, std.sys.TlsRoots, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.Env, std.sys.Stdio } fails { http.ClientError, cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let urls = std.os.args()
+    provide { tls.awslc.Sys, cardio.https.Live } { cardio.run(both(urls))? }
+}

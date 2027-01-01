@@ -96,7 +96,7 @@ async fn ask(port: u16, message: str) -> str needs { std.sys.Net, std.sys.Poll, 
 
 ## Not there yet
 
-Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS.
+Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets, and TLS on a `Conn`. To send HTTPS requests, use [`cardio.https`](https.md).
 
 ## With step functions
 
