@@ -33,6 +33,12 @@ Cardio's own functions are the same, so your code stays as it is.
    blood run async.blood
    ```
 
+   If your `package.blood` lists `caps`, or other packages depend on yours, also add this line to it, which keeps the script out of your package:
+
+   ```text
+       unloaded: ["async.blood"]
+   ```
+
 3. Commit `async.blood` and the translated files. In CI, leave out the step that installed `cardio-await`, and write `blood run async.blood -- --check` where it said `cardio-await --check`.
 
 ## 0.1.0
