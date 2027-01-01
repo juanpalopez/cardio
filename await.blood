@@ -836,7 +836,7 @@ fn cancel_arm(f: AsyncFn, p: Plan, tag: str, held: Vec<str>, armed: Vec<str>, ca
 // await/src/errors.blood
 // Turns the places in Blood's messages, which are in translated files, into places in the `.ablood` files.
 
-/// A translated file. `source` and `made`: the lines of both. `from`: for each made line the source line it is
+/// A translated file. `path`: as Blood names it, see [[folder_name]]. `source` and `made`: the lines of both. `from`: for each made line the source line it is
 /// for, or 0.
 pub struct Origin { path: str, source: Vec<str>, made: Vec<str>, from: Vec<u64> }
 /// Reads messages line by line. `file`: the one that the last place was in. `shown`: the source line shown last.
@@ -848,9 +848,6 @@ fn digits(l: str, from: u64) -> u64 {
     while i < l.len() && l.byte(i) >= '0' && l.byte(i) <= '9' { i += 1 }
     i
 }
-/// Whether Blood's `said` is the file `path`: it may name it from the workspace's folder, or from this one.
-fn is_file(said: str, path: str) -> bool { said == path || said.ends_with("/$path") || path.ends_with("/$said") }
-
 /// A line of a message for people who only know the source, or nothing when it says the same again.
 pub fn Places.line(mut p: Places, l: str) -> Option<str> {
     if snippet(mut p, l) is .Some(shown) { return shown }
@@ -866,7 +863,7 @@ pub fn Places.line(mut p: Places, l: str) -> Option<str> {
         if to == end + 1 { continue }
         p.shown = 0
         p.file = .None
-        for i in 0..p.files.len() { if is_file(l[start..end].clone(), p.files[i].path) { p.file = .Some(i) } }
+        for i in 0..p.files.len() { if l[start..end] == p.files[i].path { p.file = .Some(i) } }
         let i = p.file ?? { continue }
         let made = std.num.parse_u64(l[end + 1..to].clone()) ?? 0
         let line = source_of(p.files[i], made)
@@ -1472,7 +1469,7 @@ pub struct Sig { name: str, generics: Vec<str>, params: Vec<str>, ret: str, need
 /// Cardio's own functions, so nobody has to list its files. A test compares this with `src/`. `timeout`,
 /// `any`, `all` and their like are missing here: they take other waits, which [[state_of]] and
 /// [[answer]] know about. `blocking` is missing because its step takes the work as a function.
-const CARDIO: [str; 72] = [
+const CARDIO: [str; 76] = [
     "pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId",
     "pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
     "pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool",
@@ -1509,6 +1506,7 @@ const CARDIO: [str; 72] = [
     "pub fn Conn.shutdown_write<S: ?Discard, R>(c: Conn, cx: Cx<S, R>) needs { std.sys.Net } fails { std.sys.IoError }",
     "pub fn Conn.close<S: ?Discard, R>(move c: Conn, mut cx: Cx<S, R>) needs { std.sys.Net }",
     "pub fn channel<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Sender<T>, Receiver<T>) requires room > 0",
+    "pub fn channel_from_thread<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Inlet<T>, Receiver<T>) requires room > 0",
     "pub fn Sender.share<T: std.Portable + std.Storable + ?Discard>(tx: Sender<T>) -> Sender<T>",
     "pub fn Sender.close<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(move tx: Sender<T>, mut cx: Cx<S, R>)",
     "pub fn Sender.try_send<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, move item: T, mut cx: Cx<S, R>) -> Result<(), std.sync.SendError<T>>",
@@ -1545,6 +1543,9 @@ const CARDIO: [str; 72] = [
     "pub fn loose_conn(move fd: std.os.Fd) -> LooseConn needs { std.sys.Net } fails { std.sys.IoError }",
     "pub fn Conn.with_fd<T, S: ?Discard, R>(c: Conn, cx: Cx<S, R>, look: (std.os.Fd) -> T from {}) -> T from {} fails { std.sys.IoError }",
     "pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd",
+    "pub fn Inlet.send<T: std.Portable + std.Storable + ?Discard>(tx: Inlet<T>, move item: T) -> Result<(), T>",
+    "pub fn Inlet.finish<T: std.Portable + std.Storable + ?Discard>(tx: Inlet<T>)",
+    "pub fn Inlet.close<T: std.Portable + std.Storable + ?Discard>(move tx: Inlet<T>)",
 ]
 
 /// The functions of the package `cardio.https`, compared with `https/https.blood`.
@@ -2981,9 +2982,35 @@ fn translate_and_call() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.
     if bad { std.sys.Process.exit(1) }
     if then.is_empty() { return }
     let places = Places { files: [], file: .None, shown: 0 }
-    for f in done { for s in all { if s.1.path == f.path { places.files.push(Origin { path: target(f.path), source: s.1.text.split("\n"), made: f.text.split("\n"), from: f.from.clone() }) } } }
+    let folder = folder_name(std.sys.Fs.resolve(".")?)?
+    for f in done { for s in all { if s.1.path == f.path { places.files.push(Origin { path: "$folder${target(f.path)}", source: s.1.text.split("\n"), made: f.text.split("\n"), from: f.from.clone() }) } } }
     let code = call(then, mut places)?
     std.sys.Process.exit(code)
+}
+
+/// What Blood puts before the names of the files in the folder `here`, such as `app/`. It names every file from the folder
+/// of the workspace, or from that of the package if it is in none. So files of two packages that are both called
+/// `main.blood` can be told apart.
+fn folder_name(here: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let (root, at) = (here.clone(), here.clone())
+    let in_package = false
+    loop {
+        if std.sys.Fs.exists("$at/workspace.blood")? {
+            // A folder in between can hold a package that isn't a member.
+            let member = if root == at || !in_package { true } else {
+                let package = root[at.len() + 1..root.len()].clone()
+                // Members are names of folders, or end in `/*` for all those in one.
+                let all = "${package[0..package.len() - package.split("/").slice(package.split("/").len() - 1, package.split("/").len())[0].len()]}*"
+                read_source("$at/workspace.blood")?.split("\"").any({ m => m == package || m == all })
+            }
+            if member { root = at; break }
+        }
+        if !in_package && std.sys.Fs.exists("$at/package.blood")? { in_package = true; root = at.clone() }
+        let parts = at.split("/").len()
+        if parts < 3 { break }
+        at = std.text.join(at.split("/").slice(0, parts - 1), "/")
+    }
+    if root == here { "" } else { "${here[root.len() + 1..here.len()]}/" }
 }
 
 /// Runs `blood` and shows its messages with places in the sources.

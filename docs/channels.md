@@ -78,9 +78,59 @@ Each function closes its handles with `defer`, also when its task is cancelled. 
 
 A channel can carry `linear` values, such as a `Conn`. They can't just be dropped, so close such a channel with `rx.close_with(mut cx, drop)`, and with step functions cancel a `send` with `cardio.send_cancel_with(move w, mut cx, drop)`. Both take a function for items that are left, such as `{ move c, mut cx => c.close(mut cx) }`. To send a connection to another worker, [detach it](workers.md#connections) first.
 
+## Events from another thread
+
+Some libraries only have calls that block, such as "wait for the next event". Let a thread make those calls and hand what it gets to your tasks through `cardio.channel_from_thread`. It makes a channel before `run` starts, with an `Inlet` for other threads and a `Receiver` for a task. In this program (`examples/feed/main.ablood`), this runs on the thread:
+
+```blood
+/// Runs on a thread of its own.
+fn read_events(tx: cardio.Inlet<str>) needs { std.sys.Clock } {
+    let n: u64 = 1
+    while next_event(n) is .Some(event) {
+        // Nobody listens any more.
+        if tx.send(event) is .Err(_) { break }
+        n += 1
+    }
+    tx.finish()
+}
+```
+
+And these are the tasks, and the function that starts both sides:
+
+```blood
+/// Starts a task for each event, until no more will come.
+async fn listen(events: cardio.Receiver<str>) -> u64 fails { cardio.Cancelled } {
+    defer events.close(mut cx)
+    let started: Vec<cardio.Task<Handle>> = []
+    while await cardio.recv(events) is .Some(event) { started.push(cx.spawn(handle(event))) }
+    let sum: u64 = 0
+    for t in started { sum += await t? }
+    sum
+}
+```
+
+```blood
+fn serve() -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let (tx, rx) = cardio.channel_from_thread<str>(64)
+    defer tx.close()
+    scope {
+        let thread = fork { read_events(tx) }
+        defer thread.join_ok()
+        cardio.run(listen(move rx))?
+    }
+}
+```
+
+- **Any number of threads can borrow the inlet `tx`.** `tx.send(move item)` blocks the thread while the channel is full, and gives `.Err(item)` when nobody will receive it.
+- **Call `tx.finish()` when no more will come.** Then the tasks get what is left and the end. Without it, `run` waits for more. `tx.close()` does that too, but a `fork` can't call it, because it only borrows `tx`.
+- **The thread can begin before `run` does.** What it sends waits in the channel, and when that is full, the thread waits.
+- **`defer thread.join_ok()`** makes `serve` wait for the thread also when `run` fails. From then on `tx.send` gives `.Err`, so the thread can stop.
+
+`channel_from_thread` comes with the version after 0.2.0.
+
 ## Other threads
 
-`tx.to_thread(mut cx)?` and `rx.to_thread(mut cx)?` make a handle for a thread that runs no tasks. The original stays yours, so close it if you don't need it. On the other thread:
+Inside a task, `tx.to_thread(mut cx)?` and `rx.to_thread(mut cx)?` make a handle for a thread that runs no tasks. The original stays yours, so close it if you don't need it. On the other thread:
 
 | Write | What happens |
 |---|---|

@@ -44,7 +44,7 @@ pub fn blocking_step<A: std.Portable + std.Storable + ?Discard, T: std.Portable 
             if !may_begin(mut cx, mut ticket) { return .Wait(Blocking { at: .New { arg: move arg, ticket } }) }
             let me = cx.me()
             let out = Shared.new_mutex<Outcome<T>>(Outcome { v: .None, who: me })
-            let bell: Option<Bell> = try new_bell(mut cx)
+            let bell: Option<Bell> = try new_bell(cx)
             let job = Job { arg: move arg, out: out.share(), bell: move bell }
             // Without a bell the work runs right here, and its end isn't counted.
             if job.bell.is_none() { offer_threads(mut cx) } else { cx.crew.busy += 1 }
@@ -69,7 +69,7 @@ pub fn Job.run<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.
     let v: Option<T> = .Some(work(move arg))
     let who = Shared.with_mutex(out) { mut o => o.v = std.mem.replace(mut v, .None); o.who }
     Shared.release_mutex(move out)
-    match move bell { .Some(b) => { ring(b, who); drop_bell(move b, 1) }, .None => () }
+    match move bell { .Some(b) => { ring(b.team, who); drop_bell(move b, 1) }, .None => () }
 }
 
 priv fn finish<A: std.Portable + std.Storable + ?Discard, T: std.Portable + std.Storable>(move out: Shared<Mutex<Outcome<T>>>, me: TaskId) -> Step<Blocking<A, T>, T> {

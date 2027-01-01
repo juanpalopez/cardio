@@ -641,3 +641,142 @@ test "a channel can go from one run to the next" {
 }
 fn never_rx(move r: cardio.Receiver<u64>) { assert false; never_rx(move r) }
 fn never_tx(move t: cardio.Sender<u64>) { assert false; never_tx(move t) }
+
+// ---- a channel that a thread fills ----
+
+/// Lets the other side get ahead, on the real clock.
+fn rest(ms: i64) needs { std.sys.Clock } { std.sys.Clock.sleep(std.time.millis(ms)) }
+
+linear struct Count { rx: cardio.Receiver<u64>, w: cardio.Recv<u64>, left: u64, sum: u64 }
+/// Adds up what comes, at most `most` items.
+fn count(move rx: cardio.Receiver<u64>, most: u64) -> Count { let w = cardio.recv(rx); Count { rx: move rx, w: move w, left: most, sum: 0 } }
+fn count_step(move c: Count, mut cx: cardio.Cx<Count, u64>) -> cardio.Step<Count, u64> { count_step_in(move c, mut cx) }
+fn count_step_in<S: ?Discard, R>(move c: Count, mut cx: cardio.Cx<S, R>) -> cardio.Step<Count, u64> {
+    let Count { rx, w, left, sum } = move c
+    loop {
+        match move cardio.recv_step(move w, mut cx) {
+            .Wait(w) => { return .Wait(Count { rx: move rx, w: move w, left, sum }) }
+            .Done(got) => {
+                left -= 1
+                if got is .Some(n) { sum += n }
+                if got is .None || left == 0 { rx.close(mut cx); return .Done(sum) }
+                w = cardio.recv(rx)
+            }
+        }
+    }
+}
+fn count_cancel(move c: Count, mut cx: cardio.Cx<Count, u64>) { let Count { rx, w, .. } = move c; cardio.recv_cancel(move w, mut cx); rx.close(mut cx) }
+
+test "a fork fills a channel that was made before the run" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        for room in [1u64, 3, 64] { for late in [false, true] {
+            let (tx, rx) = cardio.channel_from_thread<u64>(room)
+            defer tx.close()
+            let sum = scope {
+                let feed = fork { for i in 1..2001u64 { assert tx.send(i) is .Ok(_) }; tx.finish(); tx.finish() }
+                // The thread is then ahead, and waits for room before there is a loop.
+                if late { rest(5) }
+                let sum: Option<u64> = try cardio.run(count(move rx, 1_000_000), count_step, count_cancel)
+                feed.join_ok()
+                sum
+            }
+            assert sum == .Some(2_001_000)
+        } }
+    }
+}
+
+test "several forks fill a channel through one sender" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let (tx, rx) = cardio.channel_from_thread<u64>(2)
+        defer tx.close()
+        let at_work = std.sync.Atomic.new(3u64)
+        let sum = scope {
+            let a = fork { for i in 1..1001u64 { let _ = tx.send(i) }; if at_work.fetch_sub(1, .AcqRel) == 1 { tx.finish() } }
+            let b = fork { for i in 1..1001u64 { let _ = tx.send(i) }; if at_work.fetch_sub(1, .AcqRel) == 1 { tx.finish() } }
+            let c = fork { for i in 1..1001u64 { let _ = tx.send(i) }; if at_work.fetch_sub(1, .AcqRel) == 1 { tx.finish() } }
+            let sum: Option<u64> = try cardio.run(count(move rx, 1_000_000), count_step, count_cancel)
+            a.join_ok(); b.join_ok(); c.join_ok()
+            sum
+        }
+        let _ = std.sync.Atomic.into_inner(move at_work)
+        assert sum == .Some(1_501_500)
+    }
+}
+
+test "a run waits for a thread that may still send, and isn't stuck" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let (tx, rx) = cardio.channel_from_thread<u64>(1)
+        defer tx.close()
+        let sum = scope {
+            let feed = fork { rest(30); let _ = tx.send(7); rest(30); tx.finish() }
+            let sum: Option<u64> = try cardio.run(count(move rx, 1_000_000), count_step, count_cancel)
+            feed.join_ok()
+            sum
+        }
+        assert sum == .Some(7)
+    }
+}
+
+test "a thread gets its item back once the tasks have stopped receiving" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        let (tx, rx) = cardio.channel_from_thread<u64>(2)
+        defer tx.close()
+        let (sum, sent) = scope {
+            // It waits for room when the receiver closes.
+            let feed = fork { let n = 0u64; while tx.send(1) is .Ok(_) { n += 1 }; n }
+            let sum: Option<u64> = try cardio.run(count(move rx, 5), count_step, count_cancel)
+            (sum, feed.join_ok())
+        }
+        assert sum == .Some(5) && sent >= 5 && sent <= 7
+        assert tx.send(9) == .Err(9)
+    }
+}
+
+test "a fork fills a channel that several workers use" {
+    provide { std.sys.Poll.Live, std.sys.Clock.Live, std.tasks.PoolTasks } {
+        for _ in 0..20 {
+            let (tx, rx) = cardio.channel_from_thread<u64>(3)
+            defer tx.close()
+            let sum = scope {
+                let feed = fork { for i in 1..501u64 { let _ = tx.send(i) }; tx.finish() }
+                let sum: Option<u64> = try cardio.run_on(3, spread(move rx), spread_step, spread_cancel)
+                feed.join_ok()
+                sum
+            }
+            assert sum == .Some(125_250)
+        }
+    }
+}
+
+linear enum Spread { Start(cardio.Receiver<u64>), Count(Count), All { kids: Vec<cardio.Join>, sum: u64 } }
+fn spread(move rx: cardio.Receiver<u64>) -> Spread { .Start(move rx) }
+/// Receives on every worker, and adds up what each got.
+fn spread_step(move s: Spread, mut cx: cardio.Cx<Spread, u64>) -> cardio.Step<Spread, u64> {
+    let now = move s
+    loop {
+        match move now {
+            .Start(rx) => {
+                let kids: Vec<cardio.Join> = Vec.new_linear()
+                for i in 0..cx.workers() { kids.push_linear(cardio.join(cx.spawn_on(i, .Count(count(rx.share(), 1_000_000))))) }
+                rx.close(mut cx)
+                now = .All { kids: move kids, sum: 0 }
+            }
+            .Count(c) => match move count_step_in(move c, mut cx) { .Wait(c) => { return .Wait(.Count(move c)) }, .Done(n) => { return .Done(n) } }
+            .All { kids, sum } => match move (try kids.pop_linear()) {
+                .Ok(j) => match move (try cardio.join_step(move j, mut cx)) {
+                    .Ok(.Wait(j)) => { kids.push_linear(move j); return .Wait(.All { kids: move kids, sum }) }
+                    .Ok(.Done(n)) => { now = .All { kids: move kids, sum: sum + n } }
+                    .Err(_) => { now = .All { kids: move kids, sum } }
+                }
+                .Err(_) => { for j in move kids { cardio.join_cancel(move j, mut cx) }; return .Done(sum) }
+            }
+        }
+    }
+}
+fn spread_cancel(move s: Spread, mut cx: cardio.Cx<Spread, u64>) {
+    match move s {
+        .Start(rx) => rx.close(mut cx)
+        .Count(c) => { let Count { rx, w, .. } = move c; cardio.recv_cancel(move w, mut cx); rx.close(mut cx) }
+        .All { kids, .. } => { for j in move kids { cardio.join_cancel(move j, mut cx) } }
+    }
+}

@@ -6,6 +6,12 @@ order: 90
 
 # What's new
 
+## Not released yet
+
+**Events from another thread.** `cardio.channel_from_thread` makes a channel that a blocking thread fills and tasks empty. Before, that took about 25 lines of setup. See [Events from another thread](channels.md#events-from-another-thread).
+
+**Errors at the right place in a project with several packages.** When two packages had a file of the same name, such as `main.blood`, the translator could show an error of one at a line of the other.
+
 ## 0.2.0
 
 **`async` and `await` with nothing to install.** A project keeps one small file, `async.blood`, and runs `blood run async.blood -- run app.main`. Other computers and CI need only Blood. Before, each computer needed the command `cardio-await`, which still works. See [Get `async` and `await`](start.md#get-async-and-await), and [How the translator works](translation.md).
