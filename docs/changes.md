@@ -10,7 +10,7 @@ order: 90
 
 **`async` and `await` with nothing to install.** A project keeps one small file, `async.blood`, and runs `blood run async.blood -- run app.main`. Other computers and CI need only Blood. Before, each computer needed the command `cardio-await`, which still works. See [Get `async` and `await`](start.md#get-async-and-await), and [How the translator works](translation.md).
 
-**HTTPS requests.** A separate package, [`cardio.https`](https://github.com/juanpalopez/cardio/tree/main/https), sends them while other tasks go on. `send` waits for the whole answer, and `open` and `next` take it in pieces as it comes. It needs Blood 0.0.28 or newer.
+**HTTPS requests.** A separate package, [`cardio.https`](https.md), sends them while other tasks go on. `send` waits for the whole answer, and `open` and `next` take it in pieces as it comes. It needs Blood 0.0.28 or newer, and isn't for production yet, because Blood calls its TLS unaudited.
 
 **Blood 0.0.28 and 0.0.29** work too. 0.0.25 is still the oldest.
 

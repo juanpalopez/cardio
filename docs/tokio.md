@@ -31,6 +31,7 @@ Blood has no `async`/`await`. What the Rust compiler does with an `async fn`, Ca
 | `TcpStream::connect` | `cardio.connect` |
 | `read_buf`, `write_all` | `cardio.read`, `cardio.write` |
 | dropping a `TcpStream` | `c.close(mut cx)` |
+| `reqwest::get(url)`, `resp.chunk()` | `cardio.https.send` or `open`, `cardio.https.next`; see [HTTPS](https.md) |
 | `mpsc::channel(n)` | `cardio.channel<T>(n)`; the receiver can be shared too |
 | `tx.send(v).await`, `rx.recv().await` | `cardio.send(tx, move v)`, `cardio.recv(rx)` |
 | `tx.try_send(v)`, `rx.try_recv()` | `tx.try_send(move v, mut cx)`, `rx.try_recv(mut cx)` |
