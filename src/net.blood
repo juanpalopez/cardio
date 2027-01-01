@@ -365,12 +365,41 @@ pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd {
     move fd
 }
 
-/// Lets `look` see the socket, to ask for its port for example. Reading or writing there would confuse the loop.
+/// Lets `look` see the socket, to ask for its port for example. Before reading or writing there, see [[Conn.can_read]].
 /// `std.os.peer_addr` and `std.os.set_option` are C calls: a package that uses them needs `ffi: Ffi {}`, and
 /// every `Dep` that leads to it `allow_ffi: true`.
 pub fn Conn.with_fd<T, S: ?Discard, R>(c: Conn, cx: Cx<S, R>, look: (std.os.Fd) -> T from {}) -> T from {} fails { std.sys.IoError } {
     match cx.socks.all[place(cx, c.id)?].fd { .Some(fd) => look(fd), .None => fail no_socket() }
 }
+
+/// Whether it is worth trying to read from the socket: true until a [[Conn.read_blocked]]. When false, the running task
+/// is woken once that changes, because data has come or the connection has ended.
+///
+/// This is for code that moves the data itself, such as with `splice`, which takes the descriptor that [[Conn.with_fd]]
+/// shows. Ask, try, and when the system says that it would have to wait, call [[Conn.read_blocked]] and ask again. Let
+/// other tasks run now and then: return `.Wait` after `cx.wake(cx.me())`. [[read]] does all of this by itself.
+@inline
+pub fn Conn.can_read<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) -> bool fails { std.sys.IoError } {
+    let i = place(cx, c.id)?
+    if !cx.socks.all[i].readable { await_reading(mut cx, i) }
+    cx.socks.all[i].readable
+}
+
+/// Whether it is worth trying to write to the socket, as [[Conn.can_read]] is for reading.
+@inline
+pub fn Conn.can_write<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) -> bool fails { std.sys.IoError } {
+    let i = place(cx, c.id)?
+    if !cx.socks.all[i].writable { await_writing(mut cx, i) }
+    cx.socks.all[i].writable
+}
+
+/// Says that the system had nothing to read: a read failed `WouldBlock`, which is `EAGAIN`. Only then, or the task may never wake.
+@inline
+pub fn Conn.read_blocked<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) fails { std.sys.IoError } { cx.socks.all[place(cx, c.id)?].readable = false }
+
+/// Says that the system had no room: a write failed `WouldBlock`. Only then, or the task may never wake.
+@inline
+pub fn Conn.write_blocked<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) fails { std.sys.IoError } { cx.socks.all[place(cx, c.id)?].writable = false }
 
 /// Closes the connection.
 pub fn LooseConn.close(move l: LooseConn) needs { std.sys.Net } {

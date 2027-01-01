@@ -7,7 +7,7 @@ pub struct Sig { name: str, generics: Vec<str>, params: Vec<str>, ret: str, need
 /// Cardio's own functions, so nobody has to list its files. A test compares this with `src/`. `timeout`,
 /// `any`, `all` and their like are missing here: they take other waits, which [[state_of]] and
 /// [[answer]] know about. `blocking` is missing because its step takes the work as a function.
-const CARDIO: [str; 76] = [
+const CARDIO: [str; 80] = [
     "pub fn Cx.me<S: ?Discard, R>(cx: Cx<S, R>) -> TaskId",
     "pub fn Cx.live<S: ?Discard, R>(cx: Cx<S, R>) -> u64",
     "pub fn Cx.is_live<S: ?Discard, R>(cx: Cx<S, R>, id: TaskId) -> bool",
@@ -80,6 +80,10 @@ const CARDIO: [str; 76] = [
     "pub fn listen_on<S: ?Discard, R>(move fd: std.os.Fd, mut cx: Cx<S, R>) -> Listener needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError }",
     "pub fn loose_conn(move fd: std.os.Fd) -> LooseConn needs { std.sys.Net } fails { std.sys.IoError }",
     "pub fn Conn.with_fd<T, S: ?Discard, R>(c: Conn, cx: Cx<S, R>, look: (std.os.Fd) -> T from {}) -> T from {} fails { std.sys.IoError }",
+    "pub fn Conn.can_read<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) -> bool fails { std.sys.IoError }",
+    "pub fn Conn.can_write<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) -> bool fails { std.sys.IoError }",
+    "pub fn Conn.read_blocked<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) fails { std.sys.IoError }",
+    "pub fn Conn.write_blocked<S: ?Discard, R>(c: Conn, mut cx: Cx<S, R>) fails { std.sys.IoError }",
     "pub fn LooseConn.into_fd(move l: LooseConn) -> std.os.Fd",
     "pub fn Inlet.send<T: std.Portable + std.Storable + ?Discard>(tx: Inlet<T>, move item: T) -> Result<(), T>",
     "pub fn Inlet.finish<T: std.Portable + std.Storable + ?Discard>(tx: Inlet<T>)",

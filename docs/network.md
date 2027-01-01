@@ -23,10 +23,22 @@ Cardio has TCP: servers, clients, reading and writing. Each socket is watched by
 | `cardio.listen_on(move fd, mut cx)?`, `cardio.loose_conn(move fd)?` | Takes over a socket that was opened some other way: a `Listener`, or a connection to `attach` |
 | `c.detach(mut cx)?.into_fd()` | Gives the socket away, still non-blocking |
 | `c.with_fd(cx, { fd => .. })?` | Lets a function see the socket, to ask for its port for example |
+| `c.can_read(mut cx)?`, `c.can_write(mut cx)?` | Whether to try now. If not, the task is woken when that changes. For code that [moves the data itself](#moving-data-yourself) |
+| `c.read_blocked(mut cx)?`, `c.write_blocked(mut cx)?` | Says that the system would have had to wait |
 
 Addresses are `std.sys.SocketAddr`: `SocketAddr.localhost(7979)`, `SocketAddr.parse("192.168.1.5:80")?`, and `SocketAddr.unspecified(80)` to listen on every IPv4 address of the machine.
 
 `accept`, `connect`, `read` and `write` are [waits like any other](waiting.md). They can fail with `std.sys.IoError`, and need `std.sys.Net`; `accept` and `connect` also need `std.sys.Poll`.
+
+## Moving data yourself
+
+`read` and `write` copy the data through your program. Code that leaves it in the kernel, such as a proxy that uses `splice` on Linux, can do its own calls and let Cardio do the waiting. In a [step function](steps.md):
+
+1. Ask `c.can_read(mut cx)?`. If it is false, answer `.Wait`: the task is woken when there is something to read.
+2. Make the call on the descriptor that `c.with_fd` shows. It never waits, because the socket is non-blocking.
+3. When the call says that it would have to wait (`EAGAIN`), call `c.read_blocked(mut cx)?` and go back to 1.
+
+`c.can_write` and `c.write_blocked` do the same for writing. After a few rounds let other tasks run, with `cx.wake(cx.me())` and `.Wait`. These functions come with the version after 0.2.0.
 
 ## An echo server
 

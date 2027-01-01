@@ -10,6 +10,8 @@ order: 90
 
 **Events from another thread.** `cardio.channel_from_thread` makes a channel that a blocking thread fills and tasks empty. Before, that took about 25 lines of setup. See [Events from another thread](channels.md#events-from-another-thread).
 
+**Connections whose data you move yourself.** `c.can_read`, `c.can_write`, `c.read_blocked` and `c.write_blocked` let Cardio do the waiting for code that uses calls such as `splice`. See [Moving data yourself](network.md#moving-data-yourself).
+
 **Errors at the right place in a project with several packages.** When two packages had a file of the same name, such as `main.blood`, the translator could show an error of one at a line of the other.
 
 ## 0.2.0
