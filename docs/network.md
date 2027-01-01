@@ -38,7 +38,7 @@ Addresses are `std.sys.SocketAddr`: `SocketAddr.localhost(7979)`, `SocketAddr.pa
 2. Make the call on the descriptor that `c.with_fd` shows. It never waits, because the socket is non-blocking.
 3. When the call says that it would have to wait (`EAGAIN`), call `c.read_blocked(mut cx)?` and go back to 1.
 
-`c.can_write` and `c.write_blocked` do the same for writing. After a few rounds let other tasks run, with `cx.wake(cx.me())` and `.Wait`. These functions come with the version after 0.2.0.
+`c.can_write` and `c.write_blocked` do the same for writing. After a few rounds let other tasks run, with `cx.wake(cx.me())` and `.Wait`.
 
 ## An echo server
 

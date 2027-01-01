@@ -6,13 +6,21 @@ order: 90
 
 # What's new
 
-## Not released yet
+## 0.3.0
 
 **Events from another thread.** `cardio.channel_from_thread` makes a channel that a blocking thread fills and tasks empty. Before, that took about 25 lines of setup. See [Events from another thread](channels.md#events-from-another-thread).
 
 **Connections whose data you move yourself.** `c.can_read`, `c.can_write`, `c.read_blocked` and `c.write_blocked` let Cardio do the waiting for code that uses calls such as `splice`. See [Moving data yourself](network.md#moving-data-yourself).
 
 **Errors at the right place in a project with several packages.** When two packages had a file of the same name, such as `main.blood`, the translator could show an error of one at a line of the other.
+
+### Update from 0.2.0
+
+Cardio's own functions are the same, so your code and your copy of `async.blood` stay as they are. Move to the new version:
+
+```sh
+blood pkg add github:juanpalopez/cardio@v0.3.0 --caps Clock,Net,Scheduler
+```
 
 ## 0.2.0
 
@@ -31,7 +39,7 @@ Cardio's own functions are the same, so your code stays as it is.
 1. Move to the new version:
 
    ```sh
-   blood pkg add github:juanpalopez/cardio@v0.2.0 --caps Clock,Net,Scheduler
+   blood pkg add github:juanpalopez/cardio@v0.3.0 --caps Clock,Net,Scheduler
    ```
 
 2. If you use `await`, copy `async.blood` into your package and translate once, because the first line of every translated file is new:

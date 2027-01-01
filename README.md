@@ -13,7 +13,7 @@ Early days: tasks, joins, timers, cancellation, TCP, channels, blocking work on 
 Add the library to your Blood package:
 
 ```sh
-blood pkg add github:juanpalopez/cardio@v0.2.0 --caps Clock,Net,Scheduler
+blood pkg add github:juanpalopez/cardio@v0.3.0 --caps Clock,Net,Scheduler
 ```
 
 It comes with a translator that gives Blood `async` and `await`. Nothing has to be installed for it: copy one small file, `async.blood`, into your package and commit it:
