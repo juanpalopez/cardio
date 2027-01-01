@@ -1548,10 +1548,17 @@ const CARDIO: [str; 72] = [
 ]
 
 /// The functions of the package `cardio.https`, compared with `https/https.blood`.
-const HTTPS: [str; 3] = [
+const HTTPS: [str; 10] = [
     "pub fn send(move req: http.ClientRequest) -> Send",
     "pub fn send_step<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>) -> cardio.Step<Send, http.ClientResponse> needs { Web } fails { http.ClientError }",
     "pub fn send_cancel<S: ?Discard, R>(move s: Send, mut cx: cardio.Cx<S, R>)",
+    "pub fn open(move req: http.ClientRequest) -> Open",
+    "pub fn open_step<S: ?Discard, R>(move o: Open, mut cx: cardio.Cx<S, R>) -> cardio.Step<Open, Answer> needs { Web } fails { http.ClientError }",
+    "pub fn open_cancel<S: ?Discard, R>(move o: Open, mut cx: cardio.Cx<S, R>)",
+    "pub fn Answer.close<S: ?Discard, R>(move a: Answer, mut cx: cardio.Cx<S, R>)",
+    "pub fn next(a: Answer) -> Next",
+    "pub fn next_step<S: ?Discard, R>(move n: Next, mut cx: cardio.Cx<S, R>) -> cardio.Step<Next, Option<Vec<u8>>> fails { http.ClientError }",
+    "pub fn next_cancel<S: ?Discard, R>(move n: Next, mut cx: cardio.Cx<S, R>)",
 ]
 
 /// Cardio's functions, also those of its other packages.
