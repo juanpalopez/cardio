@@ -129,6 +129,21 @@ test "the translated files are up to date" {
     }
 }
 
+test "await.blood holds the files of the translator" {
+    provide { std.sys.SystemFs } {
+        // Tests run in the top folder of the workspace.
+        let script = std.sys.Fs.read_text("await.blood")?
+        let files: u64 = 0
+        for e in std.sys.Fs.list("await/src")? {
+            if !e.name.ends_with(".blood") || e.name.ends_with("_tests.blood") { continue }
+            files += 1
+            let code = std.sys.Fs.read_text("await/src/${e.name}")?.split("\nnamespace cardio_await\n")[1].clone()
+            if !script.contains("\n// await/src/${e.name}\n") || !script.contains(code) { std.test.fail_msg("await.blood is old: run await/update.sh") }
+        }
+        assert script.split("\n// await/src/").len() == files + 1
+    }
+}
+
 test "the translator knows every function of Cardio" {
     provide { std.sys.SystemFs } {
         let known = cardio_sigs()

@@ -1,4 +1,4 @@
-/// A server on all CPUs that sends back whatever it gets: `cardio-await run --release echo.main -- 7979`.
+/// A server on all CPUs that sends back whatever it gets: `blood run --release echo.main -- 7979`.
 /// Every connection is a task, and one that is silent for a minute is closed. Try it with `nc 127.0.0.1 7979`.
 namespace echo
 

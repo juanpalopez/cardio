@@ -96,7 +96,7 @@ async fn ask(port: u16, message: str) -> str needs { std.sys.Net, std.sys.Poll, 
 
 ## Not there yet
 
-Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS.
+Host names (`std.sys.Dns` can look them up, but blocks, so do it as [blocking work](blocking.md)), the address of a client that connected, UDP, Unix sockets and TLS. For HTTPS requests to other servers there is a separate package, [`cardio.https`](https://github.com/juanpalopez/cardio/tree/main/https), for Blood 0.0.28 or newer: `send` waits for the whole answer, and `open` and `next` take it in pieces as it comes. It has no page here yet.
 
 ## With step functions
 
