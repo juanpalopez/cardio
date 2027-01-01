@@ -24,7 +24,7 @@ async fn main() needs { std.sys.Stdio } fails { cardio.Cancelled, std.sys.IoErro
 }
 ```
 
-It turns each `async fn` into a step function, and writes the enum of all tasks, its `step` and `cancel`, and the real `main`. You never write those yourself. The result is plain Blood that you can read.
+It turns each `async fn` into a step function, and writes the enum of all tasks, its `step` and `cancel`, and the real `main`. You never write those yourself. The result is plain Blood that you can read, and [How the translator works](translation.md) goes through it.
 
 ## Get it
 
@@ -164,7 +164,7 @@ async fn pick_two() -> str fails { cardio.Cancelled } {
 
 ## In a library
 
-An `async fn` that starts no tasks works in every program. A library can publish it: commit the translated file, and the program's own `cardio-await` finds it if both are in one workspace.
+An `async fn` that starts no tasks works in every program. A library can publish it: commit the translated file, and the program's translator finds it if both are in one workspace.
 
 A library that runs waits its users write, such as a web framework and its pages, needs one type for them. `async enum` makes it from functions that give the same type:
 
@@ -208,4 +208,4 @@ To use `async fn`s in a program that has its own enum, `step` and `cancel`, writ
 
 You can also name files, and only those are translated: `blood run async.blood -- handlers.ablood users.ablood waits.blood`. Of a `.blood` file it reads the headers.
 
-Next: [Tasks](tasks.md)
+Next: [How the translator works](translation.md)
