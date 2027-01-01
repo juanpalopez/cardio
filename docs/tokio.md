@@ -37,7 +37,7 @@ Blood has no `async`/`await`. What the Rust compiler does with an `async fn`, Ca
 | `tx.try_send(v)`, `rx.try_recv()` | `tx.try_send(move v, mut cx)`, `rx.try_recv(mut cx)` |
 | `tx.clone()`, dropping `tx` | `tx.share()`, `tx.close(mut cx)` |
 | `oneshot::channel()` | `cardio.channel<T>(1)` |
-| `tx.blocking_send(v)`, `rx.blocking_recv()` | `send` and `recv` of the handles from `tx.to_thread(mut cx)?` and `rx.to_thread(mut cx)?` |
+| `tx.blocking_send(v)`, `rx.blocking_recv()` | `send` and `recv` of the handles from `tx.to_thread(mut cx)?` and `rx.to_thread(mut cx)?`. A channel made outside `run`: [`cardio.channel_from_thread`](channels.md#events-from-another-thread) |
 | `spawn_blocking(f)` | `cardio.blocking`, inside a [small wait of your own](blocking.md) |
 | `time::pause()` in tests | [the simulated environment](testing.md) |
 

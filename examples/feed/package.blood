@@ -1,0 +1,7 @@
+/// Events from a thread that blocks, handled by tasks. `blood run feed.main` runs it.
+Package {
+    name: "feed"
+    entry: "feed.main"
+    caps: [.Clock, .Net, .Scheduler, .Stdio]
+    deps: [Dep { name: "cardio", caps: [.Clock, .Net, .Scheduler] }]
+}

@@ -1,7 +1,7 @@
 /// Turns the places in Blood's messages, which are in translated files, into places in the `.ablood` files.
 namespace cardio_await
 
-/// A translated file. `source` and `made`: the lines of both. `from`: for each made line the source line it is
+/// A translated file. `path`: as Blood names it, see [[folder_name]]. `source` and `made`: the lines of both. `from`: for each made line the source line it is
 /// for, or 0.
 pub struct Origin { path: str, source: Vec<str>, made: Vec<str>, from: Vec<u64> }
 /// Reads messages line by line. `file`: the one that the last place was in. `shown`: the source line shown last.
@@ -13,9 +13,6 @@ fn digits(l: str, from: u64) -> u64 {
     while i < l.len() && l.byte(i) >= '0' && l.byte(i) <= '9' { i += 1 }
     i
 }
-/// Whether Blood's `said` is the file `path`: it may name it from the workspace's folder, or from this one.
-fn is_file(said: str, path: str) -> bool { said == path || said.ends_with("/$path") || path.ends_with("/$said") }
-
 /// A line of a message for people who only know the source, or nothing when it says the same again.
 pub fn Places.line(mut p: Places, l: str) -> Option<str> {
     if snippet(mut p, l) is .Some(shown) { return shown }
@@ -31,7 +28,7 @@ pub fn Places.line(mut p: Places, l: str) -> Option<str> {
         if to == end + 1 { continue }
         p.shown = 0
         p.file = .None
-        for i in 0..p.files.len() { if is_file(l[start..end].clone(), p.files[i].path) { p.file = .Some(i) } }
+        for i in 0..p.files.len() { if l[start..end] == p.files[i].path { p.file = .Some(i) } }
         let i = p.file ?? { continue }
         let made = std.num.parse_u64(l[end + 1..to].clone()) ?? 0
         let line = source_of(p.files[i], made)

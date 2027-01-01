@@ -18,6 +18,8 @@ priv linear struct Lane<T> {
     parked: Vec<Option<Shared<std.sync.Semaphore>>>,
     /// The [[run]] whose tasks use the channel, and its letters, which say whether it is over.
     run: u32, home: Option<Shared<Mutex<Letters>>>,
+    /// Whether an [[Inlet]] may still send. Its bell is there once a task has used the channel.
+    fed: bool, door: Option<Bell>,
 }
 
 /// The right to send to a channel. End it with [[Sender.close]].
@@ -28,12 +30,34 @@ pub linear struct Receiver<T> { priv lane: Shared<Mutex<Lane<T>>> }
 
 /// A channel that holds up to `room` items.
 pub fn channel<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Sender<T>, Receiver<T>) requires room > 0 {
-    let lane = Shared.new_mutex<Lane<T>>(Lane {
+    let lane = new_lane<T>(room, false)
+    (Sender { lane: lane.share() }, Receiver { lane: move lane })
+}
+
+/// A channel that another thread fills, for events that come from outside. Make it before [[run]], give the
+/// receiver to your first task, and let a `fork` use the sender:
+///
+/// ```blood
+/// let (tx, rx) = cardio.channel_from_thread<Event>(64)
+/// defer tx.close()
+/// scope {
+///     let thread = fork { while next_event() is .Some(e) { let _ = tx.send(e) }; tx.finish() }
+///     defer thread.join_ok()
+///     cardio.run(bot(move rx))?
+/// }
+/// ```
+pub fn channel_from_thread<T: std.Portable + std.Storable + ?Discard>(room: u64) -> (Inlet<T>, Receiver<T>) requires room > 0 {
+    let lane = new_lane<T>(room, true)
+    (Inlet { lane: lane.share(), finished: std.sync.Atomic.new(false) }, Receiver { lane: move lane })
+}
+
+/// A channel with one sender and one receiver.
+priv fn new_lane<T: std.Portable + std.Storable + ?Discard>(room: u64, fed: bool) -> Shared<Mutex<Lane<T>>> {
+    Shared.new_mutex<Lane<T>>(Lane {
         front: Vec.new_linear<T>(), back: Vec.new_linear<T>(), room, senders: 1, receivers: 1,
         to_send: new_line(), to_recv: new_line(), parked: Vec.new_linear<Option<Shared<std.sync.Semaphore>>>(),
-        run: 0, home: .None,
+        run: 0, home: .None, fed, door: .None,
     })
-    (Sender { lane: lane.share() }, Receiver { lane: move lane })
 }
 
 // ---- under the lock ----
@@ -45,17 +69,22 @@ priv fn count_items<T: ?Discard>(l: Lane<T>) -> u64 { l.front.len() + l.back.len
 /// Sends and receives, which are many, only call it when they find another run's number.
 priv fn claim<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(lane: Shared<Mutex<Lane<T>>>, cx: Cx<S, R>) {
     let run = cx.group
-    if Shared.with_mutex(lane, { mut l => l.run }) == run { return }
+    let (last, fed) = Shared.with_mutex(lane) { mut l => (l.run, l.fed && l.door.is_none()) }
+    if last == run { return }
+    let bell: Option<Bell> = if fed { try new_bell(cx) } else { .None }
     let home: Option<Shared<Mutex<Letters>>> = .Some(cx.letters.share())
     let (before, threads) = Shared.with_mutex(lane) { mut l =>
         // Another worker of this run may have been first since the look above.
         if l.run == run { return (Option.None<Shared<Mutex<Letters>>>, false) }
         l.run = run
-        let threads = false
+        // Before a task can wait, because a thread may have to wake it.
+        if l.fed && l.door.is_none() { set_door(mut l, std.mem.replace(mut bell, .None)) }
+        let threads = l.fed
         for p in l.parked { if p.is_some() { threads = true } }
         (std.mem.replace(mut l.home, std.mem.replace(mut home, .None)), threads)
     }
     match move home { .Some(h) => Shared.release_mutex(move h), .None => () }
+    match move bell { .Some(b) => drop_bell(move b, 0), .None => () }
     match move before {
         .Some(h) => {
             channel_is_free_for_this_run(!threads && Shared.with_mutex(h) { mut h => h.over })
@@ -63,6 +92,11 @@ priv fn claim<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(lane: S
         }
         .None => ()
     }
+}
+
+priv fn set_door<T: ?Discard>(mut l: Lane<T>, move bell: Option<Bell>) {
+    let old: Option<Bell> = std.mem.replace(mut l.door, move bell)
+    match move old { .Some(b) => drop_bell(move b, 0), .None => () }
 }
 
 /// Traps when a channel's plain handles are used in a [[run]] while another one that used them still goes
@@ -179,7 +213,8 @@ priv fn end_receiver<T: std.Portable + std.Storable + ?Discard>(lane: Shared<Mut
 /// Lets go of the channel. The last one to do so finds it empty, because the last receiver took all.
 priv fn drop_lane<T: std.Portable + std.Storable + ?Discard>(move lane: Shared<Mutex<Lane<T>>>) {
     Shared.release_mutex_with(move lane) { move l =>
-        let Lane { front, back, parked, home, .. } = move l
+        let Lane { front, back, parked, home, door, .. } = move l
+        match move door { .Some(b) => drop_bell(move b, 0), .None => () }
         match move home { .Some(h) => Shared.release_mutex(move h), .None => () }
         for x in move front { never(move x) }
         for x in move back { never(move x) }
@@ -358,7 +393,7 @@ pub linear struct ThreadReceiver<T> { priv lane: Shared<Mutex<Lane<T>>>, priv be
 /// Makes a handle that can be given to another thread, such as one of [[blocking]] work. While it is open,
 /// tasks that wait don't count as [[Stuck]].
 pub fn Sender.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(tx: Sender<T>, mut cx: Cx<S, R>) -> ThreadSender<T> fails { std.sys.IoError } {
-    let bell = new_bell(mut cx)?
+    let bell = new_bell(cx)?
     claim(tx.lane, cx)
     let park = Shared.with_mutex(tx.lane) { mut l => l.senders += 1; add_park(mut l) }
     ThreadSender { lane: tx.lane.share(), bell: move bell, park }
@@ -367,7 +402,7 @@ pub fn Sender.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, 
 /// Makes a handle that can be given to another thread, such as one of [[blocking]] work. While it is open,
 /// tasks that wait don't count as [[Stuck]].
 pub fn Receiver.to_thread<T: std.Portable + std.Storable + ?Discard, S: ?Discard, R>(rx: Receiver<T>, mut cx: Cx<S, R>) -> ThreadReceiver<T> fails { std.sys.IoError } {
-    let bell = new_bell(mut cx)?
+    let bell = new_bell(cx)?
     claim(rx.lane, cx)
     let park = Shared.with_mutex(rx.lane) { mut l => l.receivers += 1; add_park(mut l) }
     ThreadReceiver { lane: rx.lane.share(), bell: move bell, park }
@@ -397,7 +432,11 @@ priv fn this_thread_may_block(ok: bool) requires ok {}
 
 /// Sleeps until the thread is roused, which may be too early.
 priv fn park_here<T: std.Portable + std.Storable + ?Discard>(lane: Shared<Mutex<Lane<T>>>, at: u32, bell: Bell) {
-    this_thread_may_block(!rings_here(bell))
+    this_thread_may_block(!runs_here(bell.team))
+    sleep_here(lane, at)
+}
+
+priv fn sleep_here<T: std.Portable + std.Storable + ?Discard>(lane: Shared<Mutex<Lane<T>>>, at: u32) {
     let mine = Shared.with_mutex(lane) { mut l => if l.parked[at.to_u64()] is .Some(p) { Option.Some(p.share()) } else { Option.None } }
     match move mine { .Some(p) => { p.with { s => s.acquire(1) }; Shared.release(move p) }, .None => { assert false } }
 }
@@ -409,7 +448,7 @@ pub fn ThreadSender.send<T: std.Portable + std.Storable + ?Discard>(tx: ThreadSe
     let ticket = NO_TICKET
     loop {
         match Shared.with_mutex(tx.lane, { mut l => put_item(mut l, mut hold, mut ticket, .Thread(tx.park)) }) {
-            .Done(next) => { if next is .Some(id) { ring(tx.bell, id) }; break }
+            .Done(next) => { if next is .Some(id) { ring(tx.bell.team, id) }; break }
             .Last | .Over | .Elsewhere => { break }
             .Later => park_here(tx.lane, tx.park, tx.bell)
         }
@@ -424,8 +463,8 @@ pub fn ThreadReceiver.recv<T: std.Portable + std.Storable + ?Discard>(rx: Thread
     let ticket = NO_TICKET
     loop {
         match Shared.with_mutex(rx.lane, { mut l => take_item(mut l, mut got, mut ticket, .Thread(rx.park)) }) {
-            .Done(next) => { if next is .Some(id) { ring(rx.bell, id) }; break }
-            .Last => { for id in Shared.with_mutex(rx.lane, { mut l => rouse_all(l) }) { ring(rx.bell, id) }; break }
+            .Done(next) => { if next is .Some(id) { ring(rx.bell.team, id) }; break }
+            .Last => { for id in Shared.with_mutex(rx.lane, { mut l => rouse_all(l) }) { ring(rx.bell.team, id) }; break }
             .Over | .Elsewhere => { break }
             .Later => park_here(rx.lane, rx.park, rx.bell)
         }
@@ -437,7 +476,7 @@ pub fn ThreadReceiver.recv<T: std.Portable + std.Storable + ?Discard>(rx: Thread
 pub fn ThreadSender.close<T: std.Portable + std.Storable + ?Discard>(move tx: ThreadSender<T>) {
     let ThreadSender { lane, bell, park } = move tx
     Shared.with_mutex(lane) { mut l => drop_park(mut l, park) }
-    for id in end_sender(lane) { ring(bell, id) }
+    for id in end_sender(lane) { ring(bell.team, id) }
     drop_lane(move lane)
     drop_bell(move bell, 0)
 }
@@ -450,11 +489,70 @@ pub fn ThreadReceiver.close_with<T: std.Portable + std.Storable + ?Discard>(move
     let ThreadReceiver { lane, bell, park } = move rx
     Shared.with_mutex(lane) { mut l => drop_park(mut l, park) }
     let (wakes, back, front) = end_receiver(lane)
-    for id in wakes { ring(bell, id) }
+    for id in wakes { ring(bell.team, id) }
     drop_lane(move lane)
     drop_bell(move bell, 0)
     while (try front.pop_linear()) is .Ok(x) { drop(move x) }
     while (try back.pop_linear()) is .Ok(x) { drop(move x) }
     for x in move front { never(move x) }
     for x in move back { never(move x) }
+}
+
+// ---- a channel that other threads fill ----
+
+/// The sending end of a [[channel_from_thread]]. Any number of threads that run no tasks can borrow it at the same time.
+/// Tell the tasks the end with [[Inlet.finish]], and give it up with [[Inlet.close]].
+///
+/// It must be closed, like a `linear` struct, because its parts are `linear`. It doesn't say so itself, because then
+/// Blood wouldn't let threads share it.
+pub struct Inlet<T> { priv lane: Shared<Mutex<Lane<T>>>, priv finished: std.sync.Atomic<bool> }
+
+/// The loops that an [[Inlet]] can reach, once a task has used the channel.
+priv fn team_of<T: ?Discard>(l: Lane<T>) -> Option<Shared<Team>> { if l.door is .Some(b) { .Some(b.team.share()) } else { .None } }
+
+/// Sends `item`, and blocks the thread while there is no room. It is `.Err(item)` when nobody will receive
+/// it. In a step it traps instead of blocking.
+pub fn Inlet.send<T: std.Portable + std.Storable + ?Discard>(tx: Inlet<T>, move item: T) -> Result<(), T> {
+    let hold: Option<T> = .Some(move item)
+    let ticket = NO_TICKET
+    let park: Option<u32> = .None
+    loop {
+        let (tried, team) = Shared.with_mutex(tx.lane) { mut l =>
+            let tried = put_item(mut l, mut hold, mut ticket, .Thread(park ?? 0))
+            if tried is .Later && park.is_none() {
+                // Only a thread that waits needs a place to sleep. The second try writes it into the line.
+                park = .Some(add_park(mut l))
+                tried = put_item(mut l, mut hold, mut ticket, .Thread(park ?? 0))
+            }
+            (tried, if tried is .Done(.Some(_)) | .Later { team_of(l) } else { Option.None<Shared<Team>> })
+        }
+        if team is .Some(t) {
+            if tried is .Done(.Some(id)) { ring(t, id) } else { this_thread_may_block(!runs_here(t)) }
+        }
+        match move team { .Some(t) => drop_team(move t), .None => () }
+        if !(tried is .Later) { break }
+        sleep_here(tx.lane, park ?? 0)
+    }
+    if park is .Some(at) { Shared.with_mutex(tx.lane) { mut l => drop_park(mut l, at) } }
+    match move hold { .None => .Ok(()), .Some(x) => .Err(move x) }
+}
+
+/// Says that no more will come, so that receivers get what is left and then the end. Call it when all threads that send
+/// are done, because what they send after it is refused.
+pub fn Inlet.finish<T: std.Portable + std.Storable + ?Discard>(tx: Inlet<T>) {
+    if tx.finished.swap(true, .AcqRel) { return }
+    let (wakes, door) = Shared.with_mutex(tx.lane) { mut l =>
+        l.senders -= 1
+        l.fed = false
+        (rouse_all(l), std.mem.replace(mut l.door, .None))
+    }
+    match move door { .Some(b) => { for id in wakes { ring(b.team, id) }; drop_bell(move b, 0) }, .None => () }
+}
+
+/// Gives the handle up, after an [[Inlet.finish]] if there was none.
+pub fn Inlet.close<T: std.Portable + std.Storable + ?Discard>(move tx: Inlet<T>) {
+    tx.finish()
+    let Inlet { lane, finished } = move tx
+    let _ = std.sync.Atomic.into_inner(move finished)
+    drop_lane(move lane)
 }

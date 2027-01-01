@@ -431,9 +431,35 @@ fn translate_and_call() needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.
     if bad { std.sys.Process.exit(1) }
     if then.is_empty() { return }
     let places = Places { files: [], file: .None, shown: 0 }
-    for f in done { for s in all { if s.1.path == f.path { places.files.push(Origin { path: target(f.path), source: s.1.text.split("\n"), made: f.text.split("\n"), from: f.from.clone() }) } } }
+    let folder = folder_name(std.sys.Fs.resolve(".")?)?
+    for f in done { for s in all { if s.1.path == f.path { places.files.push(Origin { path: "$folder${target(f.path)}", source: s.1.text.split("\n"), made: f.text.split("\n"), from: f.from.clone() }) } } }
     let code = call(then, mut places)?
     std.sys.Process.exit(code)
+}
+
+/// What Blood puts before the names of the files in the folder `here`, such as `app/`. It names every file from the folder
+/// of the workspace, or from that of the package if it is in none. So files of two packages that are both called
+/// `main.blood` can be told apart.
+fn folder_name(here: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, Bad } {
+    let (root, at) = (here.clone(), here.clone())
+    let in_package = false
+    loop {
+        if std.sys.Fs.exists("$at/workspace.blood")? {
+            // A folder in between can hold a package that isn't a member.
+            let member = if root == at || !in_package { true } else {
+                let package = root[at.len() + 1..root.len()].clone()
+                // Members are names of folders, or end in `/*` for all those in one.
+                let all = "${package[0..package.len() - package.split("/").slice(package.split("/").len() - 1, package.split("/").len())[0].len()]}*"
+                read_source("$at/workspace.blood")?.split("\"").any({ m => m == package || m == all })
+            }
+            if member { root = at; break }
+        }
+        if !in_package && std.sys.Fs.exists("$at/package.blood")? { in_package = true; root = at.clone() }
+        let parts = at.split("/").len()
+        if parts < 3 { break }
+        at = std.text.join(at.split("/").slice(0, parts - 1), "/")
+    }
+    if root == here { "" } else { "${here[root.len() + 1..here.len()]}/" }
 }
 
 /// Runs `blood` and shows its messages with places in the sources.

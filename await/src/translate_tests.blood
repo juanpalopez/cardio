@@ -284,7 +284,7 @@ test "Blood's messages point at the source" {
     }
     // What nobody wrote, and other files, stay as they are.
     let own = made_line(done[0], "enum AsyncTask")
-    for l in ["at app/m.blood:$own:3", "$own | pub linear", "  --> other/m.blood:5:1", "5 | let x", "see m.blood", "x.blood:"] { same_text(places.line(l) ?? "", l) }
+    for l in ["at app/m.blood:$own:3", "$own | pub linear", "  --> other/m.blood:5:1", "5 | let x", "  --> m.blood:5:1", "  --> x/app/m.blood:5:1", "see m.blood", "x.blood:"] { same_text(places.line(l) ?? "", l) }
 }
 fn same_text(got: str, want: str) needs { std.test.Asserts } { if got != want { std.test.fail_msg("got:  $got\nwant: $want") } }
 
@@ -312,6 +312,20 @@ test "a line that only looks like code of a place stays" {
     same_text(places.line("3 | c") ?? "", "3 | three")
     same_text(places.line("done") ?? "", "done")
     same_text(places.line("4 | my table") ?? "", "4 | my table")
+}
+
+test "files are named as Blood names them" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.test.TempDir.with_prefix("cardio-await")?
+        defer dir.close_quiet()
+        let at = std.sys.Fs.resolve(dir.path())?
+        for d in ["ws/app/sub", "ws/other", "ws/more/one", "alone/sub"] { std.sys.Fs.make_dir_all("$at/$d")? }
+        std.sys.write_text("$at/ws/workspace.blood", "Workspace { members: [\"app\", \"more/*\"] }")?
+        for p in ["ws/app", "ws/other", "ws/more/one", "alone"] { std.sys.write_text("$at/$p/package.blood", "")? }
+        for (folder, name) in [("ws", ""), ("ws/app", "app/"), ("ws/app/sub", "app/sub/"), ("ws/other", ""), ("ws/more/one", "more/one/"), ("alone", ""), ("alone/sub", "sub/")] {
+            same_text(folder_name("$at/$folder")?, name)
+        }
+    }
 }
 
 test "a file that isn't text, or can't be read, isn't replaced either" {

@@ -68,25 +68,25 @@ priv fn find_peer(t: Team, run: u32) -> Option<u64> {
 
 // ---- other threads ----
 
-priv fn new_bell<S: ?Discard, R>(mut cx: Cx<S, R>) -> Bell fails { std.sys.IoError } {
+priv fn new_bell<S: ?Discard, R>(cx: Cx<S, R>) -> Bell fails { std.sys.IoError } {
     if cx.team.is_empty_linear() || cx.stopping { fail std.sys.io(std.sys.IoKind.Invalid, "no running loop") }
     Shared.with_mutex(cx.letters) { mut l => l.outside += 1 }
     Bell { team: cx.team[0].share(), at: cx.worker }
 }
 
-/// Whether this is the thread of a loop that the bell can reach, and the loop still runs.
-priv fn rings_here(b: Bell) -> bool {
+/// Whether this is the thread of one of the loops, and the loop still runs.
+priv fn runs_here(team: Shared<Team>) -> bool {
     let me = std.perf.thread_id()
-    b.team.with { t =>
+    team.with { t =>
         let here = false
         for p in t.peers { if Shared.with_mutex(p.letters, { mut l => l.thread == me && !l.over }) { here = true } }
         here
     }
 }
 
-/// Wakes a task of any loop that the bell can reach.
-priv fn ring(b: Bell, id: TaskId) {
-    b.team.with { t => if find_peer(t, id.run) is .Some(at) { post(t, at, { mut l => l.wakes.push(id) }) } }
+/// Wakes a task of any of the loops.
+priv fn ring(team: Shared<Team>, id: TaskId) {
+    team.with { t => if find_peer(t, id.run) is .Some(at) { post(t, at, { mut l => l.wakes.push(id) }) } }
 }
 
 /// Gives the bell up. The loop looks again whether it is stuck now.

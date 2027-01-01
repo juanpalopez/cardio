@@ -1,0 +1,51 @@
+/// Gives the events of a thread that blocks to tasks, which handle them at the same time.
+namespace feed
+
+/// Stands for a call that blocks, such as the next event of a library that knows nothing of Cardio.
+fn next_event(n: u64) -> Option<str> needs { std.sys.Clock } {
+    if n > 20 { return .None }
+    std.sys.Clock.sleep(std.time.millis(1))
+    .Some("event $n")
+}
+
+/// Runs on a thread of its own.
+fn read_events(tx: cardio.Inlet<str>) needs { std.sys.Clock } {
+    let n: u64 = 1
+    while next_event(n) is .Some(event) {
+        // Nobody listens any more.
+        if tx.send(event) is .Err(_) { break }
+        n += 1
+    }
+    tx.finish()
+}
+
+/// Starts a task for each event, until no more will come.
+async fn listen(events: cardio.Receiver<str>) -> u64 fails { cardio.Cancelled } {
+    defer events.close(mut cx)
+    let started: Vec<cardio.Task<Handle>> = []
+    while await cardio.recv(events) is .Some(event) { started.push(cx.spawn(handle(event))) }
+    let sum: u64 = 0
+    for t in started { sum += await t? }
+    sum
+}
+
+/// The sleep stands in for the work.
+async fn handle(event: str) -> u64 needs { std.sys.Clock } {
+    await cardio.sleep(std.time.millis(20))
+    event.len()
+}
+
+fn serve() -> u64 needs { std.sys.Poll, std.sys.Clock, std.tasks.Tasks } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let (tx, rx) = cardio.channel_from_thread<str>(64)
+    defer tx.close()
+    scope {
+        let thread = fork { read_events(tx) }
+        defer thread.join_ok()
+        cardio.run(listen(move rx))?
+    }
+}
+
+pub fn main() needs { std.sys.Poll, std.sys.Clock, std.sys.Stdio } fails { cardio.Cancelled, cardio.Stuck, std.sys.IoError } {
+    let letters = provide { std.tasks.PoolTasks } { serve()? }
+    std.sys.Stdio.write_out("$letters letters\n")?
+}
