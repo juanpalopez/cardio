@@ -6,7 +6,7 @@ order: 80
 
 # Coming from Tokio
 
-Blood has no `async`/`await`. What the Rust compiler does with an `async fn`, Cardio's [translator](await.md) does here: it makes an enum case for the state and a step function that moves it on. You can also write those [yourself](steps.md). A step is Tokio's `poll`, with the state passed in and out instead of pinned.
+Blood has no `async`/`await`. What the Rust compiler does with an `async fn`, Cardio's [translator](translation.md) does here: it makes an enum case for the state and a step function that moves it on. You can also write those [yourself](steps.md). A step is Tokio's `poll`, with the state passed in and out instead of pinned.
 
 | Tokio | Cardio |
 |---|---|
@@ -66,3 +66,5 @@ With [step functions](steps.md) these differ:
 ## Not there yet
 
 `broadcast` and `watch` channels, channels without a limit, UDP, and splitting a connection into two halves. Other threads can wake a task only through a channel.
+
+Next: [What's new](changes.md)
